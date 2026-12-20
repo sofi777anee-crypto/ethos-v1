@@ -432,8 +432,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 serverMode = "local",
                 localProvider = selectedProvider,
                 localModel = selectedModel,
-                screen = AppScreen.LOADING,
-                loading = true,
+                screen = AppScreen.SETUP,
+                loading = false,
                 error = null,
             )
         }
