@@ -1,0 +1,234 @@
+package ai.ethos.agent.data
+
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+class EthosApiException(message: String, val statusCode: Int? = null) : Exception(message)
+
+fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull ?: ""
+fun JsonObject.int(key: String): Int = (this[key] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
+fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
+
+class EthosApi(
+    private val settings: EthosSettings,
+    cookieJar: CookieJar,
+) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val streamClient: OkHttpClient = client.newBuilder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private fun baseUrl(): String = settings.baseUrl().trim().trimEnd('/')
+
+    private fun endpoint(path: String): String {
+        val base = baseUrl()
+        if (base.isBlank()) throw EthosApiException("No server configured")
+        return base + path
+    }
+
+    private fun requestBuilder(path: String): Request.Builder {
+        val builder = Request.Builder()
+            .url(endpoint(path))
+            .header("Accept", "application/json")
+            .header("User-Agent", "EthosAgent-Android/${ai.ethos.agent.BuildConfig.VERSION_NAME}")
+        val conversationId = settings.conversationId()
+        if (conversationId.isNotBlank() && path.startsWith("/api/")) {
+            builder.header("X-Conversation-ID", conversationId)
+        }
+        return builder
+    }
+
+    private fun parseJson(text: String): JsonElement? =
+        runCatching { json.parseToJsonElement(text) }.getOrNull()
+
+    private fun errorFrom(text: String, code: Int): String {
+        val parsed = parseJson(text) as? JsonObject
+        val message = parsed?.str("error").orEmpty().ifBlank { parsed?.str("message").orEmpty() }
+        return message.ifBlank { "HTTP $code" }
+    }
+
+    private fun executeJson(
+        method: String,
+        path: String,
+        body: JsonElement? = null,
+    ): JsonObject {
+        val builder = requestBuilder(path)
+        val requestBody = when {
+            body != null -> body.toString().toRequestBody(jsonMedia)
+            method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonMedia)
+            else -> null
+        }
+        if (method == "GET") builder.get() else builder.method(method, requestBody)
+
+        client.newCall(builder.build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw EthosApiException(errorFrom(text, response.code), response.code)
+            }
+            if (text.isBlank()) return buildJsonObject { }
+            return (parseJson(text) as? JsonObject) ?: buildJsonObject { }
+        }
+    }
+
+    suspend fun healthz(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val base = baseUrl()
+            if (base.isBlank()) return@withContext false
+            val url = (base + "/healthz").toHttpUrlOrNull() ?: return@withContext false
+            val quickClient = client.newBuilder()
+                .callTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build()
+            quickClient.newCall(Request.Builder().url(url).get().build()).execute().use { it.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun authMe(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/auth/me")
+    }
+
+    suspend fun login(email: String, password: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/auth/login",
+            buildJsonObject {
+                put("email", email)
+                put("password", password)
+            },
+        )
+    }
+
+    suspend fun register(email: String, password: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/auth/register",
+            buildJsonObject {
+                put("email", email)
+                put("password", password)
+                put("plan", "free")
+            },
+        )
+    }
+
+    suspend fun logout(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/auth/logout", buildJsonObject { })
+    }
+
+    suspend fun profileState(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/profile/state")
+    }
+
+    suspend fun updateProfileState(patch: JsonObject): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/profile/state", patch)
+    }
+
+    suspend fun sessions(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/sessions")
+    }
+
+    suspend fun sessionMeta(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/session/meta")
+    }
+
+    suspend fun history(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/history")
+    }
+
+    suspend fun usage(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/usage")
+    }
+
+    suspend fun rate(stars: Int): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/usage/rating", buildJsonObject { put("stars", stars) })
+    }
+
+    suspend fun switchSession(sessionId: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/session/switch",
+            buildJsonObject { put("session_id", sessionId) },
+        )
+    }
+
+    suspend fun newSession(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/sessions/reset", buildJsonObject { })
+    }
+
+    suspend fun cancelChat(requestId: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            executeJson(
+                "POST",
+                "/api/chat/cancel",
+                buildJsonObject { put("request_id", requestId) },
+            )
+        }
+    }
+
+    /**
+     * Opens POST /api/chat/stream and forwards each SSE "data: {...}" object.
+     * Returns when the server sends done/error/cancelled or the stream closes.
+     */
+    suspend fun streamChat(
+        message: String,
+        requestId: String,
+        onEvent: (JsonObject) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("message", message)
+            put("request_id", requestId)
+        }
+        val request = requestBuilder("/api/chat/stream")
+            .header("Accept", "text/event-stream")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+
+        streamClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val text = response.body?.string().orEmpty()
+                throw EthosApiException(errorFrom(text, response.code), response.code)
+            }
+            val source = response.body?.source()
+                ?: throw EthosApiException("The server did not open a response stream.")
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                if (!line.startsWith("data: ")) continue
+                val raw = line.removePrefix("data: ").trim()
+                if (raw.isEmpty()) continue
+                val event = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: continue
+                onEvent(event)
+                if (event.bool("done") || ("error" in event) || event.bool("cancelled")) break
+            }
+        }
+    }
+}
