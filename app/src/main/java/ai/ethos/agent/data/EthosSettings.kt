@@ -17,6 +17,14 @@ class EthosSettings(context: Context) {
         get() = prefs.getInt("local_port", 8080)
         set(value) = prefs.edit().putInt("local_port", value).apply()
 
+    var localProvider: String
+        get() = prefs.getString("local_provider", "gemini") ?: "gemini"
+        set(value) = prefs.edit().putString("local_provider", value).apply()
+
+    var localModel: String
+        get() = prefs.getString("local_model", "gemini-2.5-flash") ?: "gemini-2.5-flash"
+        set(value) = prefs.edit().putString("local_model", value).apply()
+
     var userId: String
         get() = prefs.getString("user_id", "") ?: ""
         set(value) = prefs.edit().putString("user_id", value).apply()

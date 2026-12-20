@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,10 +35,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.ethos.agent.ui.EthosUiState
+import ai.ethos.agent.runtime.LocalRuntimePhase
 import ai.ethos.agent.ui.components.CardGroup
 import ai.ethos.agent.ui.components.EthosTextField
 import ai.ethos.agent.ui.components.PillDarkButton
@@ -47,10 +52,14 @@ import ai.ethos.agent.ui.theme.LocalEthosColors
 fun SetupScreen(
     state: EthosUiState,
     onConnect: (String) -> Unit,
-    onLocalNotReady: () -> Unit,
+    onStartLocal: (String, String, String) -> Unit,
+    onStopLocal: () -> Unit,
 ) {
     val colors = LocalEthosColors.current
     var url by remember { mutableStateOf(state.remoteUrl) }
+    var provider by remember(state.localProvider) { mutableStateOf(state.localProvider) }
+    var model by remember(state.localModel) { mutableStateOf(state.localModel) }
+    var apiKey by remember { mutableStateOf("") }
 
     Box(
         modifier = Modifier
@@ -146,50 +155,85 @@ fun SetupScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                // Local runtime option
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(colors.bg)
                         .border(1.dp, colors.border, RoundedCornerShape(16.dp))
-                        .clickable(onClick = onLocalNotReady)
                         .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Home,
-                        contentDescription = null,
-                        tint = colors.muted,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Home, contentDescription = null, tint = colors.blue, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
                             Text("Local on this device", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.width(8.dp))
+                            Text("Ubuntu + PRoot · ARM64", color = colors.muted, fontSize = 12.5.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("gemini" to "Gemini", "openai" to "OpenAI").forEach { (id, label) ->
+                            val selected = provider == id
                             Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.chipBg)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) colors.darkButton else colors.inputBg)
+                                    .clickable {
+                                        provider = id
+                                        if (model == "gemini-2.5-flash" || model == "gpt-4.1-mini") {
+                                            model = if (id == "openai") "gpt-4.1-mini" else "gemini-2.5-flash"
+                                        }
+                                    }.padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text("NEXT", color = colors.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(label, color = if (selected) colors.darkButtonText else colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "Embedded Python + PRoot Ubuntu runtime will be added in the next milestone.",
-                            color = colors.muted,
-                            fontSize = 12.5.sp,
-                            lineHeight = 17.sp,
-                        )
                     }
-                    if (state.loading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.blue,
+                    Spacer(Modifier.height(9.dp))
+                    EthosTextField(model, { model = it }, "Model name")
+                    Spacer(Modifier.height(9.dp))
+                    EthosTextField(
+                        apiKey,
+                        { apiKey = it },
+                        "${if (provider == "openai") "OpenAI" else "Gemini"} API key",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    if (state.localRuntimePhase == LocalRuntimePhase.PREPARING || state.localRuntimePhase == LocalRuntimePhase.INSTALLING) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(state.localRuntimeMessage, color = colors.muted, fontSize = 12.5.sp, maxLines = 2)
+                        Spacer(Modifier.height(6.dp))
+                        if (state.localRuntimeProgress > 0) {
+                            LinearProgressIndicator(progress = { state.localRuntimeProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    if (state.localRuntimePhase == LocalRuntimePhase.FAILED) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(state.localRuntimeMessage, color = colors.danger, fontSize = 12.5.sp, lineHeight = 18.sp)
+                    }
+                    if (state.localRuntimePhase == LocalRuntimePhase.RUNNING) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Local server is running. Connecting to it…", color = colors.blue, fontSize = 12.5.sp)
+                    }
+                    if (state.error?.contains("API key", ignoreCase = true) == true) {
+                        Spacer(Modifier.height(7.dp))
+                        Text(state.error, color = colors.danger, fontSize = 12.5.sp)
+                    }
+                    if (!state.error.isNullOrBlank() && state.localRuntimePhase == LocalRuntimePhase.FAILED) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(state.error, color = colors.danger, fontSize = 12.5.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (state.localRuntimePhase == LocalRuntimePhase.PREPARING || state.localRuntimePhase == LocalRuntimePhase.INSTALLING) {
+                        PillDarkButton("Stop setup", onClick = onStopLocal, enabled = !state.loading)
+                    } else {
+                        PillDarkButton(
+                            text = if (state.localRuntimePhase == LocalRuntimePhase.RUNNING) "Connect locally" else "Start local server",
+                            onClick = { onStartLocal(provider, model, apiKey) },
+                            enabled = !state.loading,
                         )
                     }
                 }
@@ -197,7 +241,7 @@ fun SetupScreen(
 
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "v0.1.0 · Native Jetpack Compose client",
+                text = "v0.3.0 · Native Jetpack Compose client",
                 color = colors.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

@@ -94,7 +94,8 @@ fun EthosApp(
             AppScreen.SETUP -> SetupScreen(
                 state = state,
                 onConnect = viewModel::configureRemote,
-                onLocalNotReady = viewModel::showLocalNotReady,
+                onStartLocal = viewModel::startLocalRuntime,
+                onStopLocal = viewModel::stopLocalRuntime,
             )
 
             AppScreen.LOGIN -> LoginScreen(

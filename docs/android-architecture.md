@@ -10,12 +10,15 @@ profile state, usage, files and agent execution.
 
 - **Remote:** use the configured server URL. HTTPS is recommended; HTTP is
   accepted for loopback and private-network development endpoints.
-- **Local:** the UI will use `http://127.0.0.1:<port>` after the embedded Python
-  runtime starts. The local runtime, persistent rootfs and Android foreground
-  service are a separate milestone; the first APK does not claim local execution.
+- **Local:** the app starts an ARM64 PRoot foreground service and uses
+  `http://127.0.0.1:8080`. On first start it downloads the official Ubuntu 24.04.5
+  ARM64 base archive, verifies its SHA-256, extracts it into app-private storage,
+  installs Python with Ubuntu's package manager, and unpacks the server source.
+  The rootfs and agent workspace remain in app-private storage.
 
-The current first-run screen makes this distinction explicit and offers remote
-connection while local runtime packaging is being built.
+The local provider key is encrypted with an Android Keystore AES-GCM key and is
+passed to the Python server only through the local service process environment.
+The remote-server path remains available independently.
 
 ## API client
 
@@ -48,8 +51,8 @@ requires a real Android device or an Android emulator with arm64 support.
 
 ## Current implementation boundary
 
-This repository starts with the remote-server path and the native UI foundation.
-The local Python + PRoot + Ubuntu runtime is not bundled yet. Some less common
-profile sections and home shortcuts are still being connected to their matching
-server routes; those controls must be completed before claiming full website
-feature parity.
+The local runtime uses the Termux PRoot ARM64 executable and its two runtime
+libraries, packaged in `jniLibs/arm64-v8a`. Ubuntu itself is downloaded on first
+use rather than inflating the APK with a full root filesystem. Initial setup
+needs internet access and can take several minutes. The first implementation
+supports Gemini and OpenAI provider keys entered in the local setup screen.
