@@ -202,7 +202,7 @@ fun SetupScreen(
                     )
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        "First setup downloads Ubuntu and Python packages. Internet is needed.",
+                        "First setup downloads Ubuntu and Python, then uses about 160 MB of storage. Internet is needed.",
                         color = colors.muted,
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
@@ -244,7 +244,7 @@ fun SetupScreen(
 
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "v0.3.2 · Native Jetpack Compose client",
+                text = "v0.3.3 · Native Jetpack Compose client",
                 color = colors.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

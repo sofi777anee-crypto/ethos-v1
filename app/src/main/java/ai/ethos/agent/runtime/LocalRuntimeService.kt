@@ -106,6 +106,11 @@ class LocalRuntimeService : Service() {
                     timeoutMs = 12 * 60_000L,
                 )
             }
+            runProot(listOf("/usr/bin/apt-get", "clean"), timeoutMs = 2 * 60_000L)
+            File(rootfs, "var/lib/apt/lists").deleteRecursively()
+            File(rootfs, "var/lib/apt/lists/partial").mkdirs()
+            File(rootfs, "var/cache/apt/archives").deleteRecursively()
+            File(rootfs, "var/cache/apt/archives/partial").mkdirs()
 
             LocalRuntimeState.set(LocalRuntimePhase.INSTALLING, "Starting local Ethos server")
             updateNotification("Starting local Ethos server")

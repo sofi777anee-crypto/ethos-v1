@@ -53,8 +53,10 @@ requires a real Android device or an Android emulator with arm64 support.
 
 The local runtime uses the Termux PRoot ARM64 executable and its two runtime
 libraries, packaged in `jniLibs/arm64-v8a`. Ubuntu itself is downloaded on first
-use rather than inflating the APK with a full root filesystem. Initial setup
-needs internet access and can take several minutes. The first implementation
+  use rather than inflating the APK with a full root filesystem. After Python is
+  installed, package caches and indexes are removed; the persistent base runtime
+  uses about 160 MB. Initial setup needs internet access and can take several
+  minutes. The first implementation
 supports Gemini and OpenAI provider keys entered in the local setup screen.
 PRoot's link-to-symlink mode is enabled because Android app storage does not
 support all hard-link operations used by Ubuntu package installation.
