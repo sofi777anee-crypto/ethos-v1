@@ -80,6 +80,17 @@ data class EthosUiState(
     val tokensText: String = "0",
     val usage: JsonObject? = null,
     val usageOpen: Boolean = false,
+    val profileState: JsonObject? = null,
+    val profileSubpage: String = "",
+    val subLoading: Boolean = false,
+    val subError: String? = null,
+    val skills: List<JsonObject> = emptyList(),
+    val connectors: List<JsonObject> = emptyList(),
+    val dataControls: JsonObject? = null,
+    val evalData: JsonObject? = null,
+    val walletData: JsonObject? = null,
+    val browserData: JsonObject? = null,
+    val cronJobs: List<JsonObject> = emptyList(),
 )
 
 class EthosViewModel(application: Application) : AndroidViewModel(application) {
@@ -253,6 +264,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 tasks = if (sessions != null) tasks else it.tasks,
                 tokensText = usageSummary,
                 usage = usage ?: it.usage,
+                profileState = profile ?: it.profileState,
             )
         }
     }
@@ -415,8 +427,43 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteAccount() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                api.deleteAccount()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(toast = e.message ?: "Could not delete account") }
+                return@launch
+            }
+            cookieJar.clear()
+            settings.clearSession()
+            _uiState.update {
+                it.copy(
+                    screen = AppScreen.LOGIN,
+                    loading = false,
+                    authenticated = false,
+                    userName = "",
+                    userEmail = "",
+                    userId = "",
+                    profileName = "",
+                    profileEmail = "",
+                    profileUserId = "",
+                    tasks = emptyList(),
+                    chatMessages = emptyList(),
+                    activeConversationId = "",
+                    isStreaming = false,
+                    usage = null,
+                    tokensText = "0",
+                    profileState = null,
+                    profileSubpage = "",
+                    toast = "Account deleted",
+                )
+            }
+        }
+    }
+
     fun openProfile() {
-        _uiState.update { it.copy(screen = AppScreen.PROFILE, error = null) }
+        _uiState.update { it.copy(screen = AppScreen.PROFILE, error = null, profileSubpage = "", subError = null) }
         viewModelScope.launch {
             val profile = runCatching { api.profileState() }.getOrNull()
             val usage = runCatching { api.usage() }.getOrNull()
@@ -425,8 +472,53 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeProfile() {
-        _uiState.update { it.copy(screen = AppScreen.HOME) }
+        _uiState.update { it.copy(screen = AppScreen.HOME, profileSubpage = "", subError = null) }
         refreshHome()
+    }
+
+    fun openProfileSubpage(name: String) {
+        _uiState.update { it.copy(profileSubpage = name, subError = null, subLoading = true) }
+        viewModelScope.launch {
+            try {
+                when (name) {
+                    "skills" -> reloadSkills()
+                    "connectors" -> reloadConnectors()
+                    "data-controls" -> {
+                        val data = api.dataControls()
+                        _uiState.update { it.copy(dataControls = data, subLoading = false) }
+                    }
+                    "eval" -> {
+                        val data = api.eval()
+                        _uiState.update { it.copy(evalData = data, subLoading = false) }
+                    }
+                    "wallet" -> {
+                        val data = api.wallet()
+                        _uiState.update { it.copy(walletData = data, subLoading = false) }
+                    }
+                    "cloud-browser" -> {
+                        val data = api.browserCookies()
+                        _uiState.update { it.copy(browserData = data, subLoading = false) }
+                    }
+                    "scheduled" -> {
+                        val data = api.cron()
+                        val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                        _uiState.update { it.copy(cronJobs = jobs, subLoading = false) }
+                    }
+                    "clear-cache" -> _uiState.update { it.copy(subLoading = false) }
+                    else -> {
+                        val profile = api.profileState()
+                        applyProfile(profile, _uiState.value.usage, null)
+                        _uiState.update { it.copy(subLoading = false) }
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message ?: "Could not load data") }
+            }
+        }
+    }
+
+    fun closeProfileSubpage() {
+        _uiState.update { it.copy(profileSubpage = "", subError = null, subLoading = false) }
     }
 
     fun refreshHome() {
@@ -668,6 +760,10 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openUsage() {
         _uiState.update { it.copy(usageOpen = true) }
+        refreshUsage()
+    }
+
+    fun refreshUsage() {
         viewModelScope.launch {
             val usage = runCatching { api.usage() }.getOrNull()
             if (usage != null) {
@@ -728,6 +824,433 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     },
                 )
+            }
+        }
+    }
+
+    private fun stringList(element: JsonElement?): List<String> {
+        val array = element as? JsonArray ?: return emptyList()
+        return array.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    }
+
+    private fun saveProfilePatch(patch: JsonObject, toast: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val updated = api.updateProfileState(patch)
+                applyProfile(updated, _uiState.value.usage, null)
+                _uiState.update { it.copy(subLoading = false, toast = toast ?: it.toast) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message ?: "Save failed",
+                        toast = e.message ?: "Save failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateProfileName(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) {
+            showToast("Name is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.updateAccount(name = clean)
+                val profile = api.profileState()
+                settings.userName = clean
+                applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update { it.copy(subLoading = false, toast = "Name saved") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Save failed") }
+            }
+        }
+    }
+
+    fun updateProfileEmail(email: String) {
+        val clean = email.trim()
+        if (clean.isBlank()) {
+            showToast("Email is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.updateAccount(email = clean)
+                val profile = api.profileState()
+                settings.userEmail = clean
+                applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update { it.copy(subLoading = false, toast = "Email saved") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Save failed") }
+            }
+        }
+    }
+
+    fun cycleAvatarColor() {
+        val colors = listOf("#0d7c66", "#2563eb", "#7c3aed", "#db2777", "#d97706")
+        val current = _uiState.value.profileState?.obj("preferences")?.str("avatar_color")
+            ?.ifBlank { null } ?: _uiState.value.avatarColor
+        val next = colors[(colors.indexOf(current.lowercase()).takeIf { it >= 0 }?.plus(1) ?: 0) % colors.size]
+        saveProfilePatch(
+            buildJsonObject {
+                put("preferences", buildJsonObject { put("avatar_color", next) })
+            },
+        )
+    }
+
+    fun addVoiceWord(value: String) {
+        val parts = value.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.isEmpty()) return
+        val existing = stringList(_uiState.value.profileState?.get("voice_dictionary"))
+        val words = (existing + parts).map { JsonPrimitive(it) }
+        saveProfilePatch(
+            buildJsonObject { put("voice_dictionary", JsonArray(words)) },
+        )
+    }
+
+    fun removeVoiceWord(index: Int) {
+        val existing = stringList(_uiState.value.profileState?.get("voice_dictionary"))
+        val words = existing.filterIndexed { i, _ -> i != index }.map { JsonPrimitive(it) }
+        saveProfilePatch(
+            buildJsonObject { put("voice_dictionary", JsonArray(words)) },
+        )
+    }
+
+    fun addKnowledgeItem(title: String, content: String) {
+        if (content.trim().isBlank()) {
+            showToast("Content is required")
+            return
+        }
+        val knowledge = _uiState.value.profileState?.obj("knowledge")
+        val items = (knowledge?.arr("items") ?: JsonArray(emptyList())).toMutableList()
+        items.add(
+            buildJsonObject {
+                put("title", title.trim().ifBlank { "Note" })
+                put("content", content.trim())
+                put("enabled", true)
+            },
+        )
+        val patch = buildJsonObject {
+            put(
+                "knowledge",
+                buildJsonObject {
+                    put("enabled", knowledge?.bool("enabled") ?: true)
+                    put("items", JsonArray(items))
+                },
+            )
+        }
+        saveProfilePatch(patch, "Knowledge added")
+    }
+
+    fun deleteKnowledgeItem(index: Int) {
+        val knowledge = _uiState.value.profileState?.obj("knowledge")
+        val items = (knowledge?.arr("items") ?: JsonArray(emptyList()))
+            .filterIndexed { i, _ -> i != index }
+        val patch = buildJsonObject {
+            put(
+                "knowledge",
+                buildJsonObject {
+                    put("enabled", knowledge?.bool("enabled") ?: true)
+                    put("items", JsonArray(items))
+                },
+            )
+        }
+        saveProfilePatch(patch)
+    }
+
+    fun toggleKnowledgeItem(index: Int, enabled: Boolean) {
+        val knowledge = _uiState.value.profileState?.obj("knowledge")
+        val items = (knowledge?.arr("items") ?: JsonArray(emptyList())).mapIndexed { i, el ->
+            if (i == index && el is JsonObject) {
+                JsonObject(el.toMutableMap().apply { put("enabled", JsonPrimitive(enabled)) })
+            } else el
+        }
+        val patch = buildJsonObject {
+            put(
+                "knowledge",
+                buildJsonObject {
+                    put("enabled", knowledge?.bool("enabled") ?: true)
+                    put("items", JsonArray(items))
+                },
+            )
+        }
+        saveProfilePatch(patch)
+    }
+
+    fun toggleKnowledgeEnabled(enabled: Boolean) {
+        saveProfilePatch(
+            buildJsonObject {
+                put("knowledge", buildJsonObject { put("enabled", enabled) })
+            },
+        )
+    }
+
+    fun addWorkflowEmail(alias: String, instruction: String) {
+        if (alias.trim().isBlank()) {
+            showToast("Alias is required")
+            return
+        }
+        val mail = _uiState.value.profileState?.obj("mail_ethos")
+        val workflows = (mail?.arr("workflows") ?: JsonArray(emptyList())).toMutableList()
+        workflows.add(
+            buildJsonObject {
+                put("alias", alias.trim())
+                put("instruction", instruction.trim())
+            },
+        )
+        saveProfilePatch(
+            buildJsonObject {
+                put("mail_ethos", buildJsonObject { put("workflows", JsonArray(workflows)) })
+            },
+        )
+    }
+
+    fun removeWorkflowEmail(index: Int) {
+        val mail = _uiState.value.profileState?.obj("mail_ethos")
+        val workflows = (mail?.arr("workflows") ?: JsonArray(emptyList()))
+            .filterIndexed { i, _ -> i != index }
+        saveProfilePatch(
+            buildJsonObject {
+                put("mail_ethos", buildJsonObject { put("workflows", JsonArray(workflows)) })
+            },
+        )
+    }
+
+    fun addApprovedSender(email: String) {
+        val clean = email.trim()
+        if (clean.isBlank()) {
+            showToast("Email is required")
+            return
+        }
+        val mail = _uiState.value.profileState?.obj("mail_ethos")
+        val senders = stringList(mail?.get("approved_senders")).toMutableList()
+        if (!senders.contains(clean)) senders.add(clean)
+        saveProfilePatch(
+            buildJsonObject {
+                put(
+                    "mail_ethos",
+                    buildJsonObject {
+                        put("approved_senders", JsonArray(senders.map { JsonPrimitive(it) }))
+                    },
+                )
+            },
+        )
+    }
+
+    fun removeApprovedSender(index: Int) {
+        val mail = _uiState.value.profileState?.obj("mail_ethos")
+        val senders = stringList(mail?.get("approved_senders"))
+            .filterIndexed { i, _ -> i != index }
+        saveProfilePatch(
+            buildJsonObject {
+                put(
+                    "mail_ethos",
+                    buildJsonObject {
+                        put("approved_senders", JsonArray(senders.map { JsonPrimitive(it) }))
+                    },
+                )
+            },
+        )
+    }
+
+    fun triggerMailTask(subject: String, body: String) {
+        if (body.trim().isBlank()) {
+            showToast("Task instructions are required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.triggerMail(subject.trim().ifBlank { "Email Task" }, body.trim())
+                val profile = api.profileState()
+                applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update { it.copy(subLoading = false, toast = "Email queued in Mail Ethos") }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not queue email task",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun reloadSkills() {
+        val data = api.skills()
+        val list = data.arr("skills")?.mapNotNull { it as? JsonObject } ?: emptyList()
+        _uiState.update { it.copy(skills = list, subLoading = false, subError = null) }
+    }
+
+    fun toggleSkill(name: String, enabled: Boolean) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.manageSkill("toggle", name, enabled = enabled)
+                reloadSkills()
+                _uiState.update {
+                    it.copy(toast = "$name ${if (enabled) "enabled" else "disabled"}")
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not update skill") }
+            }
+        }
+    }
+
+    fun createSkill(name: String, description: String) {
+        if (name.trim().isBlank()) {
+            showToast("Skill name is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.manageSkill("create", name.trim(), description.trim())
+                reloadSkills()
+                _uiState.update { it.copy(toast = "Skill created") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not create skill") }
+            }
+        }
+    }
+
+    fun deleteSkill(name: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.manageSkill("delete", name)
+                reloadSkills()
+                _uiState.update { it.copy(toast = "Skill deleted") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not delete skill") }
+            }
+        }
+    }
+
+    private suspend fun reloadConnectors() {
+        val data = api.connectors()
+        val list = data.arr("connectors")?.mapNotNull { it as? JsonObject } ?: emptyList()
+        _uiState.update { it.copy(connectors = list, subLoading = false, subError = null) }
+    }
+
+    fun toggleConnector(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.manageConnector("toggle", id = id, enabled = enabled)
+                reloadConnectors()
+                _uiState.update { it.copy(toast = if (enabled) "Connector enabled" else "Connector disabled") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not update connector") }
+            }
+        }
+    }
+
+    fun addConnector(name: String) {
+        if (name.trim().isBlank()) {
+            showToast("Connector name is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.manageConnector("add", name = name.trim())
+                reloadConnectors()
+                _uiState.update { it.copy(toast = "Added ${name.trim()}") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not add connector") }
+            }
+        }
+    }
+
+    fun refreshDataControls() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true) }
+            try {
+                val data = api.dataControls()
+                _uiState.update { it.copy(dataControls = data, subLoading = false, subError = null) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message) }
+            }
+        }
+    }
+
+    fun runDataControlAction(action: String, sessionId: String = "", fileName: String = "") {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true) }
+            try {
+                api.dataControlAction(action, sessionId, fileName)
+                val data = api.dataControls()
+                _uiState.update { it.copy(dataControls = data, subLoading = false, toast = "Updated") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Action failed") }
+            }
+        }
+    }
+
+    fun setBudget(limitUsd: Double) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true) }
+            try {
+                api.setBudget(limitUsd)
+                val data = api.wallet()
+                val profile = runCatching { api.profileState() }.getOrNull()
+                if (profile != null) applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update { it.copy(walletData = data, subLoading = false, toast = "Budget limit updated") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not update budget") }
+            }
+        }
+    }
+
+    fun setCloudPersist(enabled: Boolean) {
+        saveProfilePatch(
+            buildJsonObject {
+                put("cloud_browser", buildJsonObject { put("persist_login", enabled) })
+            },
+            toast = "Cloud Browser setting saved",
+        )
+    }
+
+    fun clearBrowserCookies() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true) }
+            try {
+                api.clearBrowserCookies()
+                val data = api.browserCookies()
+                val profile = api.profileState()
+                applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update {
+                    it.copy(browserData = data, subLoading = false, toast = "Browser cookies cleared")
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not clear cookies") }
+            }
+        }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true) }
+            try {
+                api.clearCache()
+                val usage = runCatching { api.usage() }.getOrNull()
+                _uiState.update {
+                    it.copy(
+                        usage = usage ?: it.usage,
+                        subLoading = false,
+                        toast = "Cache cleared",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not clear cache") }
             }
         }
     }

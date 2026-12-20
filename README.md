@@ -13,10 +13,10 @@ Native Android client for the Ethos agent, built with Kotlin and Jetpack Compose
 GitHub Actions builds `app-debug.apk` on every push to `main` and uploads it as the
 `ethos-agent-debug-apk` artifact.
 
-Local build (requires JDK 17 + Android SDK platform 35 + Gradle 8.11.1):
+Local build (requires JDK 17 + Android SDK platform 35):
 
 ```bash
-gradle :app:assembleDebug
+./gradlew :app:assembleDebug
 ```
 
 ## Milestones
@@ -27,3 +27,6 @@ gradle :app:assembleDebug
 3. **Local runtime:** embedded Python + PRoot + Ubuntu rootfs in a foreground service.
 4. **Native integrations:** notifications, file picker/share, downloads, deep links.
 5. **Visual parity pass + release signing.**
+
+See [docs/android-architecture.md](docs/android-architecture.md) for the
+client/server contract and the current implementation boundary.

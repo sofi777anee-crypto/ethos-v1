@@ -394,7 +394,7 @@ fun UsageDialog(
             UsageRow("Commands run", commands)
             UsageRow("API called", apiCalled)
             UsageRow("Files created", files)
-            UsageRow("Tokens / Cost", "$tokens tokens ($${String.format(Locale.US, "%.4f", cost)})")
+            UsageRow("Tokens / Cost", "$tokens tokens (\$${String.format(Locale.US, "%.4f", cost)})")
             UsageRow("Time worked", "${seconds}s")
             Spacer(Modifier.height(10.dp))
             RowDivider()

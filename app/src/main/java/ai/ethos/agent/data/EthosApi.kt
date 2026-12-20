@@ -145,12 +145,126 @@ class EthosApi(
         executeJson("POST", "/api/auth/logout", buildJsonObject { })
     }
 
+    suspend fun deleteAccount(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/account/delete", buildJsonObject { })
+    }
+
     suspend fun profileState(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/profile/state")
     }
 
     suspend fun updateProfileState(patch: JsonObject): JsonObject = withContext(Dispatchers.IO) {
         executeJson("POST", "/api/profile/state", patch)
+    }
+
+    suspend fun updateAccount(name: String? = null, email: String? = null): JsonObject =
+        withContext(Dispatchers.IO) {
+            val body = buildJsonObject {
+                if (name != null) put("name", name)
+                if (email != null) put("email", email)
+            }
+            executeJson("POST", "/api/account/update", body)
+        }
+
+    suspend fun skills(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/skills")
+    }
+
+    suspend fun manageSkill(
+        action: String,
+        name: String,
+        description: String = "",
+        enabled: Boolean = true,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action)
+            put("name", name)
+            if (action == "create") {
+                put("description", description)
+                put("category", "Personal")
+            }
+            if (action == "toggle") put("enabled", enabled)
+        }
+        executeJson("POST", "/api/skills/manage", body)
+    }
+
+    suspend fun connectors(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/connectors")
+    }
+
+    suspend fun manageConnector(
+        action: String,
+        id: String = "",
+        name: String = "",
+        enabled: Boolean = true,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action)
+            if (id.isNotBlank()) put("id", id)
+            if (name.isNotBlank()) put("name", name)
+            if (action == "toggle") put("enabled", enabled)
+        }
+        executeJson("POST", "/api/connectors", body)
+    }
+
+    suspend fun dataControls(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/data-controls")
+    }
+
+    suspend fun dataControlAction(
+        action: String,
+        sessionId: String = "",
+        fileName: String = "",
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action)
+            if (sessionId.isNotBlank()) put("target_session_id", sessionId)
+            if (fileName.isNotBlank()) put("file_name", fileName)
+        }
+        executeJson("POST", "/api/data-controls/action", body)
+    }
+
+    suspend fun eval(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/eval")
+    }
+
+    suspend fun wallet(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/wallet")
+    }
+
+    suspend fun setBudget(limitUsd: Double): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/wallet/budget",
+            buildJsonObject { put("budget_limit_usd", limitUsd) },
+        )
+    }
+
+    suspend fun browserCookies(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/browser/cookies")
+    }
+
+    suspend fun clearBrowserCookies(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/browser/cookies/clear", buildJsonObject { })
+    }
+
+    suspend fun clearCache(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/cache/clear", buildJsonObject { })
+    }
+
+    suspend fun cron(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/cron")
+    }
+
+    suspend fun triggerMail(subject: String, body: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/mail-ethos/trigger",
+            buildJsonObject {
+                put("subject", subject)
+                put("body", body)
+            },
+        )
     }
 
     suspend fun sessions(): JsonObject = withContext(Dispatchers.IO) {

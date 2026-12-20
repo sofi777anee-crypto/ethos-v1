@@ -1,6 +1,7 @@
 package ai.ethos.agent.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import ai.ethos.agent.ui.screens.ProfileScreen
 import ai.ethos.agent.ui.screens.SetupScreen
 import ai.ethos.agent.ui.screens.UsageDialog
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun EthosApp(
@@ -36,11 +38,26 @@ fun EthosApp(
     val colors = LocalEthosColors.current
     val context = LocalContext.current
 
+    BackHandler(enabled = state.usageOpen) { viewModel.closeUsage() }
+    BackHandler(enabled = !state.usageOpen && state.screen == AppScreen.PROFILE) {
+        if (state.profileSubpage.isNotBlank()) viewModel.closeProfileSubpage() else viewModel.closeProfile()
+    }
+    BackHandler(enabled = !state.usageOpen && state.screen == AppScreen.CHAT) {
+        viewModel.goHomeFromChat()
+    }
+
     LaunchedEffect(state.toast) {
         val message = state.toast
         if (!message.isNullOrBlank()) {
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             viewModel.consumeToast()
+        }
+    }
+
+    LaunchedEffect(state.usageOpen) {
+        while (state.usageOpen) {
+            delay(2_000)
+            if (state.usageOpen) viewModel.refreshUsage()
         }
     }
 
@@ -103,10 +120,37 @@ fun EthosApp(
             AppScreen.PROFILE -> ProfileScreen(
                 state = state,
                 onBack = viewModel::closeProfile,
+                onOpenSubpage = viewModel::openProfileSubpage,
+                onCloseSubpage = viewModel::closeProfileSubpage,
                 onLogout = viewModel::logout,
+                onDeleteAccount = viewModel::deleteAccount,
                 onOpenUsage = viewModel::openUsage,
-                onToggleLanguage = viewModel::cycleLanguage,
-                onCycleAppearance = viewModel::cycleAppearance,
+                onUpdateName = viewModel::updateProfileName,
+                onUpdateEmail = viewModel::updateProfileEmail,
+                onCycleAvatar = viewModel::cycleAvatarColor,
+                onSetLanguage = viewModel::updateLanguage,
+                onSetAppearance = viewModel::updateAppearance,
+                onAddVoice = viewModel::addVoiceWord,
+                onRemoveVoice = viewModel::removeVoiceWord,
+                onAddKnowledge = viewModel::addKnowledgeItem,
+                onDeleteKnowledge = viewModel::deleteKnowledgeItem,
+                onToggleKnowledge = viewModel::toggleKnowledgeEnabled,
+                onToggleKnowledgeItem = viewModel::toggleKnowledgeItem,
+                onTriggerMail = viewModel::triggerMailTask,
+                onAddWorkflow = viewModel::addWorkflowEmail,
+                onRemoveWorkflow = viewModel::removeWorkflowEmail,
+                onAddSender = viewModel::addApprovedSender,
+                onRemoveSender = viewModel::removeApprovedSender,
+                onToggleSkill = viewModel::toggleSkill,
+                onCreateSkill = viewModel::createSkill,
+                onDeleteSkill = viewModel::deleteSkill,
+                onAddConnector = viewModel::addConnector,
+                onToggleConnector = viewModel::toggleConnector,
+                onRunDataControl = viewModel::runDataControlAction,
+                onSetBudget = viewModel::setBudget,
+                onSetCloudPersist = viewModel::setCloudPersist,
+                onClearBrowserCookies = viewModel::clearBrowserCookies,
+                onClearCache = viewModel::clearCache,
                 onComingSoon = viewModel::showToast,
             )
         }
