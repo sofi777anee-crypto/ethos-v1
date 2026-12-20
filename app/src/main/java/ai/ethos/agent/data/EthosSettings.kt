@@ -14,7 +14,7 @@ class EthosSettings(context: Context) {
         set(value) = prefs.edit().putString("remote_url", value.trim().trimEnd('/')).apply()
 
     var localPort: Int
-        get() = prefs.getInt("local_port", 8080)
+        get() = prefs.getInt("local_port", 18180)
         set(value) = prefs.edit().putInt("local_port", value).apply()
 
     var localProvider: String

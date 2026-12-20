@@ -17,12 +17,16 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +60,7 @@ class LocalRuntimeService : Service() {
     @Volatile private var stopRequested = false
     private lateinit var rootfs: File
     private lateinit var runtimeLibs: File
+    private lateinit var prootTemp: File
     private var intentProvider: String = "gemini"
     private var intentModel: String = "gemini-2.5-flash"
     private var intentApiKey: String = ""
@@ -87,6 +92,7 @@ class LocalRuntimeService : Service() {
         try {
             rootfs = File(filesDir, "local-runtime/ubuntu")
             runtimeLibs = File(filesDir, "local-runtime/libs").apply { mkdirs() }
+            prootTemp = File(cacheDir, "proot-tmp").apply { mkdirs() }
             installRuntimeLibraries()
             if (!File(rootfs, "usr/bin/apt-get").isFile) installUbuntuBase()
             installServerSource()
@@ -106,7 +112,7 @@ class LocalRuntimeService : Service() {
             val command = prootCommand("/opt/ethos") + listOf(
                 "/usr/bin/env", "-u", "LD_LIBRARY_PATH",
                 "/usr/bin/python3", "main.py",
-                "--serve", "--host", "127.0.0.1", "--port", "8080",
+                "--serve", "--host", "127.0.0.1", "--port", LOCAL_PORT.toString(),
                 "--backend", "local", "--profile", "mobile",
             )
             serverProcess = ProcessBuilder(command)
@@ -116,6 +122,7 @@ class LocalRuntimeService : Service() {
                     environment()["PYTHONUNBUFFERED"] = "1"
                     environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
                     environment()["PATH"] = UBUNTU_PATH
+                    environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
                     environment()["AGENT_PROVIDER"] = intentProvider
                     environment()["AGENT_MODEL"] = intentModel
                     if (intentProvider == "gemini") environment()["GEMINI_API_KEY"] = intentApiKey
@@ -124,8 +131,25 @@ class LocalRuntimeService : Service() {
                 .start()
             intentApiKey = ""
             val process = serverProcess ?: error("Could not start the local Ethos process")
+            var ready = false
+            for (attempt in 0 until 40) {
+                if (!process.isAlive) error("The local Ethos server exited during startup")
+                ready = runCatching {
+                    val connection = URL("http://127.0.0.1:$LOCAL_PORT/healthz").openConnection() as HttpURLConnection
+                    connection.connectTimeout = 700
+                    connection.readTimeout = 700
+                    try {
+                        connection.responseCode == 200
+                    } finally {
+                        connection.disconnect()
+                    }
+                }.getOrDefault(false)
+                if (ready) break
+                delay(500)
+            }
+            check(ready) { "Local Ethos did not answer on port $LOCAL_PORT" }
             LocalRuntimeState.set(LocalRuntimePhase.RUNNING, "Local Ethos server is running")
-            updateNotification("Local Ethos server is running on port 8080")
+            updateNotification("Local Ethos server is running on port $LOCAL_PORT")
             process.inputStream.bufferedReader().useLines { lines ->
                 lines.forEach { line ->
                     if (line.isNotBlank()) updateNotification("Ethos server: ${line.take(120)}")
@@ -160,6 +184,7 @@ class LocalRuntimeService : Service() {
             connection.connect()
             check(connection.responseCode in 200..299) { "Ubuntu download failed (${connection.responseCode})" }
             val length = connection.contentLengthLong
+            var lastProgress = -1
             connection.inputStream.use { input ->
                 FileOutputStream(archive).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -171,8 +196,11 @@ class LocalRuntimeService : Service() {
                         copied += count
                         if (length > 0) {
                             val progress = (copied * 100 / length).toInt()
-                            LocalRuntimeState.set(LocalRuntimePhase.PREPARING, "Downloading Ubuntu 24.04", progress)
-                            updateNotification("Downloading Ubuntu 24.04 · $progress%", progress)
+                            if (progress != lastProgress) {
+                                lastProgress = progress
+                                LocalRuntimeState.set(LocalRuntimePhase.PREPARING, "Downloading Ubuntu 24.04", progress)
+                                updateNotification("Downloading Ubuntu 24.04 · $progress%", progress)
+                            }
                         }
                     }
                 }
@@ -180,7 +208,7 @@ class LocalRuntimeService : Service() {
             check(sha256(archive) == UBUNTU_SHA256) { "Ubuntu archive checksum did not match" }
         }
 
-        LocalRuntimeState.set(LocalRuntimePhase.PREPARING, "Unpacking Ubuntu", 100)
+        LocalRuntimeState.set(LocalRuntimePhase.PREPARING, "Unpacking Ubuntu")
         updateNotification("Unpacking Ubuntu runtime")
         rootfs.deleteRecursively()
         rootfs.mkdirs()
@@ -198,6 +226,16 @@ class LocalRuntimeService : Service() {
                     entry.isSymbolicLink -> {
                         output.parentFile?.mkdirs()
                         runCatching { android.system.Os.symlink(entry.linkName, output.absolutePath) }
+                    }
+                    entry.isLink -> {
+                        val linkTarget = File(rootfs, entry.linkName).canonicalFile
+                        check(linkTarget.toPath().startsWith(rootfs.canonicalFile.toPath())) {
+                            "Unsafe hard link in Ubuntu archive"
+                        }
+                        check(linkTarget.isFile) { "Missing hard-link target in Ubuntu archive" }
+                        output.parentFile?.mkdirs()
+                        Files.copy(linkTarget.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        output.setExecutable(entry.mode.toInt() and 73 != 0, false)
                     }
                     entry.isFile -> {
                         output.parentFile?.mkdirs()
@@ -241,33 +279,37 @@ class LocalRuntimeService : Service() {
     }
 
     private suspend fun runProot(command: List<String>, timeoutMs: Long) = withContext(Dispatchers.IO) {
+        val output = File(filesDir, "local-runtime/setup.log")
+        output.parentFile?.mkdirs()
         val process = ProcessBuilder(prootCommand() + listOf("/usr/bin/env", "-u", "LD_LIBRARY_PATH") + command)
             .directory(rootfs)
             .redirectErrorStream(true)
+            .redirectOutput(output)
             .apply {
                 environment()["DEBIAN_FRONTEND"] = "noninteractive"
                 environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
                 environment()["PATH"] = UBUNTU_PATH
+                environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
             }
             .start()
         setupProcess = process
-        val started = System.currentTimeMillis()
-        process.inputStream.bufferedReader().useLines { lines ->
-            lines.forEach { line ->
-                if (line.isNotBlank()) {
-                    val message = line.takeLast(180)
-                    LocalRuntimeState.set(LocalRuntimePhase.INSTALLING, message)
-                    updateNotification(message)
-                }
-                if (System.currentTimeMillis() - started > timeoutMs) {
-                    process.destroyForcibly()
-                    error("Ubuntu setup timed out")
-                }
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        setupProcess = null
+        if (!finished) {
+            process.destroyForcibly()
+            error("Ubuntu setup timed out")
+        }
+        val lastLine = output.useLines { it.filter(String::isNotBlank).lastOrNull()?.takeLast(180).orEmpty() }
+        if (lastLine.isNotBlank()) {
+            LocalRuntimeState.set(LocalRuntimePhase.INSTALLING, lastLine)
+            updateNotification(lastLine)
+        }
+        output.delete()
+        if (!stopRequested) {
+            check(process.exitValue() == 0) {
+                "Ubuntu setup command failed (${command.last()}): ${lastLine.ifBlank { "no error details" }}"
             }
         }
-        val exitCode = process.waitFor()
-        setupProcess = null
-        if (!stopRequested) check(exitCode == 0) { "Ubuntu setup command failed (${command.last()})" }
     }
 
     private fun prootCommand(workingDirectory: String = "/root"): List<String> {
@@ -275,7 +317,7 @@ class LocalRuntimeService : Service() {
         check(proot.canExecute()) { "Bundled PRoot is missing or cannot execute" }
         return listOf(
             proot.absolutePath,
-            "-0", "-r", rootfs.absolutePath,
+            "-0", "-l", "-r", rootfs.absolutePath,
             "-b", "/dev", "-b", "/proc", "-b", "/sys",
             "-b", "${runtimeLibs.absolutePath}:${runtimeLibs.absolutePath}",
             "-w", workingDirectory,
@@ -368,6 +410,7 @@ class LocalRuntimeService : Service() {
         const val EXTRA_PROVIDER = "provider"
         const val EXTRA_MODEL = "model"
         const val EXTRA_API_KEY = "api_key"
+        private const val LOCAL_PORT = 18180
         private const val CHANNEL_ID = "ethos_local_runtime"
         private const val NOTIFICATION_ID = 2408
         private const val SERVER_SOURCE_VERSION = "local-runtime-2026-12"

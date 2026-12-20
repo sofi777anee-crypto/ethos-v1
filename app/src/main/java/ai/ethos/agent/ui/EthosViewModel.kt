@@ -426,7 +426,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         settings.localModel = selectedModel
         localApiKeyStore.save(selectedProvider, secret)
         settings.serverMode = "local"
-        settings.localPort = 8080
+        settings.localPort = 18180
         _uiState.update {
             it.copy(
                 serverMode = "local",

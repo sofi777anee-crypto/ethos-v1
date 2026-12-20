@@ -200,6 +200,13 @@ fun SetupScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = PasswordVisualTransformation(),
                     )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        "First setup downloads Ubuntu and Python packages. Internet is needed.",
+                        color = colors.muted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
                     if (state.localRuntimePhase == LocalRuntimePhase.PREPARING || state.localRuntimePhase == LocalRuntimePhase.INSTALLING) {
                         Spacer(Modifier.height(10.dp))
                         Text(state.localRuntimeMessage, color = colors.muted, fontSize = 12.5.sp, maxLines = 2)
@@ -222,13 +229,9 @@ fun SetupScreen(
                         Spacer(Modifier.height(7.dp))
                         Text(state.error, color = colors.danger, fontSize = 12.5.sp)
                     }
-                    if (!state.error.isNullOrBlank() && state.localRuntimePhase == LocalRuntimePhase.FAILED) {
-                        Spacer(Modifier.height(5.dp))
-                        Text(state.error, color = colors.danger, fontSize = 12.5.sp)
-                    }
                     Spacer(Modifier.height(10.dp))
                     if (state.localRuntimePhase == LocalRuntimePhase.PREPARING || state.localRuntimePhase == LocalRuntimePhase.INSTALLING) {
-                        PillDarkButton("Stop setup", onClick = onStopLocal, enabled = !state.loading)
+                        PillDarkButton("Stop setup", onClick = onStopLocal)
                     } else {
                         PillDarkButton(
                             text = if (state.localRuntimePhase == LocalRuntimePhase.RUNNING) "Connect locally" else "Start local server",
@@ -241,7 +244,7 @@ fun SetupScreen(
 
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "v0.3.0 · Native Jetpack Compose client",
+                text = "v0.3.1 · Native Jetpack Compose client",
                 color = colors.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

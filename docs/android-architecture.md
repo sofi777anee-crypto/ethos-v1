@@ -11,7 +11,7 @@ profile state, usage, files and agent execution.
 - **Remote:** use the configured server URL. HTTPS is recommended; HTTP is
   accepted for loopback and private-network development endpoints.
 - **Local:** the app starts an ARM64 PRoot foreground service and uses
-  `http://127.0.0.1:8080`. On first start it downloads the official Ubuntu 24.04.5
+  `http://127.0.0.1:18180`. On first start it downloads the official Ubuntu 24.04.5
   ARM64 base archive, verifies its SHA-256, extracts it into app-private storage,
   installs Python with Ubuntu's package manager, and unpacks the server source.
   The rootfs and agent workspace remain in app-private storage.
@@ -56,3 +56,5 @@ libraries, packaged in `jniLibs/arm64-v8a`. Ubuntu itself is downloaded on first
 use rather than inflating the APK with a full root filesystem. Initial setup
 needs internet access and can take several minutes. The first implementation
 supports Gemini and OpenAI provider keys entered in the local setup screen.
+PRoot's link-to-symlink mode is enabled because Android app storage does not
+support all hard-link operations used by Ubuntu package installation.
