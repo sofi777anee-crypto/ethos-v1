@@ -10,6 +10,7 @@ import ai.ethos.agent.data.PersistentCookieJar
 import ai.ethos.agent.data.arr
 import ai.ethos.agent.data.bool
 import ai.ethos.agent.data.int
+import ai.ethos.agent.data.long
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import java.util.UUID
