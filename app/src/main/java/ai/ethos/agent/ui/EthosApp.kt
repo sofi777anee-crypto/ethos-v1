@@ -45,6 +45,9 @@ fun EthosApp(
     BackHandler(enabled = !state.usageOpen && state.screen == AppScreen.CHAT) {
         viewModel.goHomeFromChat()
     }
+    BackHandler(enabled = !state.usageOpen && state.screen == AppScreen.FILES) {
+        if (state.editingFile.isNotBlank()) viewModel.closeFileEditor() else viewModel.closeFiles()
+    }
 
     LaunchedEffect(state.toast) {
         val message = state.toast
@@ -105,7 +108,18 @@ fun EthosApp(
                 onOpenProfile = viewModel::openProfile,
                 onOpenTask = viewModel::openTask,
                 onCreateTask = viewModel::createNewTask,
+                onOpenFiles = viewModel::openFiles,
+                onOpenScheduled = { viewModel.openProfile(); viewModel.openProfileSubpage("scheduled") },
                 onComingSoon = viewModel::showToast,
+            )
+
+            AppScreen.FILES -> ai.ethos.agent.ui.screens.FilesScreen(
+                state = state,
+                onBack = viewModel::closeFiles,
+                onCloseEditor = viewModel::closeFileEditor,
+                onOpenFile = viewModel::openFile,
+                onEditContent = viewModel::updateEditorContent,
+                onSaveFile = viewModel::saveEditorFile,
             )
 
             AppScreen.CHAT -> ChatScreen(
@@ -151,6 +165,7 @@ fun EthosApp(
                 onSetCloudPersist = viewModel::setCloudPersist,
                 onClearBrowserCookies = viewModel::clearBrowserCookies,
                 onClearCache = viewModel::clearCache,
+                onCreateScheduledTask = viewModel::createScheduledTask,
                 onComingSoon = viewModel::showToast,
             )
         }

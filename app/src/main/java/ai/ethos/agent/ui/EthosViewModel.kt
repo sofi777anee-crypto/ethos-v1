@@ -37,6 +37,7 @@ enum class AppScreen {
     HOME,
     CHAT,
     PROFILE,
+    FILES,
 }
 
 data class ChatMessage(
@@ -51,6 +52,11 @@ data class TaskSummary(
     val title: String,
     val projectName: String = "",
     val starred: Boolean = false,
+)
+
+data class WorkspaceFile(
+    val name: String,
+    val size: Long,
 )
 
 data class EthosUiState(
@@ -91,6 +97,10 @@ data class EthosUiState(
     val walletData: JsonObject? = null,
     val browserData: JsonObject? = null,
     val cronJobs: List<JsonObject> = emptyList(),
+    val files: List<WorkspaceFile> = emptyList(),
+    val editingFile: String = "",
+    val editorContent: String = "",
+    val editorLoading: Boolean = false,
 )
 
 class EthosViewModel(application: Application) : AndroidViewModel(application) {
@@ -584,6 +594,90 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(loading = false, toast = e.message ?: "Could not create task") }
+            }
+        }
+    }
+
+    fun openFiles() {
+        _uiState.update { it.copy(screen = AppScreen.FILES, loading = true, error = null, editingFile = "") }
+        viewModelScope.launch {
+            try {
+                val data = api.files()
+                val files = data.arr("files")?.mapNotNull { element ->
+                    val file = element as? JsonObject ?: return@mapNotNull null
+                    WorkspaceFile(file.str("name").ifBlank { file.str("path") }, file.long("size"))
+                } ?: emptyList()
+                _uiState.update { it.copy(files = files, loading = false) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(loading = false, toast = e.message ?: "Could not load files") }
+            }
+        }
+    }
+
+    fun openFile(name: String) {
+        _uiState.update { it.copy(editorLoading = true, editingFile = name, editorContent = "") }
+        viewModelScope.launch {
+            try {
+                val data = api.readFile(name)
+                _uiState.update {
+                    it.copy(
+                        editorLoading = false,
+                        editingFile = data.str("name").ifBlank { name },
+                        editorContent = data.str("content"),
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(editorLoading = false, toast = e.message ?: "Could not open file") }
+            }
+        }
+    }
+
+    fun updateEditorContent(content: String) {
+        _uiState.update { it.copy(editorContent = content) }
+    }
+
+    fun saveEditorFile() {
+        val name = _uiState.value.editingFile
+        val content = _uiState.value.editorContent
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(editorLoading = true) }
+            try {
+                api.writeFile(name, content)
+                val data = api.files()
+                val files = data.arr("files")?.mapNotNull { element ->
+                    val file = element as? JsonObject ?: return@mapNotNull null
+                    WorkspaceFile(file.str("name").ifBlank { file.str("path") }, file.long("size"))
+                } ?: emptyList()
+                _uiState.update { it.copy(editorLoading = false, files = files, toast = "File saved") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(editorLoading = false, toast = e.message ?: "Could not save file") }
+            }
+        }
+    }
+
+    fun closeFiles() {
+        _uiState.update { it.copy(screen = AppScreen.HOME, editingFile = "", editorContent = "") }
+    }
+
+    fun closeFileEditor() {
+        _uiState.update { it.copy(editingFile = "", editorContent = "", editorLoading = false) }
+    }
+
+    fun createScheduledTask(name: String, prompt: String, recurrence: String, time: String) {
+        if (prompt.trim().isBlank()) {
+            showToast("Please enter a prompt")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true) }
+            try {
+                api.createScheduledTask(name, prompt, recurrence, time)
+                val data = api.cron()
+                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                _uiState.update { it.copy(cronJobs = jobs, subLoading = false, toast = "Scheduled task saved") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, toast = e.message ?: "Could not schedule task") }
             }
         }
     }

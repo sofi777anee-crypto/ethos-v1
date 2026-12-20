@@ -128,6 +128,7 @@ fun ProfileScreen(
     onSetCloudPersist: (Boolean) -> Unit,
     onClearBrowserCookies: () -> Unit,
     onClearCache: () -> Unit,
+    onCreateScheduledTask: (String, String, String, String) -> Unit,
     onComingSoon: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
@@ -143,6 +144,7 @@ fun ProfileScreen(
     var addConnector by remember { mutableStateOf(false) }
     var budgetDialog by remember { mutableStateOf(false) }
     var mailTaskDialog by remember { mutableStateOf(false) }
+    var scheduledTaskDialog by remember { mutableStateOf(false) }
 
     val name = state.profileName.ifBlank { "Account" }
     val appearanceLabel = when (state.appearance) {
@@ -300,6 +302,7 @@ fun ProfileScreen(
                 onSetCloudPersist = onSetCloudPersist,
                 onClearBrowserCookies = onClearBrowserCookies,
                 onRunDataControl = onRunDataControl,
+                onCreateScheduledTask = { scheduledTaskDialog = true },
             )
         }
     }
@@ -351,6 +354,13 @@ fun ProfileScreen(
     if (mailTaskDialog) TwoFieldDialog("Send Email Task to Ethos", "Subject", "Task instructions", onDismiss = { mailTaskDialog = false }) { subject, body ->
         mailTaskDialog = false; onTriggerMail(subject, body)
     }
+    if (scheduledTaskDialog) ScheduledTaskDialog(
+        onDismiss = { scheduledTaskDialog = false },
+        onCreate = { name, prompt, recurrence, time ->
+            scheduledTaskDialog = false
+            onCreateScheduledTask(name, prompt, recurrence, time)
+        },
+    )
 }
 
 @Composable
@@ -388,6 +398,7 @@ private fun ColumnScope.ProfileSubpage(
     onSetCloudPersist: (Boolean) -> Unit,
     onClearBrowserCookies: () -> Unit,
     onRunDataControl: (String, String, String) -> Unit,
+    onCreateScheduledTask: () -> Unit,
 ) {
     val colors = LocalEthosColors.current
     val profile = state.profileState
@@ -578,7 +589,7 @@ private fun ColumnScope.ProfileSubpage(
                         Text(job.str("prompt"), color = colors.muted, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                SmallAction("+ New scheduled task") { onComingSoon("Scheduled task creation is coming in the next parity pass.") }
+                SmallAction("+ New scheduled task", onCreateScheduledTask)
             }
             "integrations" -> {
                 val integrations = profile?.obj("integrations")
@@ -874,6 +885,58 @@ private fun TwoFieldDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
                 PillDarkButton("Save", onClick = { onSave(first, second) }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduledTaskDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String, String, String, String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    var name by remember { mutableStateOf("") }
+    var prompt by remember { mutableStateOf("") }
+    var recurrence by remember { mutableStateOf("daily") }
+    var time by remember { mutableStateOf("08:00") }
+    val frequencies = listOf("daily" to "Daily", "weekly" to "Weekly", "hourly" to "Hourly")
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface)
+                .verticalScroll(rememberScrollState()).padding(20.dp),
+        ) {
+            Text("New scheduled task", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(14.dp))
+            EthosTextField(name, { name = it }, "Task name")
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(prompt, { prompt = it }, "What should Ethos do?", singleLine = false, minHeight = 90.dp)
+            Spacer(Modifier.height(12.dp))
+            Text("Repeat", color = colors.muted, fontSize = 13.sp)
+            Spacer(Modifier.height(7.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                frequencies.forEach { (value, label) ->
+                    val selected = recurrence == value
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) colors.darkButton else colors.inputBg)
+                            .clickable { recurrence = value }.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label, color = if (selected) colors.authBg else colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(time, { time = it }, "Time (HH:MM)")
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton(
+                    "Create",
+                    onClick = { onCreate(name.ifBlank { "Scheduled task" }, prompt, recurrence, time) },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

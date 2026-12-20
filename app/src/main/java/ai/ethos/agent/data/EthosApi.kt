@@ -25,6 +25,7 @@ class EthosApiException(message: String, val statusCode: Int? = null) : Exceptio
 
 fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull ?: ""
 fun JsonObject.int(key: String): Int = (this[key] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
 fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
 fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
@@ -254,6 +255,42 @@ class EthosApi(
 
     suspend fun cron(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/cron")
+    }
+
+    suspend fun createScheduledTask(name: String, prompt: String, recurrence: String, time: String): JsonObject =
+        withContext(Dispatchers.IO) {
+            executeJson(
+                "POST",
+                "/api/cron",
+                buildJsonObject {
+                    put("name", name)
+                    put("prompt", prompt)
+                    put("recurrence", recurrence)
+                    put("time", time)
+                    put("never_ends", true)
+                    put("skip_confirmations", false)
+                },
+            )
+        }
+
+    suspend fun files(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/files")
+    }
+
+    suspend fun readFile(name: String): JsonObject = withContext(Dispatchers.IO) {
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        executeJson("GET", "/api/files/read?name=$encoded")
+    }
+
+    suspend fun writeFile(name: String, content: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/files/write",
+            buildJsonObject {
+                put("name", name)
+                put("content", content)
+            },
+        )
     }
 
     suspend fun triggerMail(subject: String, body: String): JsonObject = withContext(Dispatchers.IO) {

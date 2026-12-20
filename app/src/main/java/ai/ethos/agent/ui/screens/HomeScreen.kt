@@ -70,6 +70,8 @@ fun HomeScreen(
     onOpenProfile: () -> Unit,
     onOpenTask: (TaskSummary) -> Unit,
     onCreateTask: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenScheduled: () -> Unit,
     onComingSoon: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
@@ -156,6 +158,8 @@ fun HomeScreen(
                             .border(1.dp, colors.softBorder, RoundedCornerShape(14.dp))
                             .clickable {
                                 if (shortcut.opensProfile) onOpenProfile()
+                                else if (shortcut.label == "Library") onOpenFiles()
+                                else if (shortcut.label == "Scheduled") onOpenScheduled()
                                 else onComingSoon("${shortcut.label} is coming in the next parity milestone.")
                             }
                             .padding(12.dp),
