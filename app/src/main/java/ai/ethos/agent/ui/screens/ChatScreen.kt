@@ -510,10 +510,6 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenCompu
                     )
                 }
             }
-            if (message.content.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                MarkdownText(message.content, streaming = message.streaming, baseFontSize = 15)
-            }
             val groups = chatDisplayGroups(message.timeline)
             groups.forEachIndexed { groupIndex, group ->
                 if (group.firstOrNull()?.type == "step") {
@@ -558,6 +554,10 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenCompu
                     }
                     else -> if (entry.text.isNotBlank()) Text(entry.text, color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                 } }
+            }
+            if (message.content.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                MarkdownText(message.content, streaming = message.streaming, baseFontSize = 15)
             }
             if (message.draft.isNotBlank() && message.streaming) {
                 Text(message.draft, color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 7.dp))
