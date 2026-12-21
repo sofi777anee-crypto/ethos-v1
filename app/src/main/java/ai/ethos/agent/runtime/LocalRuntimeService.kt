@@ -10,7 +10,10 @@ import android.app.PendingIntent
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
+import android.os.Process
 import android.provider.MediaStore
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import ai.ethos.agent.BuildConfig
@@ -100,7 +103,7 @@ class LocalRuntimeService : Service() {
         try {
             rootfs = File(filesDir, "local-runtime/ubuntu")
             runtimeLibs = File(filesDir, "local-runtime/libs").apply { mkdirs() }
-            prootTemp = File(cacheDir, "proot-tmp").apply { mkdirs() }
+            prootTemp = File(filesDir, "local-runtime/proot-tmp").apply { mkdirs() }
             File(filesDir, "local-runtime/setup-trace.log").writeText("")
             trace("prepareAndStart version=${BuildConfig.VERSION_NAME} sdk=${Build.VERSION.SDK_INT}")
             installRuntimeLibraries()
@@ -470,6 +473,8 @@ class LocalRuntimeService : Service() {
                 appendLine("nativeLibraryDir=${applicationInfo.nativeLibraryDir}")
                 appendLine("rootfs checks:")
                 appendLine(rootChecks)
+                appendLine("runtime environment:")
+                appendLine(runtimeEnvironmentReport())
                 appendLine("trace:")
                 appendLine(traceText)
             }
@@ -486,6 +491,61 @@ class LocalRuntimeService : Service() {
         }
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
         contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+    }
+
+    private fun runtimeEnvironmentReport(): String = buildString {
+        val selinux = runCatching {
+            File("/proc/self/attr/current").readText().trim { it <= ' ' }
+        }.getOrDefault("unknown")
+        val status = runCatching {
+            File("/proc/self/status").readLines()
+                .filter { it.startsWith("Uid:") || it.startsWith("Gid:") || it.startsWith("NoNewPrivs:") || it.startsWith("Seccomp:") }
+                .joinToString("; ")
+        }.getOrDefault("unknown")
+        appendLine("  targetSdk=${applicationInfo.targetSdkVersion} minSdk=${applicationInfo.minSdkVersion} uid=${Process.myUid()}")
+        appendLine("  selinux=$selinux")
+        appendLine("  proc=$status")
+        if (::rootfs.isInitialized) {
+            appendLine("  env=${fileDescription(File(rootfs, "usr/bin/env"))}")
+            appendLine("  loader=${fileDescription(File(rootfs, "lib/ld-linux-aarch64.so.1"))}")
+            appendLine("  realLoader=${fileDescription(File(rootfs, "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"))}")
+        }
+        if (::prootTemp.isInitialized) {
+            appendLine("  prootTemp=${prootTemp.absolutePath} dirMode=${fileDescription(prootTemp)}")
+            val files = prootTemp.listFiles()?.sortedByDescending { it.lastModified() }?.take(6).orEmpty()
+            appendLine("  prootTempFiles=${files.size}")
+            files.forEach { appendLine("    ${it.name} len=${it.length()} ${fileDescription(it)}") }
+        }
+        appendLine("  execProbeFiles=${execProbe(File(filesDir, "local-runtime/exec-probe"))}")
+        appendLine("  execProbeCache=${execProbe(File(cacheDir, "exec-probe"))}")
+    }
+
+    private fun fileDescription(file: File): String {
+        val stat = runCatching { Os.stat(file.absolutePath) }.getOrNull() ?: return "missing"
+        val xOk = runCatching { Os.access(file.absolutePath, OsConstants.X_OK) }.getOrDefault(false)
+        val mode = Integer.toOctalString(stat.st_mode and 0x1FF)
+        return "mode=$mode uid=${stat.st_uid} x_ok=$xOk"
+    }
+
+    private fun execProbe(directory: File): String {
+        val target = File(directory.apply { mkdirs() }, "exec-probe")
+        return runCatching {
+            File("/system/bin/sh").copyTo(target, overwrite = true)
+            target.setExecutable(true, true)
+            val probe = ProcessBuilder(target.absolutePath, "-c", "echo probe-ok")
+                .redirectErrorStream(true)
+                .start()
+            val finished = probe.waitFor(5, TimeUnit.SECONDS)
+            if (!finished) {
+                probe.destroyForcibly()
+                "timeout"
+            } else {
+                val output = probe.inputStream.bufferedReader().use { it.readText() }.trim().take(160)
+                val details = fileDescription(target)
+                target.delete()
+                "exit=${probe.exitValue()} out=$output $details"
+            }
+        }.getOrElse { error -> "error=${error.javaClass.simpleName}: ${error.message}" }
     }
 
     private fun stopRuntime() {
