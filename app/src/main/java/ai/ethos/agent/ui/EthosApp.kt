@@ -135,6 +135,10 @@ fun EthosApp(
                 onOpenFiles = viewModel::openFiles,
                 onOpenScheduled = viewModel::openScheduledFromChat,
                 onOpenConnectors = viewModel::openConnectorsFromChat,
+                onRenameTask = viewModel::renameCurrentTask,
+                onToggleTaskFlag = viewModel::toggleCurrentTaskFlag,
+                onQuoteTask = viewModel::quoteCurrentTask,
+                onDeleteTask = viewModel::deleteCurrentTask,
             )
 
             AppScreen.PROFILE -> ProfileScreen(

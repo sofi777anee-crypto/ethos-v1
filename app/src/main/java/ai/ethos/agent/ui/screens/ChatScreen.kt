@@ -67,6 +67,7 @@ import ai.ethos.agent.ui.ChatMessage
 import ai.ethos.agent.ui.EthosUiState
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
+import ai.ethos.agent.data.bool
 import ai.ethos.agent.ui.components.EthosIconButton
 import ai.ethos.agent.ui.components.PillDarkButton
 import ai.ethos.agent.ui.components.RowDivider
@@ -90,12 +91,19 @@ fun ChatScreen(
     onOpenFiles: () -> Unit,
     onOpenScheduled: () -> Unit,
     onOpenConnectors: () -> Unit,
+    onRenameTask: (String) -> Unit,
+    onToggleTaskFlag: (String) -> Unit,
+    onQuoteTask: () -> Unit,
+    onDeleteTask: () -> Unit,
 ) {
     val colors = LocalEthosColors.current
-    var input by remember { mutableStateOf("") }
+    var input by remember(state.activeConversationId) { mutableStateOf(state.composerDraft) }
     var previewOpen by remember { mutableStateOf(false) }
     var modelOpen by remember { mutableStateOf(false) }
     var optionsOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var deleteOpen by remember { mutableStateOf(false) }
+    var taskName by remember(state.sessionMeta) { mutableStateOf(state.sessionMeta?.str("title").orEmpty()) }
     val clipboard = LocalClipboardManager.current
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -176,6 +184,24 @@ fun ChatScreen(
                     contentDescription = "Task Options",
                     onClick = { optionsOpen = true },
                 )
+            }
+        }
+
+        val taskTitle = state.sessionMeta?.str("title").orEmpty()
+        val taskProject = state.sessionMeta?.str("project_name").orEmpty()
+        val taskPinned = state.sessionMeta?.bool("pinned") == true
+        val taskStarred = state.sessionMeta?.bool("starred") == true
+        val taskArchived = state.sessionMeta?.bool("archived") == true
+        if (taskTitle.isNotBlank() || taskProject.isNotBlank() || taskPinned || taskStarred || taskArchived) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 58.dp, end = 16.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(taskTitle.ifBlank { "Active Task" }, color = colors.muted, fontSize = 11.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                listOfNotNull(taskProject.takeIf(String::isNotBlank), "Pinned".takeIf { taskPinned }, "★ Favorite".takeIf { taskStarred }, "Archived".takeIf { taskArchived }).forEach { tag ->
+                    Text(tag, color = colors.muted, fontSize = 9.sp, modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(colors.inputBg).padding(horizontal = 6.dp, vertical = 3.dp))
+                }
             }
         }
 
@@ -359,11 +385,34 @@ fun ChatScreen(
         onClose = { modelOpen = false },
     )
     if (optionsOpen) TaskOptionsDialog(
+        state = state,
         onClose = { optionsOpen = false },
         onNewTask = { optionsOpen = false; onNewTask() },
         onFiles = { optionsOpen = false; onOpenFiles() },
         onScheduled = { optionsOpen = false; onOpenScheduled() },
         onUsage = { optionsOpen = false; onOpenUsage() },
+        onRename = { optionsOpen = false; taskName = state.sessionMeta?.str("title").orEmpty(); renameOpen = true },
+        onPin = { optionsOpen = false; onToggleTaskFlag("pinned") },
+        onStar = { optionsOpen = false; onToggleTaskFlag("starred") },
+        onArchive = { optionsOpen = false; onToggleTaskFlag("archived") },
+        onQuote = { optionsOpen = false; onQuoteTask() },
+        onDelete = { optionsOpen = false; deleteOpen = true },
+        onCopy = {
+            optionsOpen = false
+            val base = if (state.serverMode == "local") "http://127.0.0.1:18180" else state.remoteUrl.trimEnd('/')
+            val link = "$base/?session=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}"
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(link))
+            onComingSoon("Task link copied")
+        },
+    )
+    if (renameOpen) TaskRenameDialog(
+        initial = taskName,
+        onClose = { renameOpen = false },
+        onSave = { value -> renameOpen = false; onRenameTask(value) },
+    )
+    if (deleteOpen) ConfirmTaskDeleteDialog(
+        onClose = { deleteOpen = false },
+        onDelete = { deleteOpen = false; onDeleteTask() },
     )
 }
 
@@ -589,26 +638,79 @@ private fun ModelPickerDialog(selected: String, onSelect: (String) -> Unit, onCl
 
 @Composable
 private fun TaskOptionsDialog(
+    state: EthosUiState,
     onClose: () -> Unit,
     onNewTask: () -> Unit,
     onFiles: () -> Unit,
     onScheduled: () -> Unit,
     onUsage: () -> Unit,
+    onRename: () -> Unit,
+    onPin: () -> Unit,
+    onStar: () -> Unit,
+    onArchive: () -> Unit,
+    onQuote: () -> Unit,
+    onDelete: () -> Unit,
+    onCopy: () -> Unit,
 ) {
     val colors = LocalEthosColors.current
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
             Text("Task options", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
             listOf(
+                "Copy task link" to onCopy,
+                "Rename" to onRename,
                 "New task" to onNewTask,
                 "View all files" to onFiles,
                 "Schedule task" to onScheduled,
                 "Usage & cost" to onUsage,
+                (if (state.sessionMeta?.bool("pinned") == true) "Unpin" else "Pin") to onPin,
+                (if (state.sessionMeta?.bool("starred") == true) "Remove favorite" else "Favorite") to onStar,
+                (if (state.sessionMeta?.bool("archived") == true) "Unarchive" else "Archive") to onArchive,
+                "Quote in new task" to onQuote,
+                "Delete task" to onDelete,
             ).forEach { (label, action) ->
                 Text(label, color = colors.text, fontSize = 14.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = action).padding(horizontal = 10.dp, vertical = 13.dp))
                 RowDivider()
             }
             PillDarkButton("Close", onClose, Modifier.padding(top = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun TaskRenameDialog(initial: String, onClose: () -> Unit, onSave: (String) -> Unit) {
+    val colors = LocalEthosColors.current
+    var value by remember(initial) { mutableStateOf(initial) }
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(18.dp)) {
+            Text("Rename task", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            BasicTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                textStyle = TextStyle(color = colors.text, fontSize = 14.sp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.inputBg).padding(13.dp),
+            )
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillLightButton("Cancel", onClose, Modifier.weight(1f))
+                PillDarkButton("Save", { onSave(value) }, Modifier.weight(1f), enabled = value.isNotBlank())
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmTaskDeleteDialog(onClose: () -> Unit, onDelete: () -> Unit) {
+    val colors = LocalEthosColors.current
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(18.dp)) {
+            Text("Delete this task?", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("The task will be removed from your history.", color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillLightButton("Cancel", onClose, Modifier.weight(1f))
+                PillDarkButton("Delete", onDelete, Modifier.weight(1f))
+            }
         }
     }
 }

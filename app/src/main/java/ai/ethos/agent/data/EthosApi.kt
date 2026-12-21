@@ -313,6 +313,14 @@ class EthosApi(
         executeJson("GET", "/api/session/meta")
     }
 
+    suspend fun updateSessionMeta(patch: JsonObject): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/session/meta", patch)
+    }
+
+    suspend fun deleteCurrentSession(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/session/delete", buildJsonObject { })
+    }
+
     suspend fun history(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/history")
     }

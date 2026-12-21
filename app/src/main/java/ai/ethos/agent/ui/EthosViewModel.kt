@@ -109,6 +109,8 @@ data class EthosUiState(
     val isStreaming: Boolean = false,
     val statusText: String = "",
     val modelLabel: String = "Ethos Lite",
+    val sessionMeta: JsonObject? = null,
+    val composerDraft: String = "",
     val profileName: String = "",
     val profileEmail: String = "",
     val profileUserId: String = "",
@@ -705,6 +707,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     settings.setConversationId(task.sessionId)
                 }
                 val history = api.history()
+                val meta = runCatching { api.sessionMeta() }.getOrNull()
                 val sid = history.str("session_id").ifBlank { task.sessionId }
                 if (sid.isNotBlank()) settings.setConversationId(sid)
                 val messages = parseMessages(history)
@@ -713,6 +716,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         screen = AppScreen.CHAT,
                         activeConversationId = sid,
                         chatMessages = messages,
+                        sessionMeta = meta,
+                        composerDraft = "",
                         executionIntro = "",
                         executionDraft = "",
                         executionSteps = emptyList(),
@@ -736,11 +741,14 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 val res = api.newSession()
                 val sid = res.str("session_id")
                 if (sid.isNotBlank()) settings.setConversationId(sid)
+                val meta = runCatching { api.sessionMeta() }.getOrNull()
                 _uiState.update {
                     it.copy(
                         screen = AppScreen.CHAT,
                         activeConversationId = sid,
                         chatMessages = emptyList(),
+                        sessionMeta = meta,
+                        composerDraft = "",
                         executionIntro = "",
                         executionDraft = "",
                         executionSteps = emptyList(),
@@ -876,6 +884,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     ChatMessage(userId, "user", message),
                     ChatMessage(assistantId, "assistant", "", streaming = true),
                 ),
+                composerDraft = "",
                 executionIntro = "",
                 executionDraft = "",
                 executionSteps = emptyList(),
@@ -960,9 +969,13 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             var steps = state.executionSteps
             var preview = state.livePreview
             var artifacts = state.chatArtifacts
+            var sessionMeta = state.sessionMeta
 
             if (sessionTitle.isNotBlank()) {
                 tasks = tasks.map { if (it.sessionId == state.activeConversationId) it.copy(title = sessionTitle) else it }
+                sessionMeta = JsonObject((sessionMeta?.toMutableMap() ?: mutableMapOf()).apply {
+                    put("title", JsonPrimitive(sessionTitle))
+                })
             }
             if (status.isNotBlank()) statusText = status
             if (toolProgress.isNotBlank()) statusText = toolProgress
@@ -1055,6 +1068,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
             state.copy(
                 chatMessages = messages,
+                sessionMeta = sessionMeta,
                 isStreaming = streaming,
                 statusText = statusText,
                 tasks = tasks,
@@ -1115,6 +1129,87 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeUsage() {
         _uiState.update { it.copy(usageOpen = false) }
+    }
+
+    fun renameCurrentTask(title: String) {
+        val clean = title.trim()
+        if (clean.isBlank()) return showToast("Task name is required")
+        viewModelScope.launch {
+            try {
+                val meta = api.updateSessionMeta(buildJsonObject { put("title", clean) })
+                _uiState.update { state -> state.copy(sessionMeta = meta, tasks = state.tasks.map { if (it.sessionId == state.activeConversationId) it.copy(title = clean) else it }, toast = "Task renamed") }
+            } catch (e: Exception) { showToast(e.message ?: "Could not rename task") }
+        }
+    }
+
+    fun toggleCurrentTaskFlag(flag: String) {
+        if (flag !in setOf("pinned", "starred", "archived")) return
+        val next = !(_uiState.value.sessionMeta?.bool(flag) ?: false)
+        viewModelScope.launch {
+            try {
+                val meta = api.updateSessionMeta(buildJsonObject { put(flag, next) })
+                _uiState.update { state ->
+                    state.copy(
+                        sessionMeta = meta,
+                        tasks = state.tasks.map { task ->
+                            if (task.sessionId == state.activeConversationId && flag == "starred") task.copy(starred = next) else task
+                        },
+                        toast = when (flag) {
+                            "pinned" -> if (next) "Task pinned" else "Task unpinned"
+                            "starred" -> if (next) "Added to favorites" else "Removed from favorites"
+                            else -> if (next) "Task archived" else "Task unarchived"
+                        },
+                    )
+                }
+            } catch (e: Exception) { showToast(e.message ?: "Could not update task") }
+        }
+    }
+
+    fun quoteCurrentTask() {
+        val snippet = _uiState.value.chatMessages.lastOrNull { it.role == "assistant" }?.content.orEmpty().take(200)
+        viewModelScope.launch {
+            try {
+                val result = api.newSession()
+                val sid = result.str("session_id")
+                if (sid.isNotBlank()) settings.setConversationId(sid)
+                val meta = runCatching { api.sessionMeta() }.getOrNull()
+                _uiState.update { it.copy(
+                    screen = AppScreen.CHAT,
+                    activeConversationId = sid,
+                    chatMessages = emptyList(),
+                    sessionMeta = meta,
+                    composerDraft = if (snippet.isBlank()) "" else "Following up on previous task:\n\"$snippet\"\n\n",
+                    isStreaming = false,
+                    executionSteps = emptyList(),
+                    livePreview = null,
+                    chatArtifacts = emptyList(),
+                    toast = "Started a new task with a quote",
+                ) }
+            } catch (e: Exception) { showToast(e.message ?: "Could not start a new task") }
+        }
+    }
+
+    fun deleteCurrentTask() {
+        viewModelScope.launch {
+            try {
+                val result = api.deleteCurrentSession()
+                val sid = result.str("new_session_id")
+                if (sid.isNotBlank()) settings.setConversationId(sid)
+                val history = api.history()
+                val meta = runCatching { api.sessionMeta() }.getOrNull()
+                _uiState.update { it.copy(
+                    screen = AppScreen.CHAT,
+                    activeConversationId = sid,
+                    chatMessages = parseMessages(history),
+                    sessionMeta = meta,
+                    executionSteps = emptyList(),
+                    livePreview = null,
+                    chatArtifacts = emptyList(),
+                    isStreaming = false,
+                    toast = "Task deleted",
+                ) }
+            } catch (e: Exception) { showToast(e.message ?: "Could not delete task") }
+        }
     }
 
     fun selectModel(mode: String) {
