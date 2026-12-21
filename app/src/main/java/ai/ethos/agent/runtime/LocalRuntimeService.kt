@@ -128,6 +128,7 @@ class LocalRuntimeService : Service() {
                     environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
                     environment()["PATH"] = UBUNTU_PATH
                     environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
+                    environment()["PROOT_NO_SECCOMP"] = "1"
                     environment()["AGENT_PROVIDER"] = intentProvider
                     environment()["AGENT_MODEL"] = intentModel
                     if (intentProvider == "gemini") environment()["GEMINI_API_KEY"] = intentApiKey
@@ -295,6 +296,7 @@ class LocalRuntimeService : Service() {
                 environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
                 environment()["PATH"] = UBUNTU_PATH
                 environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
+                environment()["PROOT_NO_SECCOMP"] = "1"
             }
             .start()
         setupProcess = process

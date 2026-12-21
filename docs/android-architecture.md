@@ -59,4 +59,6 @@ libraries, packaged in `jniLibs/arm64-v8a`. Ubuntu itself is downloaded on first
   minutes. The first implementation
 supports Gemini and OpenAI provider keys entered in the local setup screen.
 PRoot's link-to-symlink mode is enabled because Android app storage does not
-support all hard-link operations used by Ubuntu package installation.
+support all hard-link operations used by Ubuntu package installation. Seccomp
+acceleration is disabled for compatibility with Android kernels that do not
+support PRoot's seccomp tracing mode.
