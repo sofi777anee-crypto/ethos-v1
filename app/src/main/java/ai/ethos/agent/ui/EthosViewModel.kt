@@ -911,12 +911,13 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 api.stopPreview(previewId)
                 _uiState.update { current ->
                     val updatedMessages = current.chatMessages.map { message ->
-                        message.copy(artifacts = message.artifacts.map { artifact ->
-                            val site = artifact.obj("site") ?: return@map artifact
-                            if (site.str("preview_id") != previewId) return@map artifact
+                        val updatedArtifacts = message.artifacts.map artifactMap@{ artifact ->
+                            val site = artifact.obj("site") ?: return@artifactMap artifact
+                            if (site.str("preview_id") != previewId) return@artifactMap artifact
                             val newSite = JsonObject(site.toMutableMap().apply { put("preview_stopped", JsonPrimitive(true)) })
                             JsonObject(artifact.toMutableMap().apply { put("site", newSite) })
-                        }) }
+                        }
+                        message.copy(artifacts = updatedArtifacts)
                     }
                     current.copy(chatMessages = updatedMessages, toast = "Preview stopped")
                 }
