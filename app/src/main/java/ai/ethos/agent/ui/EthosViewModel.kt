@@ -109,6 +109,9 @@ data class EthosUiState(
     val isStreaming: Boolean = false,
     val statusText: String = "",
     val modelLabel: String = "Ethos Lite",
+    val discoveredModels: List<String> = emptyList(),
+    val discoveringModels: Boolean = false,
+    val modelDiscoveryError: String? = null,
     val sessionMeta: JsonObject? = null,
     val composerDraft: String = "",
     val profileName: String = "",
@@ -1309,6 +1312,61 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(modelLabel = selection.third, toast = "Switched to ${selection.third}") }
             } catch (e: Exception) {
                 _uiState.update { it.copy(toast = e.message ?: "Could not change model") }
+            }
+        }
+    }
+
+    fun discoverCustomModels(provider: String, baseUrl: String, apiKey: String) {
+        _uiState.update { it.copy(discoveredModels = emptyList(), discoveringModels = true, modelDiscoveryError = null) }
+        viewModelScope.launch {
+            try {
+                val result = api.discoverModels(provider, baseUrl.trim(), apiKey.trim())
+                val models = result.arr("models").orEmpty().mapNotNull { item ->
+                    when (item) {
+                        is JsonPrimitive -> item.contentOrNull
+                        is JsonObject -> item.str("id").ifBlank { item.str("name") }
+                        else -> null
+                    }
+                }.filter(String::isNotBlank).distinct()
+                val message = result.str("message")
+                _uiState.update { it.copy(
+                    discoveredModels = models,
+                    discoveringModels = false,
+                    modelDiscoveryError = if (models.isEmpty()) message.ifBlank { "No models were returned. Check the API URL and key, or enter a model ID manually." } else null,
+                    toast = if (models.isNotEmpty()) "Loaded ${models.size} models" else it.toast,
+                ) }
+            } catch (error: Exception) {
+                _uiState.update { it.copy(discoveringModels = false, modelDiscoveryError = error.message ?: "Could not load models") }
+            }
+        }
+    }
+
+    fun selectCustomModel(provider: String, baseUrl: String, apiKey: String, model: String, displayName: String) {
+        if (provider.isBlank() || baseUrl.isBlank() || model.isBlank()) {
+            showToast("Enter the provider, base URL, and model")
+            return
+        }
+        val normalizedBaseUrl = baseUrl.trim().trimEnd('/').let { value ->
+            listOf("/chat/completions", "/responses", "/models").firstOrNull { value.endsWith(it, ignoreCase = true) }
+                ?.let { value.dropLast(it.length).trimEnd('/') } ?: value
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(loading = true, toast = null) }
+            try {
+                api.updateModelSettings(
+                    provider = provider,
+                    model = model,
+                    enableReflection = false,
+                    enableCache = false,
+                    baseUrl = normalizedBaseUrl,
+                    apiKey = apiKey.trim(),
+                    apiMode = "auto",
+                    reinitLlm = true,
+                )
+                val label = displayName.trim().ifBlank { "$provider · $model" }
+                _uiState.update { it.copy(modelLabel = label, loading = false, toast = "Connected to $label") }
+            } catch (error: Exception) {
+                _uiState.update { it.copy(loading = false, toast = error.message ?: "Could not configure this provider") }
             }
         }
     }

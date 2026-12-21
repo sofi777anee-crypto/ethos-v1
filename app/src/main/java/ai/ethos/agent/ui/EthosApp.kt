@@ -131,6 +131,8 @@ fun EthosApp(
                 onOpenUsage = viewModel::openUsage,
                 onComingSoon = viewModel::showToast,
                 onChooseModel = viewModel::selectModel,
+                onDiscoverModels = viewModel::discoverCustomModels,
+                onChooseCustomModel = viewModel::selectCustomModel,
                 onNewTask = viewModel::createNewTask,
                 onOpenFiles = viewModel::openFiles,
                 onOpenScheduled = viewModel::openScheduledFromChat,

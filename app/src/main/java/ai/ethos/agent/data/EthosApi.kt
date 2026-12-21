@@ -351,11 +351,27 @@ class EthosApi(
         executeJson("GET", "/api/model")
     }
 
+    suspend fun discoverModels(provider: String, baseUrl: String, apiKey: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/models/discover",
+            buildJsonObject {
+                put("provider", provider)
+                put("base_url", baseUrl)
+                put("api_key", apiKey)
+            },
+        )
+    }
+
     suspend fun updateModelSettings(
         provider: String,
         model: String,
         enableReflection: Boolean,
         enableCache: Boolean,
+        baseUrl: String? = null,
+        apiKey: String? = null,
+        apiMode: String = "auto",
+        reinitLlm: Boolean = false,
     ): JsonObject = withContext(Dispatchers.IO) {
         executeJson(
             "POST",
@@ -365,8 +381,10 @@ class EthosApi(
                 put("model", model)
                 put("enable_reflection", enableReflection)
                 put("enable_cache", enableCache)
-                put("api_mode", "auto")
-                put("reinit_llm", false)
+                if (baseUrl != null) put("base_url", baseUrl)
+                if (apiKey != null) put("api_key", apiKey)
+                put("api_mode", apiMode)
+                put("reinit_llm", reinitLlm)
             },
         )
     }

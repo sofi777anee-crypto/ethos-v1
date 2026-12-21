@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -88,6 +91,8 @@ fun ChatScreen(
     onOpenUsage: () -> Unit,
     onComingSoon: (String) -> Unit,
     onChooseModel: (String) -> Unit,
+    onDiscoverModels: (String, String, String) -> Unit,
+    onChooseCustomModel: (String, String, String, String, String) -> Unit,
     onNewTask: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenScheduled: () -> Unit,
@@ -386,8 +391,14 @@ fun ChatScreen(
     }
     if (previewOpen) ExecutionPreviewDialog(state = state, onClose = { previewOpen = false })
     if (modelOpen) ModelPickerDialog(
+        state = state,
         selected = state.modelLabel,
         onSelect = { mode -> modelOpen = false; onChooseModel(mode) },
+        onDiscover = onDiscoverModels,
+        onChooseCustom = { provider, baseUrl, key, model, name ->
+            modelOpen = false
+            onChooseCustomModel(provider, baseUrl, key, model, name)
+        },
         onClose = { modelOpen = false },
     )
     if (optionsOpen) TaskOptionsDialog(
@@ -626,15 +637,29 @@ private fun ExecutionPreviewDialog(state: EthosUiState, onClose: () -> Unit) {
 }
 
 @Composable
-private fun ModelPickerDialog(selected: String, onSelect: (String) -> Unit, onClose: () -> Unit) {
+private fun ModelPickerDialog(
+    state: EthosUiState,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDiscover: (String, String, String) -> Unit,
+    onChooseCustom: (String, String, String, String, String) -> Unit,
+    onClose: () -> Unit,
+) {
     val colors = LocalEthosColors.current
+    var provider by remember { mutableStateOf("openai") }
+    var displayName by remember { mutableStateOf("") }
+    var baseUrl by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
+    var modelId by remember { mutableStateOf("") }
+    var discoveredFor by remember { mutableStateOf("") }
+    val currentTarget = "$provider|${baseUrl.trim()}|${apiKey.trim()}"
     val options = listOf(
         Triple("max", "Ethos Max", "Deep reflection and verification for complex tasks."),
         Triple("standard", "Ethos Standard", "Versatile for coding, research, and files."),
         Triple("lite", "Ethos Lite", "Fast and lightweight for everyday tasks."),
     )
     Dialog(onDismissRequest = onClose) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
             Text("Choose a model", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp))
             options.forEach { (mode, title, description) ->
                 Row(
@@ -649,10 +674,92 @@ private fun ModelPickerDialog(selected: String, onSelect: (String) -> Unit, onCl
                 }
                 RowDivider()
             }
-            Text("Custom API providers are available in setup.", color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
-            PillDarkButton("Close", onClose, Modifier.padding(top = 10.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf("openai" to "OpenAI compatible", "litellm" to "LiteLLM", "gemini" to "Gemini", "ollama" to "Ollama").forEach { (id, title) ->
+                    Text(
+                        title,
+                        color = if (provider == id) colors.darkButtonText else colors.muted,
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
+                            .background(if (provider == id) colors.darkButton else colors.inputBg)
+                            .clickable {
+                                if (provider != id) {
+                                    provider = id
+                                    modelId = ""
+                                    discoveredFor = ""
+                                }
+                            }
+                            .padding(horizontal = 5.dp, vertical = 9.dp),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            Text("Custom provider", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 13.dp, bottom = 7.dp))
+            ModelInput("Provider name (optional)", displayName, { displayName = it }, colors)
+            ModelInput("Base URL", baseUrl, { baseUrl = it }, colors, hint = providerHint(provider))
+            ModelInput("API key (leave blank if not required)", apiKey, { apiKey = it }, colors, secret = true)
+            ModelInput("Model ID", modelId, { modelId = it }, colors, hint = "You can type an ID if listing is unavailable")
+            if (state.modelDiscoveryError != null && discoveredFor == currentTarget) {
+                Text(state.modelDiscoveryError, color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+            state.discoveredModels.takeIf { discoveredFor == currentTarget }.orEmpty().take(30).forEach { model ->
+                Text(model, color = colors.text, fontSize = 12.sp,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { modelId = model }.padding(horizontal = 9.dp, vertical = 7.dp))
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillLightButton(
+                    if (state.discoveringModels) "Loading…" else "Load models",
+                    {
+                        discoveredFor = currentTarget
+                        onDiscover(provider, baseUrl, apiKey)
+                    },
+                    Modifier.weight(1f),
+                    enabled = !state.discoveringModels && baseUrl.isNotBlank(),
+                )
+                PillDarkButton(
+                    "Use model",
+                    { onChooseCustom(provider, baseUrl, apiKey, modelId, displayName) },
+                    Modifier.weight(1f),
+                    enabled = baseUrl.isNotBlank() && modelId.isNotBlank(),
+                )
+            }
+            PillLightButton("Close", onClose, Modifier.fillMaxWidth().padding(top = 8.dp))
         }
     }
+}
+
+@Composable
+private fun ModelInput(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    colors: ai.ethos.agent.ui.theme.EthosColors,
+    hint: String = "",
+    secret: Boolean = false,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Text(label, color = colors.muted, fontSize = 10.sp, modifier = Modifier.padding(bottom = 3.dp))
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            textStyle = TextStyle(color = colors.text, fontSize = 12.sp),
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) Text(hint.ifBlank { label }, color = colors.muted, fontSize = 12.sp)
+                    inner()
+                }
+            },
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(colors.inputBg).padding(horizontal = 10.dp, vertical = 10.dp),
+        )
+    }
+}
+
+private fun providerHint(provider: String): String = when (provider) {
+    "gemini" -> "https://generativelanguage.googleapis.com/v1beta"
+    "ollama" -> "http://localhost:11434/v1"
+    else -> "https://api.openai.com/v1"
 }
 
 @Composable
