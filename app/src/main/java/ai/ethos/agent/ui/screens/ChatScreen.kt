@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,11 +67,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import ai.ethos.agent.ui.ChatMessage
+import ai.ethos.agent.ui.ChatExecutionStep
 import ai.ethos.agent.ui.EthosUiState
+import ai.ethos.agent.ui.chatDisplayGroups
+import ai.ethos.agent.ui.stepCategory
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import ai.ethos.agent.data.bool
+import ai.ethos.agent.data.long
 import ai.ethos.agent.ui.components.EthosIconButton
 import ai.ethos.agent.ui.components.PillDarkButton
 import ai.ethos.agent.ui.components.PillLightButton
@@ -87,12 +93,16 @@ fun ChatScreen(
     state: EthosUiState,
     onBack: () -> Unit,
     onSend: (String) -> Unit,
+    onDraftChange: (String) -> Unit,
     onStop: () -> Unit,
+    onRemoveQueued: (Int) -> Unit,
     onOpenUsage: () -> Unit,
     onComingSoon: (String) -> Unit,
     onChooseModel: (String) -> Unit,
     onDiscoverModels: (String, String, String) -> Unit,
     onChooseCustomModel: (String, String, String, String, String) -> Unit,
+    onStopPreview: (String) -> Unit,
+    onRate: (Int) -> Unit,
     onNewTask: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenScheduled: () -> Unit,
@@ -109,6 +119,8 @@ fun ChatScreen(
     var input by remember(state.activeConversationId) { mutableStateOf(state.composerDraft) }
     var previewOpen by remember { mutableStateOf(false) }
     var modelOpen by remember { mutableStateOf(false) }
+    var computerFocusId by remember { mutableStateOf<String?>(null) }
+    var computerTimeline by remember { mutableStateOf(emptyList<ai.ethos.agent.ui.ChatTimelineEntry>()) }
     var optionsOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var deleteOpen by remember { mutableStateOf(false) }
@@ -119,7 +131,10 @@ fun ChatScreen(
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
-            if (spoken.isNotBlank()) input = listOf(input.trim(), spoken.trim()).filter(String::isNotBlank).joinToString(" ")
+            if (spoken.isNotBlank()) {
+                input = listOf(input.trim(), spoken.trim()).filter(String::isNotBlank).joinToString(" ")
+                onDraftChange(input)
+            }
         }
     }
     val listState = rememberLazyListState()
@@ -267,21 +282,29 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 items(state.chatMessages, key = { it.id }) { message ->
-                    MessageBubble(message = message, state = state)
+                    MessageBubble(message = message, state = state, onOpenComputer = { timeline, id -> computerTimeline = timeline; computerFocusId = id; previewOpen = true }, onStopPreview = onStopPreview, onRate = onRate)
                 }
             }
         }
 
-        if (state.isStreaming && (state.executionIntro.isNotBlank() || state.executionDraft.isNotBlank() || state.executionSteps.isNotEmpty())) {
-            ExecutionCard(
-                state = state,
-                onOpenPreview = { previewOpen = true },
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-            )
+        state.queuedMessages.forEachIndexed { index, queued ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp).clip(RoundedCornerShape(10.dp))
+                    .background(colors.inputBg).padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Queued · ${queued.take(100)}", color = colors.muted, fontSize = 11.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                Text("×", color = colors.text, fontSize = 16.sp, modifier = Modifier.clickable { onRemoveQueued(index) }.padding(horizontal = 5.dp))
+            }
         }
+
         state.livePreview?.takeIf { it.title.isNotBlank() || it.path.isNotBlank() || it.url.isNotBlank() }?.let { preview ->
             if (state.isStreaming) {
-                LivePreviewBar(preview = preview, onClick = { previewOpen = true }, modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp))
+                LivePreviewBar(preview = preview, onClick = {
+                    computerTimeline = state.chatMessages.lastOrNull { it.role == "assistant" }?.timeline.orEmpty()
+                    computerFocusId = null
+                    previewOpen = true
+                }, modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp))
             }
         }
 
@@ -301,9 +324,6 @@ fun ChatScreen(
                     .border(1.dp, colors.softBorder, RoundedCornerShape(26.dp))
                     .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
             ) {
-                if (state.executionIntro.isNotBlank() && state.isStreaming) {
-                    Text(state.executionIntro, color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(bottom = 8.dp))
-                }
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (input.isEmpty()) {
                         Text(
@@ -314,8 +334,8 @@ fun ChatScreen(
                     }
                     BasicTextField(
                         value = input,
-                        onValueChange = { input = it },
-                        enabled = !state.isStreaming,
+                        enabled = true,
+                        onValueChange = { value -> input = value; onDraftChange(value) },
                         textStyle = TextStyle(color = colors.text, fontSize = 15.sp, lineHeight = 22.sp),
                         cursorBrush = SolidColor(colors.blue),
                         maxLines = 5,
@@ -333,7 +353,11 @@ fun ChatScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ComposerToolButton(Icons.Default.Add, "Add to chat") { onOpenFiles() }
                         ComposerToolButton(Icons.Default.Extension, "Connectors") { onOpenConnectors() }
-                        ComposerToolButton(Icons.Default.Computer, "Execution preview") { previewOpen = true }
+                        ComposerToolButton(Icons.Default.Computer, "Execution preview") {
+                            computerTimeline = state.chatMessages.lastOrNull { it.role == "assistant" }?.timeline.orEmpty()
+                            computerFocusId = null
+                            previewOpen = true
+                        }
                         ComposerToolButton(Icons.Default.Mic, "Voice input") {
                             runCatching {
                                 voiceLauncher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -361,7 +385,8 @@ fun ChatScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
-                    } else {
+                    }
+                    if (!state.isStreaming || input.isNotBlank()) {
                         val active = input.isNotBlank()
                         Box(
                             modifier = Modifier
@@ -372,6 +397,7 @@ fun ChatScreen(
                                     val text = input.trim()
                                     if (text.isNotBlank()) {
                                         input = ""
+                                        onDraftChange("")
                                         onSend(text)
                                     }
                                 },
@@ -389,7 +415,7 @@ fun ChatScreen(
             }
         }
     }
-    if (previewOpen) ExecutionPreviewDialog(state = state, onClose = { previewOpen = false })
+    if (previewOpen) ExecutionPreviewDialog(state = state, timeline = computerTimeline, focusId = computerFocusId, onClose = { previewOpen = false })
     if (modelOpen) ModelPickerDialog(
         state = state,
         selected = state.modelLabel,
@@ -447,8 +473,9 @@ fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, state: EthosUiState) {
+private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenComputer: (List<ai.ethos.agent.ui.ChatTimelineEntry>, String?) -> Unit, onStopPreview: (String) -> Unit, onRate: (Int) -> Unit) {
     val colors = LocalEthosColors.current
+    var expandedStepGroups by remember(message.id) { mutableStateOf(emptySet<Int>()) }
     if (message.role == "user") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -486,7 +513,55 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState) {
             if (message.content.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 MarkdownText(message.content, streaming = message.streaming, baseFontSize = 15)
-            } else if (message.streaming) {
+            }
+            val groups = chatDisplayGroups(message.timeline)
+            groups.forEachIndexed { groupIndex, group ->
+                if (group.firstOrNull()?.type == "step") {
+                    val steps = group.mapNotNull { it.step }
+                    val counts = steps.groupingBy { stepCategory(it.tool) }.eachCount()
+                    val title = listOfNotNull(
+                        counts["edited"]?.takeIf { it > 0 }?.let { "File edits ($it)" },
+                        counts["read"]?.takeIf { it > 0 }?.let { "File reads ($it)" },
+                        counts["web"]?.takeIf { it > 0 }?.let { "Search & browse ($it)" },
+                        counts["ops"]?.takeIf { it > 0 }?.let { "Tools ($it)" },
+                    ).joinToString(" · ")
+                    val expanded = groupIndex in expandedStepGroups
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 7.dp).clip(RoundedCornerShape(11.dp))
+                            .background(colors.inputBg).clickable {
+                                expandedStepGroups = if (expanded) expandedStepGroups - groupIndex else expandedStepGroups + groupIndex
+                            }.padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(title.ifBlank { "Execution steps" }, color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("${steps.size}  ${if (expanded) "⌃" else "⌄"}", color = colors.muted, fontSize = 10.sp)
+                    }
+                    if (expanded) steps.forEach { step -> ExecutionStepRow(step, colors) { onOpenComputer(message.timeline, it) } }
+                } else group.forEach { entry -> when (entry.type) {
+                    "intro" -> if (entry.text.isNotBlank()) {
+                        Text(entry.text, color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 7.dp))
+                    }
+                    "progress_note" -> if (entry.text.isNotBlank()) {
+                        Text(entry.text, color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 7.dp))
+                    }
+                    "preview" -> entry.preview?.let { preview ->
+                        if (preview.output.isNotBlank() || preview.content.isNotBlank() || preview.text.isNotBlank()) {
+                            Text(
+                                preview.output.ifBlank { preview.content.ifBlank { preview.text } }.take(900),
+                                color = colors.muted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier.fillMaxWidth().padding(start = 19.dp, top = 4.dp).clip(RoundedCornerShape(8.dp)).background(colors.inputBg).padding(8.dp),
+                            )
+                        }
+                    }
+                    else -> if (entry.text.isNotBlank()) Text(entry.text, color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
+                } }
+            }
+            if (message.draft.isNotBlank() && message.streaming) {
+                Text(message.draft, color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 7.dp))
+            } else if (message.content.isBlank() && message.timeline.isEmpty() && message.streaming) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = state.statusText.ifBlank { "Thinking…" },
@@ -494,9 +569,20 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState) {
                     fontSize = 14.sp,
                 )
             }
-            if (!message.streaming && message.id == state.chatMessages.lastOrNull { it.role == "assistant" }?.id) {
-                state.chatArtifacts.forEach { artifact ->
-                    ChatArtifactCard(artifact = artifact, state = state)
+            message.artifacts.forEach { artifact -> ChatArtifactCard(artifact = artifact, state = state, onStopPreview = onStopPreview) }
+            if (!message.streaming && message.content.isNotBlank()) {
+                Row(Modifier.fillMaxWidth().padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val clipboard = LocalClipboardManager.current
+                    Text("Copy", color = colors.muted, fontSize = 10.sp, modifier = Modifier.clickable {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
+                    }.padding(vertical = 3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Rate", color = colors.muted, fontSize = 10.sp)
+                        (1..5).forEach { stars ->
+                            Text("★", color = colors.blue, fontSize = 12.sp, modifier = Modifier.clickable { onRate(stars) }.padding(horizontal = 1.dp, vertical = 2.dp))
+                        }
+                    }
+                    Text(if (message.outcome == "failed") "Failed" else if (message.outcome == "stopped") "Stopped" else "Done", color = colors.muted, fontSize = 10.sp)
                 }
             }
         }
@@ -504,11 +590,28 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState) {
 }
 
 @Composable
-private fun ChatArtifactCard(artifact: JsonObject, state: EthosUiState) {
+private fun ExecutionStepRow(step: ChatExecutionStep, colors: ai.ethos.agent.ui.theme.EthosColors, onOpenComputer: (String?) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 8.dp, top = 3.dp).clip(RoundedCornerShape(9.dp))
+            .background(colors.surface).clickable { onOpenComputer(step.callId) }.padding(horizontal = 9.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(stepGlyph(step.state), color = if (step.state == "failed") colors.danger else colors.blue, fontSize = 12.sp, modifier = Modifier.width(19.dp))
+        Column(Modifier.weight(1f)) {
+            Text(step.label, color = colors.text, fontSize = 12.sp, lineHeight = 17.sp)
+            if (step.preview.isNotBlank()) Text(step.preview, color = colors.muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 3, modifier = Modifier.padding(top = 3.dp))
+        }
+        Text("›", color = colors.muted, fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun ChatArtifactCard(artifact: JsonObject, state: EthosUiState, onStopPreview: (String) -> Unit) {
     val colors = LocalEthosColors.current
     val uriHandler = LocalUriHandler.current
     val file = artifact.obj("file")
     val site = artifact.obj("site")
+    val image = file?.str("mime_type").orEmpty().startsWith("image/")
     val name = file?.str("caption").orEmpty().ifBlank { file?.str("file_name").orEmpty() }
         .ifBlank { file?.str("path").orEmpty().substringAfterLast('/') }
         .ifBlank { site?.str("title").orEmpty().ifBlank { "Preview" } }
@@ -519,20 +622,36 @@ private fun ChatArtifactCard(artifact: JsonObject, state: EthosUiState) {
         file != null -> "$base/api/files/download?name=${java.net.URLEncoder.encode(file.str("path").ifBlank { file.str("file_name") }, "UTF-8")}&conversation_id=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}"
         else -> site?.str("public_url").orEmpty().ifBlank { site?.str("entry_url").orEmpty() }
     }
-    Row(
+    Column(
         Modifier.fillMaxWidth().padding(top = 9.dp).clip(RoundedCornerShape(13.dp)).background(colors.surface)
-            .border(1.dp, colors.softBorder, RoundedCornerShape(13.dp)).clickable {
-                if (target.startsWith("http")) runCatching { uriHandler.openUri(target) }
-            }.padding(11.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .border(1.dp, colors.softBorder, RoundedCornerShape(13.dp)).padding(11.dp),
     ) {
-        Text(if (file != null) "▤" else "↗", color = colors.blue, fontSize = 19.sp)
-        Column(Modifier.weight(1f).padding(start = 9.dp)) {
-            Text(name, color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(if (file != null) "File artifact · tap to open" else "Website preview · tap to open", color = colors.muted, fontSize = 10.sp)
+        Row(Modifier.fillMaxWidth().clickable {
+            if (target.startsWith("http")) runCatching { uriHandler.openUri(target) }
+        }, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (file != null) "▤" else "↗", color = colors.blue, fontSize = 19.sp)
+            Column(Modifier.weight(1f).padding(start = 9.dp)) {
+                Text(name, color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(if (file != null) "${file.str("file_name").ifBlank { "File" }} · ${formatArtifactSize(file.long("size"))}" else site?.str("public_url")?.let { if (it.isNotBlank()) "Public preview" else "Local preview" } ?: "Website preview", color = colors.muted, fontSize = 10.sp)
+            }
+            Text("Open", color = colors.blue, fontSize = 11.sp)
         }
-        Text("Open", color = colors.blue, fontSize = 11.sp)
+        if (image && file != null) {
+            val previewUrl = "$base/api/files/preview?name=${java.net.URLEncoder.encode(file.str("path").ifBlank { file.str("file_name") }, "UTF-8")}&conversation_id=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}".trimEnd()
+            AsyncImage(model = previewUrl, contentDescription = name, modifier = Modifier.fillMaxWidth().padding(top = 9.dp).heightIn(max = 190.dp).clip(RoundedCornerShape(9.dp)))
+        }
+        val previewId = site?.str("preview_id").orEmpty()
+        if (previewId.isNotBlank()) {
+            Text(if (site?.bool("preview_stopped") == true) "Preview stopped" else "Stop preview", color = colors.blue, fontSize = 11.sp,
+                modifier = Modifier.clickable(enabled = site?.bool("preview_stopped") != true) { onStopPreview(previewId) }.padding(top = 8.dp))
+        }
     }
+}
+
+private fun formatArtifactSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
 }
 
 @Composable
@@ -606,32 +725,64 @@ private fun LivePreviewBar(preview: ai.ethos.agent.ui.ChatLivePreview, onClick: 
 }
 
 @Composable
-private fun ExecutionPreviewDialog(state: EthosUiState, onClose: () -> Unit) {
+private fun ExecutionPreviewDialog(state: EthosUiState, timeline: List<ai.ethos.agent.ui.ChatTimelineEntry>, focusId: String?, onClose: () -> Unit) {
     val colors = LocalEthosColors.current
-    val preview = state.livePreview
+    val computerTimeline = remember(timeline) { timeline.filter { it.type == "step" || it.type == "preview" } }
+    var timelineIndex by remember { mutableStateOf(0) }
+    LaunchedEffect(computerTimeline.size, focusId) {
+        timelineIndex = if (focusId == null) (computerTimeline.lastIndex).coerceAtLeast(0)
+        else computerTimeline.indexOfLast { it.step?.callId == focusId }.let { if (it >= 0) it else (computerTimeline.lastIndex).coerceAtLeast(0) }
+    }
+    val selected = computerTimeline.getOrNull(timelineIndex)
+    val preview = selected?.preview ?: state.livePreview
+    val step = selected?.step
     Dialog(onDismissRequest = onClose) {
         Column(
-            Modifier.fillMaxWidth().heightIn(max = 620.dp).clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp),
+            Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Execution preview", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("Ethos computer", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 EthosIconButton(Icons.Default.Close, "Close preview", onClose)
+            }
+            if (computerTimeline.isNotEmpty()) {
+                Text("Step ${timelineIndex + 1} of ${computerTimeline.size}", color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
+                if (computerTimeline.size > 1) {
+                    Slider(
+                        value = timelineIndex.toFloat().coerceIn(0f, (computerTimeline.lastIndex).coerceAtLeast(0).toFloat()),
+                        onValueChange = { timelineIndex = it.toInt() },
+                        valueRange = 0f..computerTimeline.lastIndex.toFloat(),
+                        steps = (computerTimeline.size - 2).coerceAtLeast(0),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        PillLightButton("‹ Previous", { timelineIndex = (timelineIndex - 1).coerceAtLeast(0) }, Modifier.weight(1f), enabled = timelineIndex > 0)
+                        Spacer(Modifier.width(8.dp))
+                        PillDarkButton("Next ›", { timelineIndex = (timelineIndex + 1).coerceAtMost(computerTimeline.lastIndex) }, Modifier.weight(1f), enabled = timelineIndex < computerTimeline.lastIndex)
+                    }
+                }
+            }
+            if (step != null) {
+                Text("${stepGlyph(step.state)}  ${step.label}", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
+                val args = step.arguments.toString()
+                Text("Arguments", color = colors.muted, fontSize = 10.sp)
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).background(colors.inputBg).padding(10.dp)) {
+                    Text(args, color = colors.text, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 14.sp)
+                }
+                if (step.preview.isNotBlank()) {
+                    Text("Result", color = colors.muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text(step.preview, color = colors.text, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.fillMaxWidth().padding(top = 3.dp).clip(RoundedCornerShape(10.dp)).background(colors.inputBg).padding(10.dp))
+                }
             }
             preview?.let {
                 Text(it.title.ifBlank { it.path.ifBlank { it.url.ifBlank { it.tab.replaceFirstChar(Char::uppercase) } } }, color = colors.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
                 val body = it.output.ifBlank { it.content.ifBlank { it.text.ifBlank { it.command.ifBlank { it.url } } } }
+                if (it.imageDataUri.isNotBlank()) AsyncImage(model = it.imageDataUri, contentDescription = it.title, modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp))
+                if (it.screenshotUrl.isNotBlank()) Text(it.screenshotUrl, color = colors.blue, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp))
                 if (body.isNotBlank()) {
-                    Box(Modifier.fillMaxWidth().weight(1f, fill = false).clip(RoundedCornerShape(12.dp)).background(colors.inputBg).padding(12.dp)) {
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.inputBg).padding(12.dp)) {
                         Text(body.take(10000), color = colors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
                     }
                 } else Text("Waiting for the next execution update…", color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 24.dp))
-            } ?: Text("Execution details appear here while Ethos is working.", color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 24.dp))
-            if (state.executionSteps.isNotEmpty()) {
-                Text("Steps", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 5.dp))
-                state.executionSteps.takeLast(10).forEach { step ->
-                    Text("${stepGlyph(step.state)}  ${step.label}", color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(vertical = 3.dp))
-                }
-            }
+            } ?: if (step == null) Text("Execution details appear here while Ethos is working.", color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 24.dp)) else Unit
         }
     }
 }

@@ -1,0 +1,55 @@
+package ai.ethos.agent.ui
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatPresentationTest {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun draftTokensStaySeparateAndToolEventsKeepOrderAndResult() {
+        var message = ChatMessage("assistant-1", "assistant", "", streaming = true)
+        message = reduceChatEvent(message, json.parseToJsonElement("""{"draft_token":"Looking into it"}""").jsonObject)
+        assertEquals("", message.content)
+        assertEquals("Looking into it", message.draft)
+
+        message = reduceChatEvent(message, json.parseToJsonElement("""{"progress_note":"I found the relevant files."}""").jsonObject)
+        message = reduceChatEvent(message, json.parseToJsonElement("""{"tool_preparing":{"name":"read_workspace_file","call_id":"call-1"}}""").jsonObject)
+        message = reduceChatEvent(message, json.parseToJsonElement("""{"tool_step":{"name":"read_workspace_file","call_id":"call-1","arguments":{"path":"README.md"}}}""").jsonObject)
+        message = reduceChatEvent(message, json.parseToJsonElement("""{"tool_result":{"name":"read_workspace_file","call_id":"call-1","state":"completed","preview":"Read 12 lines"}}""").jsonObject)
+
+        assertEquals(listOf("progress_note", "step"), message.timeline.map { it.type })
+        assertEquals("completed", message.timeline.last().step?.state)
+        assertEquals("Read 12 lines", message.timeline.last().step?.preview)
+
+        message = reduceChatEvent(message, json.parseToJsonElement("""{"done":true,"reply":"Here is the answer."}""").jsonObject)
+        assertFalse(message.streaming)
+        assertEquals("Here is the answer.", message.content)
+        assertTrue(message.draft.isEmpty())
+    }
+
+    @Test
+    fun historyRestoresTimelineAndArtifactsForTheirAssistantMessage() {
+        val history = json.parseToJsonElement("""{
+            "messages":[
+              {"role":"user","content":"Build it"},
+              {"role":"assistant","content":"Done","timestamp":"t1","ui":{
+                "timeline":[{"type":"intro","text":"I will create the page."},{"type":"tool_step","step":{"name":"write_workspace_file","call_id":"w1","arguments":{"path":"index.html"},"state":"running"}}],
+                "steps":[{"name":"write_workspace_file","call_id":"w1","arguments":{"path":"index.html"},"state":"completed"}],
+                "artifacts":[{"file":{"path":"index.html","file_name":"index.html"}}]
+              }}
+            ]
+        }""").jsonObject
+
+        val restored = parseChatHistory(history)
+        assertEquals(2, restored.size)
+        val assistant = restored.last()
+        assertEquals(listOf("intro", "step"), assistant.timeline.map { it.type })
+        assertEquals("completed", assistant.timeline.last().step?.state)
+        assertEquals(1, assistant.artifacts.size)
+    }
+}

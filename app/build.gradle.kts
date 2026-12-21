@@ -16,8 +16,8 @@ android {
         // Android 10+ blocks exec() from app data for targetSdk >= 29 (W^X),
         // so keep target 28 (same approach as Termux).
         targetSdk = 28
-        versionCode = 19
-        versionName = "0.4.6"
+        versionCode = 20
+        versionName = "0.4.7"
         ndk {
             abiFilters += "arm64-v8a"
         }

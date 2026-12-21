@@ -272,6 +272,13 @@ class EthosApi(
         executeJson("POST", "/api/cache/clear", buildJsonObject { })
     }
 
+    suspend fun stopPreview(previewId: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/previews", buildJsonObject {
+            put("action", "stop")
+            put("preview_id", previewId)
+        })
+    }
+
     suspend fun cron(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/cron")
     }

@@ -47,33 +47,6 @@ enum class AppScreen {
     FILES,
 }
 
-data class ChatMessage(
-    val id: String,
-    val role: String,
-    val content: String,
-    val streaming: Boolean = false,
-)
-
-data class ChatExecutionStep(
-    val callId: String,
-    val tool: String,
-    val label: String,
-    val state: String = "running",
-    val preview: String = "",
-)
-
-data class ChatLivePreview(
-    val tab: String = "workspace",
-    val title: String = "",
-    val status: String = "working",
-    val command: String = "",
-    val path: String = "",
-    val url: String = "",
-    val text: String = "",
-    val content: String = "",
-    val output: String = "",
-)
-
 data class TaskSummary(
     val sessionId: String,
     val title: String,
@@ -106,6 +79,7 @@ data class EthosUiState(
     val executionSteps: List<ChatExecutionStep> = emptyList(),
     val livePreview: ChatLivePreview? = null,
     val chatArtifacts: List<JsonObject> = emptyList(),
+    val queuedMessages: List<String> = emptyList(),
     val isStreaming: Boolean = false,
     val statusText: String = "",
     val modelLabel: String = "Ethos Lite",
@@ -765,6 +739,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(loading = true, error = null) }
             try {
                 if (task.sessionId != _uiState.value.activeConversationId) {
+                    if (_uiState.value.isStreaming) stopStreaming()
                     api.switchSession(task.sessionId)
                     settings.setConversationId(task.sessionId)
                 }
@@ -780,6 +755,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         chatMessages = messages,
                         sessionMeta = meta,
                         composerDraft = "",
+                        queuedMessages = emptyList(),
                         executionIntro = "",
                         executionDraft = "",
                         executionSteps = emptyList(),
@@ -811,6 +787,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         chatMessages = emptyList(),
                         sessionMeta = meta,
                         composerDraft = "",
+                        queuedMessages = emptyList(),
                         executionIntro = "",
                         executionDraft = "",
                         executionSteps = emptyList(),
@@ -914,26 +891,52 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun parseMessages(history: JsonObject): List<ChatMessage> {
-        val arr = history.arr("messages") ?: return emptyList()
-        val out = ArrayList<ChatMessage>(arr.size)
-        for (el in arr) {
-            val item = el as? JsonObject ?: continue
-            val role = item.str("role").ifBlank { "assistant" }
-            val content = item.str("content")
-            if (content.isBlank()) continue
-            out.add(ChatMessage(UUID.randomUUID().toString(), role, content))
-        }
-        return out
+        return parseChatHistory(history)
     }
 
     fun goHomeFromChat() {
         if (_uiState.value.isStreaming) stopStreaming()
-        _uiState.update { it.copy(screen = AppScreen.HOME) }
+        _uiState.update { it.copy(screen = AppScreen.HOME, queuedMessages = emptyList()) }
         refreshHome()
+    }
+
+    fun updateComposerDraft(value: String) {
+        _uiState.update { it.copy(composerDraft = value) }
+    }
+
+    fun stopSitePreview(previewId: String) {
+        if (previewId.isBlank()) return
+        viewModelScope.launch {
+            try {
+                api.stopPreview(previewId)
+                _uiState.update { current ->
+                    val updatedMessages = current.chatMessages.map { message ->
+                        message.copy(artifacts = message.artifacts.map { artifact ->
+                            val site = artifact.obj("site") ?: return@map artifact
+                            if (site.str("preview_id") != previewId) return@map artifact
+                            val newSite = JsonObject(site.toMutableMap().apply { put("preview_stopped", JsonPrimitive(true)) })
+                            JsonObject(artifact.toMutableMap().apply { put("site", newSite) })
+                        }) }
+                    }
+                    current.copy(chatMessages = updatedMessages, toast = "Preview stopped")
+                }
+            } catch (error: Exception) {
+                showToast(error.message ?: "Could not stop preview")
+            }
+        }
     }
 
     fun sendMessage(text: String) {
         val message = text.trim()
+        if (message.isBlank()) return
+        if (_uiState.value.isStreaming || activeRequestId != null || _uiState.value.queuedMessages.isNotEmpty()) {
+            _uiState.update { it.copy(queuedMessages = it.queuedMessages + message, composerDraft = "", toast = "Message queued for after the current reply") }
+            return
+        }
+        startMessage(message)
+    }
+
+    private fun startMessage(message: String) {
         if (message.isBlank() || _uiState.value.isStreaming) return
         val requestId = UUID.randomUUID().toString()
         activeRequestId = requestId
@@ -947,6 +950,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     ChatMessage(assistantId, "assistant", "", streaming = true),
                 ),
                 composerDraft = "",
+                queuedMessages = state.queuedMessages,
                 executionIntro = "",
                 executionDraft = "",
                 executionSteps = emptyList(),
@@ -986,22 +990,24 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     val currentReply = current.chatMessages.firstOrNull { it.id == assistantId }?.content.orEmpty()
                     val streamClosedEarly = e.message.orEmpty().contains("closed the response stream", ignoreCase = true)
                     if (streamClosedEarly && currentReply.isBlank() && current.executionSteps.isEmpty()) {
-                        runCatching { api.chatOnce(message) }
-                            .onSuccess { response ->
-                                val reply = response.str("reply")
-                                if (reply.isNotBlank()) {
-                                    _uiState.update { state ->
-                                        state.copy(
-                                            chatMessages = state.chatMessages.map { item ->
-                                                if (item.id == assistantId) item.copy(content = reply, streaming = false) else item
-                                            },
-                                            isStreaming = false,
-                                            statusText = "",
-                                            toast = "Response stream recovered",
-                                        )
-                                    }
-                                }
+                        val recovered = runCatching {
+                            val saved = parseChatHistory(api.history())
+                            val answer = saved.lastOrNull { it.role == "assistant" }
+                            val userPrompt = saved.lastOrNull { it.role == "user" }
+                            answer?.takeIf { userPrompt?.content == message }
+                        }.getOrNull()
+                        if (recovered?.content?.isNotBlank() == true) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    chatMessages = state.chatMessages.map { item ->
+                                        if (item.id == assistantId) recovered.copy(id = assistantId, streaming = false, draft = "") else item
+                                    },
+                                    isStreaming = false,
+                                    statusText = "Completed",
+                                    toast = "Response restored from conversation history",
+                                )
                             }
+                        }
                     }
                     _uiState.update { s ->
                         s.copy(
@@ -1010,6 +1016,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                                     it.copy(
                                         content = if (it.content.isBlank()) "Request failed: ${e.message ?: "Unknown error"}" else it.content,
                                         streaming = false,
+                                        draft = "",
                                     )
                                 } else it
                             },
@@ -1020,146 +1027,51 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 if (activeRequestId == requestId) activeRequestId = null
+                viewModelScope.launch {
+                    val next = _uiState.value.queuedMessages.firstOrNull()
+                if (next != null && !_uiState.value.isStreaming) {
+                    _uiState.update { it.copy(queuedMessages = it.queuedMessages.drop(1)) }
+                    startMessage(next)
+                    }
+                }
             }
         }
     }
 
-    private fun handleStreamEvent(event: JsonObject, assistantId: String) {
-        val status = event.str("status")
-        val toolProgress = event.str("tool_progress")
-        val toolStep = event.obj("tool_step")
-        val toolResult = event.obj("tool_result")
+    fun removeQueuedMessage(index: Int) {
+        _uiState.update { state -> state.copy(queuedMessages = state.queuedMessages.filterIndexed { i, _ -> i != index }) }
+    }
+
+    private fun handleStreamEvent(event: JsonObject, assistantId: String) = handleReducedStreamEvent(event, assistantId)
+
+    private fun handleReducedStreamEvent(event: JsonObject, assistantId: String) {
         val sessionTitle = event.str("session_title")
-        val cancelled = event.bool("cancelled")
-        val done = event.bool("done")
-        val error = if ("error" in event) event.str("error") else ""
-        val reset = event.bool("draft_reset") || event.bool("stream_reset")
-        val token = event.str("draft_token").ifBlank { event.str("token") }
-        val introToken = event.str("intro_token")
-        val progressNote = event.str("progress_note")
-        val toolPreparing = event.obj("tool_preparing")
-        val livePreview = event.obj("live_preview")
-        val artifact = if ("file" in event || "site" in event) event else null
-        val reply = event.str("reply").ifBlank { event.str("text").ifBlank { event.str("content") } }
-
         _uiState.update { state ->
-            var messages = state.chatMessages
-            var streaming = state.isStreaming
-            var statusText = state.statusText
+            val current = state.chatMessages.firstOrNull { it.id == assistantId } ?: return@update state
+            val reduced = reduceChatEvent(current, event)
+            val messages = state.chatMessages.map { if (it.id == assistantId) reduced else it }
+            val steps = reduced.timeline.mapNotNull { it.step }
+            val preview = reduced.timeline.lastOrNull { it.preview != null }?.preview ?: state.livePreview
+            val intro = reduced.timeline.filter { it.type == "intro" }.joinToString("\n\n") { it.text }
+            val note = reduced.timeline.lastOrNull { it.type == "progress_note" }?.text.orEmpty()
+            val status = reduced.status.ifBlank { state.statusText }
             var tasks = state.tasks
-            var executionIntro = state.executionIntro
-            var executionDraft = state.executionDraft
-            var steps = state.executionSteps
-            var preview = state.livePreview
-            var artifacts = state.chatArtifacts
-            var sessionMeta = state.sessionMeta
-
+            var meta = state.sessionMeta
             if (sessionTitle.isNotBlank()) {
                 tasks = tasks.map { if (it.sessionId == state.activeConversationId) it.copy(title = sessionTitle) else it }
-                sessionMeta = JsonObject((sessionMeta?.toMutableMap() ?: mutableMapOf()).apply {
-                    put("title", JsonPrimitive(sessionTitle))
-                })
+                meta = JsonObject((meta?.toMutableMap() ?: mutableMapOf()).apply { put("title", JsonPrimitive(sessionTitle)) })
             }
-            if (status.isNotBlank()) statusText = status
-            if (toolProgress.isNotBlank()) statusText = toolProgress
-            if (toolStep != null) statusText = "Running ${toolStep.str("name")}"
-            if (toolResult != null) statusText = "Completed ${toolResult.str("name")}"
-
-            if (reset) executionDraft = ""
-            if (token.isNotBlank()) executionDraft += token
-            if (introToken.isNotBlank()) executionIntro += introToken
-            if ("intro_reset" in event) executionIntro = event.str("intro")
-            if ("intro" in event) executionIntro = event.str("intro")
-            if (progressNote.isNotBlank()) executionDraft = progressNote
-            if (toolPreparing != null) {
-                val name = toolPreparing.str("name").ifBlank { "tool" }
-                val callId = toolPreparing.str("call_id").ifBlank { "$name-${steps.size}" }
-                val args = toolPreparing.obj("arguments")
-                steps = steps + ChatExecutionStep(callId, name, executionLabel(name, args), "preparing")
-            }
-            if (toolStep != null) {
-                val name = toolStep.str("name").ifBlank { "tool" }
-                val callId = toolStep.str("call_id").ifBlank { "$name-${steps.size}" }
-                val args = toolStep.obj("arguments")
-                val index = steps.indexOfLast { it.callId == callId || (it.tool == name && it.state == "preparing") }
-                val step = ChatExecutionStep(callId, name, executionLabel(name, args), "running")
-                steps = if (index >= 0) steps.toMutableList().also { it[index] = step } else steps + step
-                executionDraft = ""
-            }
-            if (toolResult != null) {
-                val name = toolResult.str("name")
-                val callId = toolResult.str("call_id")
-                val index = steps.indexOfLast { (callId.isNotBlank() && it.callId == callId) || (callId.isBlank() && it.tool == name && it.state in setOf("running", "preparing")) }
-                if (index >= 0) {
-                    val current = steps[index]
-                    steps = steps.toMutableList().also {
-                        it[index] = current.copy(
-                            state = toolResult.str("state").ifBlank { "completed" },
-                            preview = toolResult.str("preview").take(1200),
-                        )
-                    }
-                }
-            }
-            if (livePreview != null) {
-                preview = ChatLivePreview(
-                    tab = livePreview.str("tab").ifBlank { "workspace" },
-                    title = livePreview.str("title"),
-                    status = livePreview.str("status").ifBlank { "working" },
-                    command = livePreview.str("command"),
-                    path = livePreview.str("path"),
-                    url = livePreview.str("url"),
-                    text = livePreview.str("text"),
-                    content = livePreview.str("content"),
-                    output = livePreview.str("output"),
-                )
-            }
-            if (artifact != null) artifacts = artifacts + artifact
-
-            if (reset) {
-                messages = messages.map { if (it.id == assistantId) it.copy(content = "") else it }
-            }
-            if (token.isNotBlank()) {
-                messages = messages.map { if (it.id == assistantId) it.copy(content = it.content + token) else it }
-            }
-            if (cancelled) {
-                messages = messages.map {
-                    if (it.id == assistantId) it.copy(content = "تم إيقاف المهمة.", streaming = false) else it
-                }
-                streaming = false
-                statusText = "Stopped"
-                steps = steps.map { if (it.state == "running" || it.state == "preparing") it.copy(state = "stopped") else it }
-            } else if (error.isNotBlank()) {
-                messages = messages.map {
-                    if (it.id == assistantId) it.copy(content = "Request failed: $error", streaming = false) else it
-                }
-                streaming = false
-                statusText = "Failed"
-                steps = steps.map { if (it.state == "running" || it.state == "preparing") it.copy(state = "failed") else it }
-            } else if (done) {
-                messages = messages.map {
-                    if (it.id == assistantId) {
-                        it.copy(
-                            content = reply.ifBlank { it.content },
-                            streaming = false,
-                        )
-                    } else it
-                }
-                streaming = false
-                statusText = "Completed"
-                steps = steps.map { if (it.state == "running" || it.state == "preparing") it.copy(state = "unconfirmed") else it }
-            }
-
             state.copy(
                 chatMessages = messages,
-                sessionMeta = sessionMeta,
-                isStreaming = streaming,
-                statusText = statusText,
+                sessionMeta = meta,
+                isStreaming = reduced.streaming,
+                statusText = status,
                 tasks = tasks,
-                executionIntro = executionIntro,
-                executionDraft = executionDraft,
+                executionIntro = intro,
+                executionDraft = reduced.draft.ifBlank { note },
                 executionSteps = steps,
                 livePreview = preview,
-                chatArtifacts = artifacts,
+                chatArtifacts = reduced.artifacts,
             )
         }
     }
@@ -1187,7 +1099,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 chatMessages = state.chatMessages.map {
                     if (it.streaming) {
-                        it.copy(content = it.content.ifBlank { "تم إيقاف المهمة." }, streaming = false)
+                        it.copy(content = it.content.ifBlank { "تم إيقاف المهمة." }, streaming = false, draft = "")
                     } else it
                 },
                 isStreaming = false,
@@ -1266,6 +1178,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     executionSteps = emptyList(),
                     livePreview = null,
                     chatArtifacts = emptyList(),
+                    queuedMessages = emptyList(),
                     toast = "Started a new task with a quote",
                 ) }
             } catch (e: Exception) { showToast(e.message ?: "Could not start a new task") }
@@ -1285,6 +1198,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     activeConversationId = sid,
                     chatMessages = parseMessages(history),
                     sessionMeta = meta,
+                    queuedMessages = emptyList(),
                     executionSteps = emptyList(),
                     livePreview = null,
                     chatArtifacts = emptyList(),
