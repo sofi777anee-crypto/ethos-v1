@@ -2,11 +2,13 @@ package ai.ethos.agent.ui.screens
 
 import android.content.Intent
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,7 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +40,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Extension
@@ -47,18 +56,29 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -128,6 +148,19 @@ fun ChatScreen(
     var createProjectOpen by remember { mutableStateOf(false) }
     var taskName by remember(state.sessionMeta) { mutableStateOf(state.sessionMeta?.str("title").orEmpty()) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var textToSpeech by remember { mutableStateOf<TextToSpeech?>(null) }
+    DisposableEffect(context) {
+        val speech = TextToSpeech(context) { }
+        textToSpeech = speech
+        onDispose {
+            textToSpeech = null
+            speech.shutdown()
+        }
+    }
+    LaunchedEffect(state.composerDraft) {
+        if (input != state.composerDraft) input = state.composerDraft
+    }
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
@@ -281,8 +314,18 @@ fun ChatScreen(
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                items(state.chatMessages, key = { it.id }) { message ->
-                    MessageBubble(message = message, state = state, onOpenComputer = { timeline, id -> computerTimeline = timeline; computerFocusId = id; previewOpen = true }, onStopPreview = onStopPreview, onRate = onRate)
+                itemsIndexed(state.chatMessages, key = { _, message -> message.id }) { index, message ->
+                    val prompt = state.chatMessages.take(index).lastOrNull { it.role == "user" }?.content.orEmpty()
+                    MessageBubble(
+                        message = message,
+                        state = state,
+                        onOpenComputer = { timeline, id -> computerTimeline = timeline; computerFocusId = id; previewOpen = true },
+                        onStopPreview = onStopPreview,
+                        onRate = onRate,
+                        onRetry = { if (prompt.isNotBlank()) onSend(prompt) },
+                        onBranch = onQuoteTask,
+                        onSpeak = { text -> textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, message.id) },
+                    )
                 }
             }
         }
@@ -328,7 +371,7 @@ fun ChatScreen(
                     if (input.isEmpty()) {
                         Text(
                             text = "Message Ethos...",
-                            color = colors.muted.copy(alpha = 0.75f),
+                            color = Color(0xFF71717A),
                             fontSize = 15.sp,
                         )
                     }
@@ -336,7 +379,7 @@ fun ChatScreen(
                         value = input,
                         enabled = true,
                         onValueChange = { value -> input = value; onDraftChange(value) },
-                        textStyle = TextStyle(color = colors.text, fontSize = 15.sp, lineHeight = 22.sp),
+                        textStyle = TextStyle(color = colors.text.copy(alpha = 1f), fontSize = 15.sp, lineHeight = 22.sp),
                         cursorBrush = SolidColor(colors.blue),
                         maxLines = 5,
                         modifier = Modifier
@@ -473,9 +516,19 @@ fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenComputer: (List<ai.ethos.agent.ui.ChatTimelineEntry>, String?) -> Unit, onStopPreview: (String) -> Unit, onRate: (Int) -> Unit) {
+private fun MessageBubble(
+    message: ChatMessage,
+    state: EthosUiState,
+    onOpenComputer: (List<ai.ethos.agent.ui.ChatTimelineEntry>, String?) -> Unit,
+    onStopPreview: (String) -> Unit,
+    onRate: (Int) -> Unit,
+    onRetry: () -> Unit,
+    onBranch: () -> Unit,
+    onSpeak: (String) -> Unit,
+) {
     val colors = LocalEthosColors.current
     var expandedStepGroups by remember(message.id) { mutableStateOf(emptySet<Int>()) }
+    var selectedRating by remember(message.id) { mutableStateOf(0) }
     if (message.role == "user") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -495,6 +548,8 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenCompu
     } else {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = colors.blue, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = "Ethos",
                     color = colors.muted,
@@ -503,11 +558,7 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenCompu
                 )
                 if (message.streaming) {
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = state.statusText.ifBlank { "Thinking" },
-                        color = colors.muted,
-                        fontSize = 11.sp,
-                    )
+                    ThinkingStatus(message.status.ifBlank { state.statusText.ifBlank { "Thinking" } }, colors)
                 }
             }
             val groups = chatDisplayGroups(message.timeline)
@@ -535,10 +586,10 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenCompu
                     if (expanded) steps.forEach { step -> ExecutionStepRow(step, colors) { onOpenComputer(message.timeline, it) } }
                 } else group.forEach { entry -> when (entry.type) {
                     "intro" -> if (entry.text.isNotBlank()) {
-                        Text(entry.text, color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 7.dp))
+                        Text(entry.text, color = colors.text, fontSize = 14.5.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 7.dp))
                     }
                     "progress_note" -> if (entry.text.isNotBlank()) {
-                        Text(entry.text, color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 7.dp))
+                        Text(entry.text, color = colors.text, fontSize = 14.5.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 7.dp))
                     }
                     "preview" -> entry.preview?.let { preview ->
                         if (preview.output.isNotBlank() || preview.content.isNotBlank() || preview.text.isNotBlank()) {
@@ -560,7 +611,7 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenCompu
                 MarkdownText(message.content, streaming = message.streaming, baseFontSize = 15)
             }
             if (message.draft.isNotBlank() && message.streaming) {
-                Text(message.draft, color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 7.dp))
+                Text(message.draft, color = colors.text, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 7.dp))
             } else if (message.content.isBlank() && message.timeline.isEmpty() && message.streaming) {
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -571,21 +622,82 @@ private fun MessageBubble(message: ChatMessage, state: EthosUiState, onOpenCompu
             }
             message.artifacts.forEach { artifact -> ChatArtifactCard(artifact = artifact, state = state, onStopPreview = onStopPreview) }
             if (!message.streaming && message.content.isNotBlank()) {
-                Row(Modifier.fillMaxWidth().padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     val clipboard = LocalClipboardManager.current
-                    Text("Copy", color = colors.muted, fontSize = 10.sp, modifier = Modifier.clickable {
+                    FooterIcon(Icons.Default.ContentCopy, "Copy response", colors) {
                         clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
-                    }.padding(vertical = 3.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Rate", color = colors.muted, fontSize = 10.sp)
-                        (1..5).forEach { stars ->
-                            Text("★", color = colors.blue, fontSize = 12.sp, modifier = Modifier.clickable { onRate(stars) }.padding(horizontal = 1.dp, vertical = 2.dp))
+                    }
+                    FooterIcon(Icons.Default.VolumeUp, "Listen to response", colors) { onSpeak(message.content) }
+                    FooterIcon(Icons.Default.CallSplit, "Continue in a new task", colors, onBranch)
+                    FooterIcon(Icons.Default.Refresh, "Regenerate response", colors, onRetry)
+                    Spacer(Modifier.weight(1f))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                        (1..5).forEach { rating ->
+                            Icon(
+                                imageVector = if (rating <= selectedRating) Icons.Default.Star else Icons.Outlined.StarBorder,
+                                contentDescription = "Rate $rating out of 5",
+                                tint = if (rating <= selectedRating) Color(0xFFEAB308) else Color(0xFFD4D4D8),
+                                modifier = Modifier.size(19.dp).clickable { selectedRating = rating; onRate(rating) }.padding(1.dp),
+                            )
                         }
                     }
-                    Text(if (message.outcome == "failed") "Failed" else if (message.outcome == "stopped") "Stopped" else "Done", color = colors.muted, fontSize = 10.sp)
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 5.dp).border(width = 0.5.dp, color = colors.border, shape = RoundedCornerShape(0.dp)).padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Icon(if (message.outcome == "completed") Icons.Default.Check else Icons.Default.Close,
+                        contentDescription = null,
+                        tint = if (message.outcome == "completed") colors.green else if (message.outcome == "failed") colors.danger else colors.muted,
+                        modifier = Modifier.size(16.dp))
+                    Text(
+                        when (message.outcome) { "failed" -> "Failed"; "stopped" -> "Stopped"; else -> "Done" },
+                        color = if (message.outcome == "completed") colors.green else if (message.outcome == "failed") colors.danger else colors.muted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ThinkingStatus(label: String, colors: ai.ethos.agent.ui.theme.EthosColors) {
+    val transition = rememberInfiniteTransition(label = "thinking orb")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
+        label = "thinking rotation",
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Canvas(Modifier.size(12.dp).graphicsLayer { rotationZ = phase }) {
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFBAE6FD), Color(0xFF38BDF8), Color(0xFF2563EB), Color(0xFF4F46E5), Color(0xFF60A5FA)),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height),
+                ),
+            )
+        }
+        Text(label, color = colors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun FooterIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    colors: ai.ethos.agent.ui.theme.EthosColors,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = description, tint = colors.muted, modifier = Modifier.size(15.dp))
     }
 }
 
