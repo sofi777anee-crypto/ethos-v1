@@ -158,11 +158,12 @@ class EthosApi(
         executeJson("POST", "/api/profile/state", patch)
     }
 
-    suspend fun updateAccount(name: String? = null, email: String? = null): JsonObject =
+    suspend fun updateAccount(name: String? = null, email: String? = null, newPassword: String? = null): JsonObject =
         withContext(Dispatchers.IO) {
             val body = buildJsonObject {
                 if (name != null) put("name", name)
                 if (email != null) put("email", email)
+                if (newPassword != null) put("new_password", newPassword)
             }
             executeJson("POST", "/api/account/update", body)
         }
@@ -318,6 +319,30 @@ class EthosApi(
 
     suspend fun usage(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/usage")
+    }
+
+    suspend fun modelSettings(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/model")
+    }
+
+    suspend fun updateModelSettings(
+        provider: String,
+        model: String,
+        enableReflection: Boolean,
+        enableCache: Boolean,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/model",
+            buildJsonObject {
+                put("provider", provider)
+                put("model", model)
+                put("enable_reflection", enableReflection)
+                put("enable_cache", enableCache)
+                put("api_mode", "auto")
+                put("reinit_llm", false)
+            },
+        )
     }
 
     suspend fun rate(stars: Int): JsonObject = withContext(Dispatchers.IO) {

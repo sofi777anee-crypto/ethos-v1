@@ -54,6 +54,26 @@ data class ChatMessage(
     val streaming: Boolean = false,
 )
 
+data class ChatExecutionStep(
+    val callId: String,
+    val tool: String,
+    val label: String,
+    val state: String = "running",
+    val preview: String = "",
+)
+
+data class ChatLivePreview(
+    val tab: String = "workspace",
+    val title: String = "",
+    val status: String = "working",
+    val command: String = "",
+    val path: String = "",
+    val url: String = "",
+    val text: String = "",
+    val content: String = "",
+    val output: String = "",
+)
+
 data class TaskSummary(
     val sessionId: String,
     val title: String,
@@ -81,8 +101,14 @@ data class EthosUiState(
     val tasks: List<TaskSummary> = emptyList(),
     val activeConversationId: String = "",
     val chatMessages: List<ChatMessage> = emptyList(),
+    val executionIntro: String = "",
+    val executionDraft: String = "",
+    val executionSteps: List<ChatExecutionStep> = emptyList(),
+    val livePreview: ChatLivePreview? = null,
+    val chatArtifacts: List<JsonObject> = emptyList(),
     val isStreaming: Boolean = false,
     val statusText: String = "",
+    val modelLabel: String = "Ethos Lite",
     val profileName: String = "",
     val profileEmail: String = "",
     val profileUserId: String = "",
@@ -278,6 +304,14 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         val profile = runCatching { api.profileState() }.getOrNull()
         val sessions = runCatching { api.sessions() }.getOrNull()
         val usage = runCatching { api.usage() }.getOrNull()
+        val model = runCatching { api.modelSettings() }.getOrNull()
+        val modelName = model?.str("model").orEmpty()
+        val modelLabel = when (modelName) {
+            "gemini-2.5-pro" -> "Ethos Max"
+            "gemini-2.5-flash" -> if (model?.bool("enable_reflection") == true) "Ethos Standard" else "Ethos Lite"
+            "" -> _uiState.value.modelLabel
+            else -> modelName
+        }
         if (sessions != null) {
             val current = sessions.str("current_session_id").ifBlank { settings.conversationId() }
             if (current.isNotBlank()) settings.setConversationId(current)
@@ -290,6 +324,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 authenticated = true,
                 error = null,
                 activeConversationId = settings.conversationId(),
+                modelLabel = modelLabel,
             )
         }
     }
@@ -587,6 +622,16 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openScheduledFromChat() {
+        _uiState.update { it.copy(screen = AppScreen.PROFILE, profileSubpage = "", subError = null) }
+        openProfileSubpage("scheduled")
+    }
+
+    fun openConnectorsFromChat() {
+        _uiState.update { it.copy(screen = AppScreen.PROFILE, profileSubpage = "", subError = null) }
+        openProfileSubpage("connectors")
+    }
+
     fun closeProfile() {
         _uiState.update { it.copy(screen = AppScreen.HOME, profileSubpage = "", subError = null) }
         refreshHome()
@@ -668,6 +713,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         screen = AppScreen.CHAT,
                         activeConversationId = sid,
                         chatMessages = messages,
+                        executionIntro = "",
+                        executionDraft = "",
+                        executionSteps = emptyList(),
+                        livePreview = null,
+                        chatArtifacts = emptyList(),
                         loading = false,
                         isStreaming = false,
                         statusText = "",
@@ -691,6 +741,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         screen = AppScreen.CHAT,
                         activeConversationId = sid,
                         chatMessages = emptyList(),
+                        executionIntro = "",
+                        executionDraft = "",
+                        executionSteps = emptyList(),
+                        livePreview = null,
+                        chatArtifacts = emptyList(),
                         loading = false,
                         isStreaming = false,
                         statusText = "",
@@ -821,6 +876,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     ChatMessage(userId, "user", message),
                     ChatMessage(assistantId, "assistant", "", streaming = true),
                 ),
+                executionIntro = "",
+                executionDraft = "",
+                executionSteps = emptyList(),
+                livePreview = null,
+                chatArtifacts = emptyList(),
                 isStreaming = true,
                 statusText = "Thinking",
                 error = null,
@@ -883,6 +943,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         val error = if ("error" in event) event.str("error") else ""
         val reset = event.bool("draft_reset") || event.bool("stream_reset")
         val token = event.str("draft_token").ifBlank { event.str("token") }
+        val introToken = event.str("intro_token")
+        val progressNote = event.str("progress_note")
+        val toolPreparing = event.obj("tool_preparing")
+        val livePreview = event.obj("live_preview")
+        val artifact = if ("file" in event || "site" in event) event else null
         val reply = event.str("reply").ifBlank { event.str("text").ifBlank { event.str("content") } }
 
         _uiState.update { state ->
@@ -890,6 +955,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             var streaming = state.isStreaming
             var statusText = state.statusText
             var tasks = state.tasks
+            var executionIntro = state.executionIntro
+            var executionDraft = state.executionDraft
+            var steps = state.executionSteps
+            var preview = state.livePreview
+            var artifacts = state.chatArtifacts
 
             if (sessionTitle.isNotBlank()) {
                 tasks = tasks.map { if (it.sessionId == state.activeConversationId) it.copy(title = sessionTitle) else it }
@@ -898,6 +968,56 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             if (toolProgress.isNotBlank()) statusText = toolProgress
             if (toolStep != null) statusText = "Running ${toolStep.str("name")}"
             if (toolResult != null) statusText = "Completed ${toolResult.str("name")}"
+
+            if (reset) executionDraft = ""
+            if (token.isNotBlank()) executionDraft += token
+            if (introToken.isNotBlank()) executionIntro += introToken
+            if ("intro_reset" in event) executionIntro = event.str("intro")
+            if ("intro" in event) executionIntro = event.str("intro")
+            if (progressNote.isNotBlank()) executionDraft = progressNote
+            if (toolPreparing != null) {
+                val name = toolPreparing.str("name").ifBlank { "tool" }
+                val callId = toolPreparing.str("call_id").ifBlank { "$name-${steps.size}" }
+                val args = toolPreparing.obj("arguments")
+                steps = steps + ChatExecutionStep(callId, name, executionLabel(name, args), "preparing")
+            }
+            if (toolStep != null) {
+                val name = toolStep.str("name").ifBlank { "tool" }
+                val callId = toolStep.str("call_id").ifBlank { "$name-${steps.size}" }
+                val args = toolStep.obj("arguments")
+                val index = steps.indexOfLast { it.callId == callId || (it.tool == name && it.state == "preparing") }
+                val step = ChatExecutionStep(callId, name, executionLabel(name, args), "running")
+                steps = if (index >= 0) steps.toMutableList().also { it[index] = step } else steps + step
+                executionDraft = ""
+            }
+            if (toolResult != null) {
+                val name = toolResult.str("name")
+                val callId = toolResult.str("call_id")
+                val index = steps.indexOfLast { (callId.isNotBlank() && it.callId == callId) || (callId.isBlank() && it.tool == name && it.state in setOf("running", "preparing")) }
+                if (index >= 0) {
+                    val current = steps[index]
+                    steps = steps.toMutableList().also {
+                        it[index] = current.copy(
+                            state = toolResult.str("state").ifBlank { "completed" },
+                            preview = toolResult.str("preview").take(1200),
+                        )
+                    }
+                }
+            }
+            if (livePreview != null) {
+                preview = ChatLivePreview(
+                    tab = livePreview.str("tab").ifBlank { "workspace" },
+                    title = livePreview.str("title"),
+                    status = livePreview.str("status").ifBlank { "working" },
+                    command = livePreview.str("command"),
+                    path = livePreview.str("path"),
+                    url = livePreview.str("url"),
+                    text = livePreview.str("text"),
+                    content = livePreview.str("content"),
+                    output = livePreview.str("output"),
+                )
+            }
+            if (artifact != null) artifacts = artifacts + artifact
 
             if (reset) {
                 messages = messages.map { if (it.id == assistantId) it.copy(content = "") else it }
@@ -911,12 +1031,14 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 streaming = false
                 statusText = "Stopped"
+                steps = steps.map { if (it.state == "running" || it.state == "preparing") it.copy(state = "stopped") else it }
             } else if (error.isNotBlank()) {
                 messages = messages.map {
                     if (it.id == assistantId) it.copy(content = "Request failed: $error", streaming = false) else it
                 }
                 streaming = false
                 statusText = "Failed"
+                steps = steps.map { if (it.state == "running" || it.state == "preparing") it.copy(state = "failed") else it }
             } else if (done) {
                 messages = messages.map {
                     if (it.id == assistantId) {
@@ -928,6 +1050,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 streaming = false
                 statusText = "Completed"
+                steps = steps.map { if (it.state == "running" || it.state == "preparing") it.copy(state = "unconfirmed") else it }
             }
 
             state.copy(
@@ -935,8 +1058,26 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 isStreaming = streaming,
                 statusText = statusText,
                 tasks = tasks,
+                executionIntro = executionIntro,
+                executionDraft = executionDraft,
+                executionSteps = steps,
+                livePreview = preview,
+                chatArtifacts = artifacts,
             )
         }
+    }
+
+    private fun executionLabel(tool: String, args: JsonObject?): String {
+        val labels = mapOf(
+            "write_workspace_file" to "Write file", "read_workspace_file" to "Read file",
+            "run_linux_command" to "Run command", "run_python_code" to "Run Python",
+            "webapp_publish" to "Publish preview", "verify_work" to "Verify work",
+            "deliver_file" to "Deliver file", "web_search" to "Search the web",
+            "browse_url" to "Browse page", "browser_open" to "Open page",
+        )
+        val detail = args?.str("path").orEmpty().ifBlank { args?.str("command").orEmpty() }
+            .ifBlank { args?.str("url").orEmpty() }.ifBlank { args?.str("query").orEmpty() }
+        return (labels[tool] ?: tool.replace('_', ' ')).let { if (detail.isBlank()) it else "$it: ${detail.take(100)}" }
     }
 
     fun stopStreaming() {
@@ -974,6 +1115,27 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeUsage() {
         _uiState.update { it.copy(usageOpen = false) }
+    }
+
+    fun selectModel(mode: String) {
+        val selection = when (mode) {
+            "max" -> Triple("gemini", "gemini-2.5-pro", "Ethos Max")
+            "standard" -> Triple("gemini", "gemini-2.5-flash", "Ethos Standard")
+            else -> Triple("gemini", "gemini-2.5-flash", "Ethos Lite")
+        }
+        viewModelScope.launch {
+            try {
+                api.updateModelSettings(
+                    provider = selection.first,
+                    model = selection.second,
+                    enableReflection = mode != "lite",
+                    enableCache = mode == "lite",
+                )
+                _uiState.update { it.copy(modelLabel = selection.third, toast = "Switched to ${selection.third}") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(toast = e.message ?: "Could not change model") }
+            }
+        }
     }
 
     fun rateTask(stars: Int) {
@@ -1088,6 +1250,22 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(subLoading = false, toast = "Email saved") }
             } catch (e: Exception) {
                 _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Save failed") }
+            }
+        }
+    }
+
+    fun updatePassword(password: String) {
+        if (password.length < 6) {
+            showToast("Password must be at least 6 characters")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.updateAccount(newPassword = password)
+                _uiState.update { it.copy(subLoading = false, toast = "Password updated") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not update password") }
             }
         }
     }

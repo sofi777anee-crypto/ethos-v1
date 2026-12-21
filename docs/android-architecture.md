@@ -40,7 +40,12 @@ scheduled-task APIs where available.
 
 External HTML, browser and hosted-app content will be hosted in AndroidView only
 inside the relevant native screen. Navigation, menus, account controls, chat,
-profile and the surrounding layouts remain Compose.
+profile and the surrounding layouts remain Compose. Chat renders common GFM
+blocks and inline marks natively, including fenced code, headings, lists, quotes,
+tables, emphasis and strike-through. Streaming SSE tool events populate the
+execution step card and the live preview sheet. The model picker, task shortcuts,
+profile password update, and profile model switch call the same server APIs as
+the web client.
 
 ## Build and validation
 
@@ -55,11 +60,11 @@ The local runtime uses the Termux PRoot ARM64 executable, its matching `loader`
 payload and its two runtime libraries, packaged in `jniLibs/arm64-v8a`. The
 bundled PRoot has Termux's loader path compiled in, so the app sets
 `PROOT_LOADER` to its own bundled `libloader.so`; without it, PRoot tries to
-execute a loader path from another app's sandbox. Ubuntu itself is downloaded on first
-  use rather than inflating the APK with a full root filesystem. After Python is
-  installed, package caches and indexes are removed; the persistent base runtime
-  uses about 160 MB. Initial setup needs internet access and can take several
-  minutes. The first implementation
+execute a loader path from another app's sandbox. Ubuntu itself is downloaded on
+first use rather than inflating the APK with a full root filesystem. After Python
+is installed, package caches and indexes are removed; the persistent base runtime
+uses about 160 MB. Initial setup needs internet access and can take several
+minutes. The first implementation
 supports Gemini and OpenAI provider keys entered in the local setup screen.
 PRoot's link-to-symlink mode is enabled because Android app storage does not
 support all hard-link operations used by Ubuntu package installation. Seccomp

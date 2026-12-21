@@ -130,6 +130,11 @@ fun EthosApp(
                 onStop = viewModel::stopStreaming,
                 onOpenUsage = viewModel::openUsage,
                 onComingSoon = viewModel::showToast,
+                onChooseModel = viewModel::selectModel,
+                onNewTask = viewModel::createNewTask,
+                onOpenFiles = viewModel::openFiles,
+                onOpenScheduled = viewModel::openScheduledFromChat,
+                onOpenConnectors = viewModel::openConnectorsFromChat,
             )
 
             AppScreen.PROFILE -> ProfileScreen(
@@ -142,6 +147,8 @@ fun EthosApp(
                 onOpenUsage = viewModel::openUsage,
                 onUpdateName = viewModel::updateProfileName,
                 onUpdateEmail = viewModel::updateProfileEmail,
+                onUpdatePassword = viewModel::updatePassword,
+                onChooseModel = viewModel::selectModel,
                 onCycleAvatar = viewModel::cycleAvatarColor,
                 onSetLanguage = viewModel::updateLanguage,
                 onSetAppearance = viewModel::updateAppearance,

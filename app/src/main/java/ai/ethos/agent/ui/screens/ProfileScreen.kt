@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,6 +69,7 @@ import ai.ethos.agent.data.bool
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import ai.ethos.agent.ui.EthosUiState
+import ai.ethos.agent.BuildConfig
 import ai.ethos.agent.ui.components.CardGroup
 import ai.ethos.agent.ui.components.CardRow
 import ai.ethos.agent.ui.components.EthosIconButton
@@ -104,6 +106,8 @@ fun ProfileScreen(
     onOpenUsage: () -> Unit,
     onUpdateName: (String) -> Unit,
     onUpdateEmail: (String) -> Unit,
+    onUpdatePassword: (String) -> Unit,
+    onChooseModel: (String) -> Unit,
     onCycleAvatar: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetAppearance: (String) -> Unit,
@@ -145,6 +149,8 @@ fun ProfileScreen(
     var budgetDialog by remember { mutableStateOf(false) }
     var mailTaskDialog by remember { mutableStateOf(false) }
     var scheduledTaskDialog by remember { mutableStateOf(false) }
+    var passwordDialog by remember { mutableStateOf(false) }
+    var modelDialog by remember { mutableStateOf(false) }
 
     val name = state.profileName.ifBlank { "Account" }
     val appearanceLabel = when (state.appearance) {
@@ -211,7 +217,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(state.planLabel, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        SmallAction("Switch Model") { onComingSoon("Switch Model is coming in the next parity milestone.") }
+                        SmallAction("Switch Model") { modelDialog = true }
                     }
                     RowDivider()
                     CardRow("Tokens Used", icon = Icons.Default.Star, trailingText = state.tokensText,
@@ -259,7 +265,7 @@ fun ProfileScreen(
                     MenuRows(listOf(
                         ProfileMenuItem("Rate this app", Icons.Default.Favorite, action = { onComingSoon("Thanks for rating Ethos ★") }),
                         ProfileMenuItem("Get help", Icons.Default.Info, subpage = "help"),
-                        ProfileMenuItem("Version", Icons.Default.Info, trailing = "Ethos v68.0"),
+                        ProfileMenuItem("Version", Icons.Default.Info, trailing = "Ethos ${BuildConfig.VERSION_NAME}"),
                     ), onOpenSubpage)
                 }
                 Spacer(Modifier.height(14.dp))
@@ -277,6 +283,7 @@ fun ProfileScreen(
                 onComingSoon = onComingSoon,
                 onEditName = { editName = true },
                 onEditEmail = { editEmail = true },
+                onEditPassword = { passwordDialog = true },
                 onCycleAvatar = onCycleAvatar,
                 onSetLanguage = onSetLanguage,
                 onSetAppearance = onSetAppearance,
@@ -332,6 +339,16 @@ fun ProfileScreen(
     }
     if (editEmail) TextEntryDialog("Edit Email", state.profileEmail, "Email", keyboard = KeyboardType.Email,
         onDismiss = { editEmail = false }) { editEmail = false; onUpdateEmail(it) }
+    if (passwordDialog) TextEntryDialog(
+        "Change Password", "", "New password (at least 6 characters)",
+        keyboard = KeyboardType.Password,
+        visualTransformation = PasswordVisualTransformation(),
+        onDismiss = { passwordDialog = false },
+    ) { passwordDialog = false; onUpdatePassword(it) }
+    if (modelDialog) ProfileModelDialog(state.modelLabel, onClose = { modelDialog = false }) {
+        modelDialog = false
+        onChooseModel(it)
+    }
     if (addVoice) TextEntryDialog("Add Voice Dictionary Terms", "", "Names or terms, separated by commas", onDismiss = { addVoice = false }) {
         addVoice = false; onAddVoice(it)
     }
@@ -373,6 +390,7 @@ private fun ColumnScope.ProfileSubpage(
     onComingSoon: (String) -> Unit,
     onEditName: () -> Unit,
     onEditEmail: () -> Unit,
+    onEditPassword: () -> Unit,
     onCycleAvatar: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetAppearance: (String) -> Unit,
@@ -440,7 +458,7 @@ private fun ColumnScope.ProfileSubpage(
                     CardRow("User ID\n${state.profileUserId}", icon = Icons.Default.AccountCircle)
                     RowDivider()
                     CardRow("Sign-in & security", icon = Icons.Default.Lock, showChevron = true,
-                        onClick = { onComingSoon("Workspace API keys & security active") })
+                        onClick = onEditPassword)
                     RowDivider()
                     CardRow("Delete Account", icon = Icons.Default.Delete, titleColor = colors.danger,
                         showChevron = true, onClick = onDeleteAccount)
@@ -839,11 +857,34 @@ private fun ConfirmDialog(
 }
 
 @Composable
+private fun ProfileModelDialog(selected: String, onClose: () -> Unit, onSelect: (String) -> Unit) {
+    val colors = LocalEthosColors.current
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(18.dp)) {
+            Text("Choose a model", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            listOf("max" to "Ethos Max", "standard" to "Ethos Standard", "lite" to "Ethos Lite").forEach { (key, label) ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onSelect(key) }.padding(horizontal = 4.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(label, color = colors.text, fontSize = 14.sp)
+                    if (selected == label) Text("✓", color = colors.blue, fontWeight = FontWeight.Bold)
+                }
+                RowDivider()
+            }
+            PillLightButton("Close", onClose, Modifier.padding(top = 10.dp))
+        }
+    }
+}
+
+@Composable
 private fun TextEntryDialog(
     title: String,
     initial: String,
     placeholder: String,
     keyboard: KeyboardType = KeyboardType.Text,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
@@ -853,7 +894,7 @@ private fun TextEntryDialog(
         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
             Text(title, color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
-            EthosTextField(value, { value = it }, placeholder, keyboardOptions = KeyboardOptions(keyboardType = keyboard))
+            EthosTextField(value, { value = it }, placeholder, keyboardOptions = KeyboardOptions(keyboardType = keyboard), visualTransformation = visualTransformation)
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
