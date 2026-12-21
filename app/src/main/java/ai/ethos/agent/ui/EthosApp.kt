@@ -131,8 +131,6 @@ fun EthosApp(
                 onOpenUsage = viewModel::openUsage,
                 onComingSoon = viewModel::showToast,
                 onChooseModel = viewModel::selectModel,
-                onCreateProject = viewModel::createProject,
-                onDeleteProject = viewModel::deleteProject,
                 onNewTask = viewModel::createNewTask,
                 onOpenFiles = viewModel::openFiles,
                 onOpenScheduled = viewModel::openScheduledFromChat,
@@ -183,6 +181,8 @@ fun EthosApp(
                 onClearBrowserCookies = viewModel::clearBrowserCookies,
                 onClearCache = viewModel::clearCache,
                 onCreateScheduledTask = viewModel::createScheduledTask,
+                onCreateProject = viewModel::createProject,
+                onDeleteProject = viewModel::deleteProject,
                 onComingSoon = viewModel::showToast,
             )
         }
