@@ -45,9 +45,10 @@ blocks and inline marks natively, including fenced code, headings, lists, quotes
 tables, emphasis and strike-through. Streaming SSE tool events populate the
 execution step card and the live preview sheet. The model picker, task shortcuts,
 profile password update, and profile model switch call the same server APIs as
-the web client. Task metadata, title edits, pin/favorite/archive, quote-to-new-task
-and delete actions use the session metadata API; voice input uses Android's
-speech recognizer and conversation sharing copies the transcript.
+the web client. Task metadata, title edits, project assignment, pin/favorite/archive,
+quote-to-new-task and delete actions use server APIs; voice input uses Android's
+speech recognizer and conversation sharing copies the transcript. Profile includes
+project management and a working password update entry.
 
 ## Build and validation
 

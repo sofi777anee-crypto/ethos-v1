@@ -131,6 +131,8 @@ fun EthosApp(
                 onOpenUsage = viewModel::openUsage,
                 onComingSoon = viewModel::showToast,
                 onChooseModel = viewModel::selectModel,
+                onCreateProject = viewModel::createProject,
+                onDeleteProject = viewModel::deleteProject,
                 onNewTask = viewModel::createNewTask,
                 onOpenFiles = viewModel::openFiles,
                 onOpenScheduled = viewModel::openScheduledFromChat,
@@ -139,6 +141,9 @@ fun EthosApp(
                 onToggleTaskFlag = viewModel::toggleCurrentTaskFlag,
                 onQuoteTask = viewModel::quoteCurrentTask,
                 onDeleteTask = viewModel::deleteCurrentTask,
+                onLoadProjects = viewModel::loadProjectsForTaskMenu,
+                onAssignProject = viewModel::assignCurrentTaskToProject,
+                onCreateProject = viewModel::createProject,
             )
 
             AppScreen.PROFILE -> ProfileScreen(

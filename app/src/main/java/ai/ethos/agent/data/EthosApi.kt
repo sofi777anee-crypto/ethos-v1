@@ -194,6 +194,24 @@ class EthosApi(
         executeJson("GET", "/api/connectors")
     }
 
+    suspend fun projects(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/projects")
+    }
+
+    suspend fun manageProject(action: String, projectId: String = "", name: String = "", targetSessionId: String = ""): JsonObject =
+        withContext(Dispatchers.IO) {
+            executeJson(
+                "POST",
+                "/api/projects",
+                buildJsonObject {
+                    put("action", action)
+                    if (projectId.isNotBlank()) put("project_id", projectId)
+                    if (name.isNotBlank()) put("name", name)
+                    if (targetSessionId.isNotBlank()) put("target_session_id", targetSessionId)
+                },
+            )
+        }
+
     suspend fun manageConnector(
         action: String,
         id: String = "",

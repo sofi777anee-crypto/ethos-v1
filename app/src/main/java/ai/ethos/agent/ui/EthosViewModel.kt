@@ -132,6 +132,7 @@ data class EthosUiState(
     val walletData: JsonObject? = null,
     val browserData: JsonObject? = null,
     val cronJobs: List<JsonObject> = emptyList(),
+    val projects: List<JsonObject> = emptyList(),
     val files: List<WorkspaceFile> = emptyList(),
     val editingFile: String = "",
     val editorContent: String = "",
@@ -634,6 +635,57 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         openProfileSubpage("connectors")
     }
 
+    suspend fun reloadProjects() {
+        val data = api.projects()
+        val projects = data.arr("projects")?.mapNotNull { it as? JsonObject } ?: emptyList()
+        _uiState.update { it.copy(projects = projects, subLoading = false, subError = null) }
+    }
+
+    fun loadProjectsForTaskMenu() {
+        viewModelScope.launch {
+            try { reloadProjects() } catch (e: Exception) { showToast(e.message ?: "Could not load projects") }
+        }
+    }
+
+    fun createProject(name: String) {
+        if (name.trim().isBlank()) return showToast("Project name is required")
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.manageProject("create", name = name.trim(), targetSessionId = _uiState.value.activeConversationId)
+                reloadProjects()
+                _uiState.update { it.copy(toast = "Project created") }
+            } catch (e: Exception) { _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not create project") } }
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        viewModelScope.launch {
+            try {
+                api.manageProject("delete", projectId = projectId)
+                reloadProjects()
+                showToast("Project deleted")
+            } catch (e: Exception) { showToast(e.message ?: "Could not delete project") }
+        }
+    }
+
+    fun assignCurrentTaskToProject(projectId: String) {
+        viewModelScope.launch {
+            try {
+                api.manageProject("assign", projectId = projectId, targetSessionId = _uiState.value.activeConversationId)
+                val meta = api.sessionMeta()
+                _uiState.update { state ->
+                    val name = meta.str("project_name")
+                    state.copy(
+                        sessionMeta = meta,
+                        tasks = state.tasks.map { if (it.sessionId == state.activeConversationId) it.copy(projectName = name) else it },
+                        toast = if (name.isBlank()) "Removed from project" else "Added to project: $name",
+                    )
+                }
+            } catch (e: Exception) { showToast(e.message ?: "Could not update project") }
+        }
+    }
+
     fun closeProfile() {
         _uiState.update { it.copy(screen = AppScreen.HOME, profileSubpage = "", subError = null) }
         refreshHome()
@@ -666,6 +718,13 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         val data = api.cron()
                         val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
                         _uiState.update { it.copy(cronJobs = jobs, subLoading = false) }
+                    }
+                    "projects" -> reloadProjects()
+                    "account" -> {
+                        val profile = api.profileState()
+                        val projects = api.projects()
+                        applyProfile(profile, _uiState.value.usage, null)
+                        _uiState.update { it.copy(projects = projects.arr("projects")?.mapNotNull { item -> item as? JsonObject } ?: emptyList(), subLoading = false) }
                     }
                     "clear-cache" -> _uiState.update { it.copy(subLoading = false) }
                     else -> {

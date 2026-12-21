@@ -96,6 +96,9 @@ fun ChatScreen(
     onToggleTaskFlag: (String) -> Unit,
     onQuoteTask: () -> Unit,
     onDeleteTask: () -> Unit,
+    onLoadProjects: () -> Unit,
+    onAssignProject: (String) -> Unit,
+    onCreateProject: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     var input by remember(state.activeConversationId) { mutableStateOf(state.composerDraft) }
@@ -104,6 +107,8 @@ fun ChatScreen(
     var optionsOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var deleteOpen by remember { mutableStateOf(false) }
+    var projectOpen by remember { mutableStateOf(false) }
+    var createProjectOpen by remember { mutableStateOf(false) }
     var taskName by remember(state.sessionMeta) { mutableStateOf(state.sessionMeta?.str("title").orEmpty()) }
     val clipboard = LocalClipboardManager.current
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -398,6 +403,7 @@ fun ChatScreen(
         onArchive = { optionsOpen = false; onToggleTaskFlag("archived") },
         onQuote = { optionsOpen = false; onQuoteTask() },
         onDelete = { optionsOpen = false; deleteOpen = true },
+        onProject = { optionsOpen = false; onLoadProjects(); projectOpen = true },
         onCopy = {
             optionsOpen = false
             val base = if (state.serverMode == "local") "http://127.0.0.1:18180" else state.remoteUrl.trimEnd('/')
@@ -414,6 +420,18 @@ fun ChatScreen(
     if (deleteOpen) ConfirmTaskDeleteDialog(
         onClose = { deleteOpen = false },
         onDelete = { deleteOpen = false; onDeleteTask() },
+    )
+    if (projectOpen) ProjectPickerDialog(
+        state = state,
+        onClose = { projectOpen = false },
+        onAssign = { id -> projectOpen = false; onAssignProject(id) },
+        onCreate = { projectOpen = false; createProjectOpen = true },
+    )
+    if (createProjectOpen) TaskRenameDialog(
+        initial = "",
+        title = "Create project",
+        onClose = { createProjectOpen = false },
+        onSave = { name -> createProjectOpen = false; onCreateProject(name) },
     )
 }
 
@@ -651,6 +669,7 @@ private fun TaskOptionsDialog(
     onArchive: () -> Unit,
     onQuote: () -> Unit,
     onDelete: () -> Unit,
+    onProject: () -> Unit,
     onCopy: () -> Unit,
 ) {
     val colors = LocalEthosColors.current
@@ -658,6 +677,7 @@ private fun TaskOptionsDialog(
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
             Text("Task options", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
             listOf(
+                "Add to project" to onProject,
                 "Copy task link" to onCopy,
                 "Rename" to onRename,
                 "New task" to onNewTask,
@@ -679,12 +699,12 @@ private fun TaskOptionsDialog(
 }
 
 @Composable
-private fun TaskRenameDialog(initial: String, onClose: () -> Unit, onSave: (String) -> Unit) {
+private fun TaskRenameDialog(initial: String, title: String = "Rename task", onClose: () -> Unit, onSave: (String) -> Unit) {
     val colors = LocalEthosColors.current
     var value by remember(initial) { mutableStateOf(initial) }
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(18.dp)) {
-            Text("Rename task", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
             BasicTextField(
                 value = value,
@@ -696,6 +716,30 @@ private fun TaskRenameDialog(initial: String, onClose: () -> Unit, onSave: (Stri
             Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillLightButton("Cancel", onClose, Modifier.weight(1f))
                 PillDarkButton("Save", { onSave(value) }, Modifier.weight(1f), enabled = value.isNotBlank())
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectPickerDialog(state: EthosUiState, onClose: () -> Unit, onAssign: (String) -> Unit, onCreate: () -> Unit) {
+    val colors = LocalEthosColors.current
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
+            Text("Add to project", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("No project", color = colors.muted, fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth().clickable { onAssign("") }.padding(vertical = 11.dp))
+            state.projects.forEach { project ->
+                val id = project.str("id")
+                val name = project.str("name")
+                Text(name, color = colors.text, fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth().clickable { onAssign(id) }.padding(vertical = 11.dp))
+                RowDivider()
+            }
+            if (state.projects.isEmpty()) Text("There are no projects yet.", color = colors.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillLightButton("Close", onClose, Modifier.weight(1f))
+                PillDarkButton("Create new", onCreate, Modifier.weight(1f))
             }
         }
     }

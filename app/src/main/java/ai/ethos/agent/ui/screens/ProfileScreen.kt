@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
@@ -108,6 +109,8 @@ fun ProfileScreen(
     onUpdateEmail: (String) -> Unit,
     onUpdatePassword: (String) -> Unit,
     onChooseModel: (String) -> Unit,
+    onCreateProject: (String) -> Unit,
+    onDeleteProject: (String) -> Unit,
     onCycleAvatar: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetAppearance: (String) -> Unit,
@@ -151,6 +154,7 @@ fun ProfileScreen(
     var scheduledTaskDialog by remember { mutableStateOf(false) }
     var passwordDialog by remember { mutableStateOf(false) }
     var modelDialog by remember { mutableStateOf(false) }
+    var projectDialog by remember { mutableStateOf(false) }
 
     val name = state.profileName.ifBlank { "Account" }
     val appearanceLabel = when (state.appearance) {
@@ -228,6 +232,7 @@ fun ProfileScreen(
                 CardGroup {
                     MenuRows(listOf(
                         ProfileMenuItem("Scheduled tasks", Icons.Default.DateRange, subpage = "scheduled"),
+                        ProfileMenuItem("Projects", Icons.Default.Folder, subpage = "projects"),
                         ProfileMenuItem("Knowledge", Icons.Default.Edit, subpage = "knowledge"),
                         ProfileMenuItem("Mail Ethos", Icons.Default.Email, subpage = "mail-ethos"),
                         ProfileMenuItem("Data controls", Icons.Default.Lock, subpage = "data-controls"),
@@ -310,6 +315,8 @@ fun ProfileScreen(
                 onClearBrowserCookies = onClearBrowserCookies,
                 onRunDataControl = onRunDataControl,
                 onCreateScheduledTask = { scheduledTaskDialog = true },
+                onCreateProject = { projectDialog = true },
+                onDeleteProject = onDeleteProject,
             )
         }
     }
@@ -348,6 +355,10 @@ fun ProfileScreen(
     if (modelDialog) ProfileModelDialog(state.modelLabel, onClose = { modelDialog = false }) {
         modelDialog = false
         onChooseModel(it)
+    }
+    if (projectDialog) TextEntryDialog("Create project", "", "Project name", onDismiss = { projectDialog = false }) {
+        projectDialog = false
+        onCreateProject(it)
     }
     if (addVoice) TextEntryDialog("Add Voice Dictionary Terms", "", "Names or terms, separated by commas", onDismiss = { addVoice = false }) {
         addVoice = false; onAddVoice(it)
@@ -417,6 +428,8 @@ private fun ColumnScope.ProfileSubpage(
     onClearBrowserCookies: () -> Unit,
     onRunDataControl: (String, String, String) -> Unit,
     onCreateScheduledTask: () -> Unit,
+    onCreateProject: () -> Unit,
+    onDeleteProject: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     val profile = state.profileState
@@ -608,6 +621,22 @@ private fun ColumnScope.ProfileSubpage(
                     }
                 }
                 SmallAction("+ New scheduled task", onCreateScheduledTask)
+            }
+            "projects" -> {
+                if (state.projects.isEmpty()) EmptyMessage("No projects yet")
+                state.projects.forEach { project ->
+                    val id = project.str("id")
+                    CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(project.str("name"), color = colors.text, fontWeight = FontWeight.SemiBold)
+                                if (project.str("instructions").isNotBlank()) Text(project.str("instructions"), color = colors.muted, fontSize = 12.sp, maxLines = 3)
+                            }
+                            Text("Delete", color = colors.danger, fontSize = 12.sp, modifier = Modifier.clickable { onDeleteProject(id) }.padding(8.dp))
+                        }
+                    }
+                }
+                SmallAction("+ Create project", onCreateProject)
             }
             "integrations" -> {
                 val integrations = profile?.obj("integrations")
@@ -1031,6 +1060,7 @@ private fun subpageTitle(page: String): String = when (page) {
     "cloud-browser" -> "Cloud Browser"
     "wallet" -> "Wallet"
     "scheduled" -> "Scheduled tasks"
+    "projects" -> "Projects"
     "integrations" -> "Integrations"
     "email-agent" -> "Email"
     "phone-agent" -> "Phone"
