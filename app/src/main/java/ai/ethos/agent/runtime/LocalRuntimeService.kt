@@ -4,11 +4,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ContentValues
 import android.content.Intent
 import android.app.PendingIntent
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
+import android.provider.MediaStore
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import ai.ethos.agent.BuildConfig
 import ai.ethos.agent.R
 import java.io.BufferedInputStream
 import java.io.File
@@ -17,6 +22,9 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -93,8 +101,15 @@ class LocalRuntimeService : Service() {
             rootfs = File(filesDir, "local-runtime/ubuntu")
             runtimeLibs = File(filesDir, "local-runtime/libs").apply { mkdirs() }
             prootTemp = File(cacheDir, "proot-tmp").apply { mkdirs() }
+            File(filesDir, "local-runtime/setup-trace.log").writeText("")
+            trace("prepareAndStart version=${BuildConfig.VERSION_NAME} sdk=${Build.VERSION.SDK_INT}")
             installRuntimeLibraries()
-            if (!File(rootfs, "usr/bin/apt-get").isFile) installUbuntuBase()
+            if (!isUbuntuRuntimeReady()) {
+                trace("Ubuntu runtime layout missing or outdated; extracting fresh copy")
+                installUbuntuBase()
+            } else {
+                trace("Ubuntu runtime layout verified")
+            }
             installServerSource()
 
             if (!File(rootfs, "usr/bin/python3").exists()) {
@@ -156,6 +171,8 @@ class LocalRuntimeService : Service() {
             check(ready) { "Local Ethos did not answer on port $LOCAL_PORT" }
             LocalRuntimeState.set(LocalRuntimePhase.RUNNING, "Local Ethos server is running")
             updateNotification("Local Ethos server is running on port $LOCAL_PORT")
+            trace("local Ethos server answered on port $LOCAL_PORT")
+            publishDiagnostics("running")
             process.inputStream.bufferedReader().useLines { lines ->
                 lines.forEach { line ->
                     if (line.isNotBlank()) updateNotification("Ethos server: ${line.take(120)}")
@@ -216,8 +233,14 @@ class LocalRuntimeService : Service() {
 
         LocalRuntimeState.set(LocalRuntimePhase.PREPARING, "Unpacking Ubuntu")
         updateNotification("Unpacking Ubuntu runtime")
+        trace("unpacking Ubuntu base archive")
         rootfs.deleteRecursively()
         rootfs.mkdirs()
+        var dirs = 0
+        var files = 0
+        var symlinks = 0
+        var hardlinks = 0
+        val symlinkFailures = mutableListOf<String>()
         TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(FileInputStream(archive)))).use { tar ->
             while (true) {
                 val entry = tar.nextEntry ?: break
@@ -228,10 +251,18 @@ class LocalRuntimeService : Service() {
                     error("Unsafe path in Ubuntu archive")
                 }
                 when {
-                    entry.isDirectory -> output.mkdirs()
+                    entry.isDirectory -> {
+                        output.mkdirs()
+                        dirs++
+                    }
                     entry.isSymbolicLink -> {
                         output.parentFile?.mkdirs()
-                        runCatching { android.system.Os.symlink(entry.linkName, output.absolutePath) }
+                        try {
+                            android.system.Os.symlink(entry.linkName, output.absolutePath)
+                            symlinks++
+                        } catch (error: Throwable) {
+                            symlinkFailures += "${entry.name} -> ${entry.linkName}: ${error.message}"
+                        }
                     }
                     entry.isLink -> {
                         val linkTarget = File(rootfs, entry.linkName).canonicalFile
@@ -242,21 +273,45 @@ class LocalRuntimeService : Service() {
                         output.parentFile?.mkdirs()
                         Files.copy(linkTarget.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING)
                         output.setExecutable(entry.mode.toInt() and 73 != 0, false)
+                        hardlinks++
                     }
                     entry.isFile -> {
                         output.parentFile?.mkdirs()
                         FileOutputStream(output).use { tar.copyTo(it) }
                         output.setExecutable(entry.mode.toInt() and 73 != 0, false)
+                        files++
                     }
                 }
             }
+        }
+        trace("extracted dirs=$dirs files=$files symlinks=$symlinks hardlinks=$hardlinks symlinkFailures=${symlinkFailures.size}")
+        check(symlinkFailures.isEmpty()) {
+            "Ubuntu extraction could not create symlinks (${symlinkFailures.size}): " +
+                symlinkFailures.take(3).joinToString(" | ")
         }
         File(rootfs, "etc/resolv.conf").apply {
             delete()
             parentFile?.mkdirs()
             writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
         }
+        check(File(rootfs, "lib/ld-linux-aarch64.so.1").isFile) { "Ubuntu runtime is missing the dynamic loader" }
+        check(File(rootfs, "usr/bin/env").isFile) { "Ubuntu runtime is missing /usr/bin/env" }
+        File(rootfs, RUNTIME_MARKER).writeText(RUNTIME_LAYOUT_VERSION)
+        trace("Ubuntu runtime validated and marked $RUNTIME_LAYOUT_VERSION")
         archive.delete()
+    }
+
+    private fun isUbuntuRuntimeReady(): Boolean {
+        val marker = File(rootfs, RUNTIME_MARKER)
+        if (!marker.isFile || marker.readText().trim() != RUNTIME_LAYOUT_VERSION) return false
+        return listOf(
+            "usr/bin/env",
+            "usr/bin/apt-get",
+            "lib/ld-linux-aarch64.so.1",
+            "usr/lib/ld-linux-aarch64.so.1",
+            "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+            "bin/sh",
+        ).all { File(rootfs, it).exists() }
     }
 
     private fun installServerSource() {
@@ -308,14 +363,25 @@ class LocalRuntimeService : Service() {
         }
         val lines = output.useLines { it.filter(String::isNotBlank).toList() }
         val lastLine = lines.lastOrNull()?.takeLast(180).orEmpty()
-        val details = lines.takeLast(5).joinToString(" | ") { it.takeLast(220) }.ifBlank { "no error details" }
+        val firstDetails = lines.take(3).joinToString(" | ") { it.take(200) }
+        val tail = if (lines.size > 3) lines.last().take(200) else ""
+        val details = listOf(firstDetails, tail).filter { it.isNotBlank() }.joinToString(" | ").ifBlank { "no error details" }
         if (lastLine.isNotBlank()) {
             LocalRuntimeState.set(LocalRuntimePhase.INSTALLING, lastLine)
             updateNotification(lastLine)
         }
         output.delete()
+        val exitCode = process.exitValue()
+        if (exitCode != 0) {
+            trace(
+                "proot failed exit=$exitCode: ${command.joinToString(" ")}\n" +
+                    lines.takeLast(80).joinToString("\n"),
+            )
+        } else {
+            trace("proot ok: ${command.joinToString(" ")} (${lines.size} lines, last: ${lastLine.take(140)})")
+        }
         if (!stopRequested) {
-            check(process.exitValue() == 0) {
+            check(exitCode == 0) {
                 "Ubuntu setup command failed (${command.last()}): $details"
             }
         }
@@ -354,10 +420,72 @@ class LocalRuntimeService : Service() {
 
     private fun fail(message: String) {
         LocalRuntimeState.set(LocalRuntimePhase.FAILED, message)
+        trace("FAILED: $message")
+        publishDiagnostics("failed")
         updateNotification("Local Ethos failed: ${message.take(100)}")
         serverProcess?.destroy()
         serverProcess = null
         stopSelf()
+    }
+
+    private fun trace(message: String) {
+        Log.i(TAG, message)
+        runCatching {
+            val traceFile = File(filesDir, "local-runtime/setup-trace.log")
+            traceFile.parentFile?.mkdirs()
+            val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            traceFile.appendText("[$time] $message\n")
+        }
+    }
+
+    private fun publishDiagnostics(status: String) {
+        runCatching {
+            val traceFile = File(filesDir, "local-runtime/setup-trace.log")
+            val traceText = if (traceFile.isFile) traceFile.readText().takeLast(48_000) else "(no trace)"
+            val rootChecks = if (::rootfs.isInitialized) {
+                listOf(
+                    "usr/bin/env",
+                    "usr/bin/apt-get",
+                    "usr/bin/python3",
+                    "lib/ld-linux-aarch64.so.1",
+                    "usr/lib/ld-linux-aarch64.so.1",
+                    "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+                    "bin/sh",
+                    RUNTIME_MARKER,
+                ).joinToString("\n") { path ->
+                    val file = File(rootfs, path)
+                    val isSymlink = runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+                    "  $path: exists=${file.exists()} isFile=${file.isFile} isSymlink=$isSymlink"
+                }
+            } else {
+                "  (rootfs not initialized)"
+            }
+            val text = buildString {
+                appendLine("Ethos Agent ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) local runtime diagnostics")
+                appendLine("time=${Date()}")
+                appendLine("status=$status")
+                appendLine("sdk=${Build.VERSION.SDK_INT} release=${Build.VERSION.RELEASE}")
+                appendLine("filesDir=$filesDir")
+                appendLine("cacheDir=$cacheDir")
+                appendLine("nativeLibraryDir=${applicationInfo.nativeLibraryDir}")
+                appendLine("rootfs checks:")
+                appendLine(rootChecks)
+                appendLine("trace:")
+                appendLine(traceText)
+            }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            writeDownloadFile("ethos-setup-$stamp.txt", text)
+        }
+    }
+
+    private fun writeDownloadFile(name: String, text: String) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/")
+        }
+        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+        contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
     }
 
     private fun stopRuntime() {
@@ -420,6 +548,9 @@ class LocalRuntimeService : Service() {
         const val EXTRA_MODEL = "model"
         const val EXTRA_API_KEY = "api_key"
         private const val LOCAL_PORT = 18180
+        private const val TAG = "EthosLocal"
+        private const val RUNTIME_MARKER = ".ethos-runtime-layout"
+        private const val RUNTIME_LAYOUT_VERSION = "3"
         private const val CHANNEL_ID = "ethos_local_runtime"
         private const val NOTIFICATION_ID = 2408
         private const val SERVER_SOURCE_VERSION = "local-runtime-2026-12"

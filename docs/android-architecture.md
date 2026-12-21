@@ -64,3 +64,6 @@ acceleration is disabled for compatibility with Android kernels that do not
 support PRoot's seccomp tracing mode. The app targets SDK 28 (while keeping
 minSdk 29) because Android 10+ denies `exec()` of files in app-private storage
 for targetSdk 29+, which PRoot needs to launch Ubuntu binaries and its loader.
+Runtime extraction writes a layout marker and verifies the dynamic loader links;
+an incomplete or outdated root filesystem is re-extracted automatically. Setup
+diagnostics are written to `Download/ethos-setup-*.txt` for troubleshooting.
