@@ -10,7 +10,6 @@ import android.app.PendingIntent
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
-import android.os.Process
 import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
@@ -502,7 +501,7 @@ class LocalRuntimeService : Service() {
                 .filter { it.startsWith("Uid:") || it.startsWith("Gid:") || it.startsWith("NoNewPrivs:") || it.startsWith("Seccomp:") }
                 .joinToString("; ")
         }.getOrDefault("unknown")
-        appendLine("  targetSdk=${applicationInfo.targetSdkVersion} minSdk=${applicationInfo.minSdkVersion} uid=${Process.myUid()}")
+        appendLine("  targetSdk=${applicationInfo.targetSdkVersion} minSdk=${applicationInfo.minSdkVersion} uid=${android.os.Process.myUid()}")
         appendLine("  selinux=$selinux")
         appendLine("  proc=$status")
         if (::rootfs.isInitialized) {
