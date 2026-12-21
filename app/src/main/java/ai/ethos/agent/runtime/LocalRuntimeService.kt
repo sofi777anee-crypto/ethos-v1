@@ -114,12 +114,19 @@ class LocalRuntimeService : Service() {
             } else {
                 trace("Ubuntu runtime layout verified")
             }
+            ensureRuntimeDirectories()
             installServerSource()
 
-            if (!File(rootfs, "usr/bin/python3").exists()) {
+            val pythonReady = File(rootfs, "usr/bin/python3").exists()
+            val certificatesReady = File(rootfs, "etc/ssl/certs/ca-certificates.crt").isFile
+            val hasPackageIndex = File(rootfs, "var/lib/apt/lists").listFiles()?.isNotEmpty() == true
+            if (!pythonReady || !certificatesReady) {
                 LocalRuntimeState.set(LocalRuntimePhase.INSTALLING, "Installing Python in Ubuntu")
                 updateNotification("Installing Python in Ubuntu")
-                runProot(listOf("/usr/bin/apt-get", "update"), timeoutMs = 12 * 60_000L)
+                if (!pythonReady || !hasPackageIndex) {
+                    runProot(listOf("/usr/bin/apt-get", "update"), timeoutMs = 12 * 60_000L)
+                }
+                runProot(listOf("/usr/bin/dpkg", "--configure", "-a"), timeoutMs = 12 * 60_000L, allowFailure = true)
                 runProot(
                     listOf("/usr/bin/apt-get", "install", "-y", "python3", "ca-certificates"),
                     timeoutMs = 12 * 60_000L,
@@ -143,12 +150,8 @@ class LocalRuntimeService : Service() {
                 .directory(File(rootfs, "opt/ethos"))
                 .redirectErrorStream(true)
                 .apply {
+                    environment().applyGuestEnvironment()
                     environment()["PYTHONUNBUFFERED"] = "1"
-                    environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
-                    environment()["PATH"] = UBUNTU_PATH
-                    environment()["PROOT_LOADER"] = prootLoader.absolutePath
-                    environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
-                    environment()["PROOT_NO_SECCOMP"] = "1"
                     environment()["AGENT_PROVIDER"] = intentProvider
                     environment()["AGENT_MODEL"] = intentModel
                     if (intentProvider == "gemini") environment()["GEMINI_API_KEY"] = intentApiKey
@@ -344,7 +347,7 @@ class LocalRuntimeService : Service() {
         marker.writeText(SERVER_SOURCE_VERSION)
     }
 
-    private suspend fun runProot(command: List<String>, timeoutMs: Long) = withContext(Dispatchers.IO) {
+    private suspend fun runProot(command: List<String>, timeoutMs: Long, allowFailure: Boolean = false) = withContext(Dispatchers.IO) {
         val output = File(filesDir, "local-runtime/setup.log")
         output.parentFile?.mkdirs()
         val process = ProcessBuilder(prootCommand() + listOf("/usr/bin/env", "-u", "LD_LIBRARY_PATH") + command)
@@ -352,12 +355,8 @@ class LocalRuntimeService : Service() {
             .redirectErrorStream(true)
             .redirectOutput(output)
             .apply {
+                environment().applyGuestEnvironment()
                 environment()["DEBIAN_FRONTEND"] = "noninteractive"
-                environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
-                environment()["PATH"] = UBUNTU_PATH
-                environment()["PROOT_LOADER"] = prootLoader.absolutePath
-                environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
-                environment()["PROOT_NO_SECCOMP"] = "1"
             }
             .start()
         setupProcess = process
@@ -386,11 +385,36 @@ class LocalRuntimeService : Service() {
         } else {
             trace("proot ok: ${command.joinToString(" ")} (${lines.size} lines, last: ${lastLine.take(140)})")
         }
-        if (!stopRequested) {
+        if (!stopRequested && !allowFailure) {
             check(exitCode == 0) {
                 "Ubuntu setup command failed (${command.last()}): $details"
             }
         }
+    }
+
+    private fun MutableMap<String, String>.applyGuestEnvironment() {
+        clear()
+        put("PATH", UBUNTU_PATH)
+        put("HOME", "/root")
+        put("TMPDIR", "/tmp")
+        put("TEMP", "/tmp")
+        put("TMP", "/tmp")
+        put("LANG", "C.UTF-8")
+        put("LC_ALL", "C.UTF-8")
+        put("TERM", "dumb")
+        put("LD_LIBRARY_PATH", runtimeLibs.absolutePath)
+        put("PROOT_LOADER", prootLoader.absolutePath)
+        put("PROOT_TMP_DIR", prootTemp.absolutePath)
+        put("PROOT_NO_SECCOMP", "1")
+    }
+
+    private fun ensureRuntimeDirectories() {
+        listOf("tmp", "var/tmp").forEach { relative ->
+            val directory = File(rootfs, relative)
+            directory.mkdirs()
+            runCatching { Os.chmod(directory.absolutePath, 0x3FF) }
+        }
+        File(rootfs, "root").mkdirs()
     }
 
     private fun prootCommand(workingDirectory: String = "/root"): List<String> {
