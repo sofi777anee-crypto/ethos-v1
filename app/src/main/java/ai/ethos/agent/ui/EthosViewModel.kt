@@ -113,6 +113,7 @@ data class EthosUiState(
     val localRuntimeProgress: Int = 0,
     val localProvider: String = "gemini",
     val localModel: String = "gemini-2.5-flash",
+    val localError: String? = null,
 )
 
 class EthosViewModel(application: Application) : AndroidViewModel(application) {
@@ -155,7 +156,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         localRuntimePhase = runtime.phase,
                         localRuntimeMessage = runtime.message,
                         localRuntimeProgress = runtime.progress,
-                        error = if (runtime.phase == LocalRuntimePhase.FAILED && it.serverMode == "local") runtime.message else it.error,
+                        localError = if (runtime.phase == LocalRuntimePhase.FAILED) runtime.message else it.localError,
                         loading = if (runtime.phase == LocalRuntimePhase.FAILED && it.serverMode == "local") false else it.loading,
                         screen = if (runtime.phase == LocalRuntimePhase.FAILED && it.serverMode == "local") AppScreen.SETUP else it.screen,
                     )
@@ -413,13 +414,13 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     fun startLocalRuntime(provider: String, model: String, apiKey: String) {
         val selectedProvider = provider.trim().lowercase().ifBlank { "gemini" }
         if (selectedProvider !in setOf("gemini", "openai")) {
-            _uiState.update { it.copy(error = "Choose Gemini or OpenAI for the local server.") }
+            _uiState.update { it.copy(localError = "Choose Gemini or OpenAI for the local server.") }
             return
         }
         val selectedModel = model.trim().ifBlank { if (selectedProvider == "openai") "gpt-4.1-mini" else "gemini-2.5-flash" }
         val secret = apiKey.trim().ifBlank { localApiKeyStore.read(selectedProvider) }
         if (secret.isBlank()) {
-            _uiState.update { it.copy(error = "Enter your $selectedProvider API key to start the local server.") }
+            _uiState.update { it.copy(localError = "Enter your $selectedProvider API key to start the local server.") }
             return
         }
         settings.localProvider = selectedProvider
@@ -435,6 +436,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 screen = AppScreen.SETUP,
                 loading = false,
                 error = null,
+                localError = null,
             )
         }
         val intent = Intent(getApplication<Application>(), LocalRuntimeService::class.java).apply {
@@ -445,14 +447,14 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
         runCatching { ContextCompat.startForegroundService(getApplication(), intent) }
             .onFailure { error ->
-                _uiState.update { it.copy(screen = AppScreen.SETUP, loading = false, error = error.message ?: "Could not start local service") }
+                _uiState.update { it.copy(screen = AppScreen.SETUP, loading = false, localError = error.message ?: "Could not start local service") }
             }
     }
 
     fun stopLocalRuntime() {
         stopLocalRuntimeService()
         settings.serverMode = "remote"
-        _uiState.update { it.copy(serverMode = "remote", screen = AppScreen.SETUP, loading = false, error = null) }
+        _uiState.update { it.copy(serverMode = "remote", screen = AppScreen.SETUP, loading = false, error = null, localError = null) }
     }
 
     private fun stopLocalRuntimeService() {

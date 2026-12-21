@@ -217,17 +217,15 @@ fun SetupScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                     }
-                    if (state.localRuntimePhase == LocalRuntimePhase.FAILED) {
+                    val localFailure = state.localError
+                        ?: if (state.localRuntimePhase == LocalRuntimePhase.FAILED) state.localRuntimeMessage else null
+                    if (!localFailure.isNullOrBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(state.localRuntimeMessage, color = colors.danger, fontSize = 12.5.sp, lineHeight = 18.sp)
+                        Text(localFailure, color = colors.danger, fontSize = 12.5.sp, lineHeight = 18.sp)
                     }
                     if (state.localRuntimePhase == LocalRuntimePhase.RUNNING) {
                         Spacer(Modifier.height(8.dp))
                         Text("Local server is running. Connecting to it…", color = colors.blue, fontSize = 12.5.sp)
-                    }
-                    if (state.error?.contains("API key", ignoreCase = true) == true) {
-                        Spacer(Modifier.height(7.dp))
-                        Text(state.error, color = colors.danger, fontSize = 12.5.sp)
                     }
                     Spacer(Modifier.height(10.dp))
                     if (state.localRuntimePhase == LocalRuntimePhase.PREPARING || state.localRuntimePhase == LocalRuntimePhase.INSTALLING) {
@@ -244,7 +242,7 @@ fun SetupScreen(
 
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "v0.3.5 · Native Jetpack Compose client",
+                text = "v0.3.6 · Native Jetpack Compose client",
                 color = colors.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

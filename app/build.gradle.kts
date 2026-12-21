@@ -12,9 +12,12 @@ android {
     defaultConfig {
         applicationId = "ai.ethos.agent"
         minSdk = 29
-        targetSdk = 35
-        versionCode = 8
-        versionName = "0.3.5"
+        // Local runtime executes Ubuntu binaries from app data via PRoot.
+        // Android 10+ blocks exec() from app data for targetSdk >= 29 (W^X),
+        // so keep target 28 (same approach as Termux).
+        targetSdk = 28
+        versionCode = 9
+        versionName = "0.3.6"
         ndk {
             abiFilters += "arm64-v8a"
         }

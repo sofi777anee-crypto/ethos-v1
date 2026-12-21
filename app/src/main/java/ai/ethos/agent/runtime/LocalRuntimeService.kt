@@ -306,7 +306,9 @@ class LocalRuntimeService : Service() {
             process.destroyForcibly()
             error("Ubuntu setup timed out")
         }
-        val lastLine = output.useLines { it.filter(String::isNotBlank).lastOrNull()?.takeLast(180).orEmpty() }
+        val lines = output.useLines { it.filter(String::isNotBlank).toList() }
+        val lastLine = lines.lastOrNull()?.takeLast(180).orEmpty()
+        val details = lines.takeLast(5).joinToString(" | ") { it.takeLast(220) }.ifBlank { "no error details" }
         if (lastLine.isNotBlank()) {
             LocalRuntimeState.set(LocalRuntimePhase.INSTALLING, lastLine)
             updateNotification(lastLine)
@@ -314,7 +316,7 @@ class LocalRuntimeService : Service() {
         output.delete()
         if (!stopRequested) {
             check(process.exitValue() == 0) {
-                "Ubuntu setup command failed (${command.last()}): ${lastLine.ifBlank { "no error details" }}"
+                "Ubuntu setup command failed (${command.last()}): $details"
             }
         }
     }

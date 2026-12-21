@@ -61,4 +61,6 @@ supports Gemini and OpenAI provider keys entered in the local setup screen.
 PRoot's link-to-symlink mode is enabled because Android app storage does not
 support all hard-link operations used by Ubuntu package installation. Seccomp
 acceleration is disabled for compatibility with Android kernels that do not
-support PRoot's seccomp tracing mode.
+support PRoot's seccomp tracing mode. The app targets SDK 28 (while keeping
+minSdk 29) because Android 10+ denies `exec()` of files in app-private storage
+for targetSdk 29+, which PRoot needs to launch Ubuntu binaries and its loader.
