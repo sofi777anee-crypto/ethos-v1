@@ -422,14 +422,32 @@ class EthosApi(
             }
             val source = response.body?.source()
                 ?: throw EthosApiException("The server did not open a response stream.")
+            val dataLines = mutableListOf<String>()
+            var sawTerminalEvent = false
+            var sawAnyEvent = false
+            fun dispatchEvent() {
+                if (dataLines.isEmpty()) return
+                val raw = dataLines.joinToString("\n").trim()
+                dataLines.clear()
+                if (raw.isEmpty()) return
+                val event = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+                sawAnyEvent = true
+                onEvent(event)
+                if (event.bool("done") || ("error" in event) || event.bool("cancelled")) sawTerminalEvent = true
+            }
             while (true) {
                 val line = source.readUtf8Line() ?: break
-                if (!line.startsWith("data: ")) continue
-                val raw = line.removePrefix("data: ").trim()
-                if (raw.isEmpty()) continue
-                val event = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: continue
-                onEvent(event)
-                if (event.bool("done") || ("error" in event) || event.bool("cancelled")) break
+                when {
+                    line.isEmpty() -> dispatchEvent()
+                    line.startsWith(":") -> Unit
+                    line.startsWith("data:") -> dataLines += line.removePrefix("data:").removePrefix(" ")
+                }
+                if (sawTerminalEvent) break
+            }
+            if (!sawTerminalEvent) dispatchEvent()
+            if (!sawTerminalEvent) {
+                val detail = if (sawAnyEvent) "The server closed the response stream without a completion event." else "The server closed the response stream without sending any events."
+                throw EthosApiException(detail)
             }
         }
     }

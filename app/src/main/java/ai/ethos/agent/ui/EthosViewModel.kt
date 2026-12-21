@@ -965,7 +965,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                             chatMessages = s.chatMessages.map {
                                 if (it.id == assistantId && it.streaming) {
                                     it.copy(
-                                        content = it.content.ifBlank { "The response stream ended before the model replied. Please try again." },
+                                        content = it.content.ifBlank { "The server closed the response stream before sending a reply. Check the provider API key and server logs, then try again." },
                                         streaming = false,
                                     )
                                 } else it

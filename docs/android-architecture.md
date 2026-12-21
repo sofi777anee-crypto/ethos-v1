@@ -48,7 +48,10 @@ profile password update, and profile model switch call the same server APIs as
 the web client. Task metadata, title edits, project assignment, pin/favorite/archive,
 quote-to-new-task and delete actions use server APIs; voice input uses Android's
 speech recognizer and conversation sharing copies the transcript. Profile includes
-project management and a working password update entry.
+project management and a working password update entry. The SSE client accepts
+standard `data:` frames with or without a following space, joins multiline data,
+and reports an unexpected stream close as a transport error instead of a normal
+empty response.
 
 ## Build and validation
 
