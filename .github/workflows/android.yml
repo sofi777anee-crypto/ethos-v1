@@ -18,6 +18,8 @@ jobs:
   build-debug:
     name: Build debug APK
     runs-on: ubuntu-latest
+    env:
+      ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -36,7 +38,16 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare signing key
+        if: env.ANDROID_DEBUG_KEYSTORE_B64 != ''
+        run: printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ethos-debug.keystore"
+
       - name: Assemble debug APK
+        env:
+          ETHOS_KEYSTORE_FILE: ${{ runner.temp }}/ethos-debug.keystore
+          ETHOS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          ETHOS_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ETHOS_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
         run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Upload debug APK

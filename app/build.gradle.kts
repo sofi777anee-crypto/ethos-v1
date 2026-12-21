@@ -13,14 +13,33 @@ android {
         applicationId = "ai.ethos.agent"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.3.4"
+        versionCode = 8
+        versionName = "0.3.5"
         ndk {
             abiFilters += "arm64-v8a"
         }
     }
 
+    val ciKeystore = System.getenv("ETHOS_KEYSTORE_FILE")
+    val useCiKeystore = !ciKeystore.isNullOrBlank() && file(ciKeystore).isFile
+
+    signingConfigs {
+        if (useCiKeystore) {
+            create("ciDebug") {
+                storeFile = file(ciKeystore!!)
+                storePassword = System.getenv("ETHOS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ETHOS_KEY_ALIAS")
+                keyPassword = System.getenv("ETHOS_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (useCiKeystore) {
+                signingConfig = signingConfigs.getByName("ciDebug")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
