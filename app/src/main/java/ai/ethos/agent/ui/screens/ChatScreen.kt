@@ -70,6 +70,7 @@ import ai.ethos.agent.data.str
 import ai.ethos.agent.data.bool
 import ai.ethos.agent.ui.components.EthosIconButton
 import ai.ethos.agent.ui.components.PillDarkButton
+import ai.ethos.agent.ui.components.PillLightButton
 import ai.ethos.agent.ui.components.RowDivider
 import ai.ethos.agent.ui.components.MarkdownText
 import ai.ethos.agent.ui.theme.LocalEthosColors
