@@ -397,6 +397,14 @@ class EthosApi(
         }
     }
 
+    suspend fun chatOnce(message: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/chat",
+            buildJsonObject { put("message", message) },
+        )
+    }
+
     /**
      * Opens POST /api/chat/stream and forwards each SSE "data: {...}" object.
      * Returns when the server sends done/error/cancelled or the stream closes.

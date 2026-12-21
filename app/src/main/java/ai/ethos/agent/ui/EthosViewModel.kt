@@ -979,6 +979,27 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 throw ce
             } catch (e: Exception) {
                 if (activeRequestId == requestId) {
+                    val current = _uiState.value
+                    val currentReply = current.chatMessages.firstOrNull { it.id == assistantId }?.content.orEmpty()
+                    val streamClosedEarly = e.message.orEmpty().contains("closed the response stream", ignoreCase = true)
+                    if (streamClosedEarly && currentReply.isBlank() && current.executionSteps.isEmpty()) {
+                        runCatching { api.chatOnce(message) }
+                            .onSuccess { response ->
+                                val reply = response.str("reply")
+                                if (reply.isNotBlank()) {
+                                    _uiState.update { state ->
+                                        state.copy(
+                                            chatMessages = state.chatMessages.map { item ->
+                                                if (item.id == assistantId) item.copy(content = reply, streaming = false) else item
+                                            },
+                                            isStreaming = false,
+                                            statusText = "",
+                                            toast = "Response stream recovered",
+                                        )
+                                    }
+                                }
+                            }
+                    }
                     _uiState.update { s ->
                         s.copy(
                             chatMessages = s.chatMessages.map {

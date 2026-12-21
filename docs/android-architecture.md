@@ -51,7 +51,9 @@ speech recognizer and conversation sharing copies the transcript. Profile includ
 project management and a working password update entry. The SSE client accepts
 standard `data:` frames with or without a following space, joins multiline data,
 and reports an unexpected stream close as a transport error instead of a normal
-empty response.
+empty response. When a text-only turn closes before any reply or tool activity,
+the client retries through the server's non-streaming chat endpoint; it avoids
+replaying turns that already started an execution step.
 
 ## Build and validation
 
