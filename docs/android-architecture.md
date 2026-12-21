@@ -51,8 +51,11 @@ requires a real Android device or an Android emulator with arm64 support.
 
 ## Current implementation boundary
 
-The local runtime uses the Termux PRoot ARM64 executable and its two runtime
-libraries, packaged in `jniLibs/arm64-v8a`. Ubuntu itself is downloaded on first
+The local runtime uses the Termux PRoot ARM64 executable, its matching `loader`
+payload and its two runtime libraries, packaged in `jniLibs/arm64-v8a`. The
+bundled PRoot has Termux's loader path compiled in, so the app sets
+`PROOT_LOADER` to its own bundled `libloader.so`; without it, PRoot tries to
+execute a loader path from another app's sandbox. Ubuntu itself is downloaded on first
   use rather than inflating the APK with a full root filesystem. After Python is
   installed, package caches and indexes are removed; the persistent base runtime
   uses about 160 MB. Initial setup needs internet access and can take several

@@ -71,6 +71,7 @@ class LocalRuntimeService : Service() {
     private lateinit var rootfs: File
     private lateinit var runtimeLibs: File
     private lateinit var prootTemp: File
+    private lateinit var prootLoader: File
     private var intentProvider: String = "gemini"
     private var intentModel: String = "gemini-2.5-flash"
     private var intentApiKey: String = ""
@@ -103,6 +104,7 @@ class LocalRuntimeService : Service() {
             rootfs = File(filesDir, "local-runtime/ubuntu")
             runtimeLibs = File(filesDir, "local-runtime/libs").apply { mkdirs() }
             prootTemp = File(filesDir, "local-runtime/proot-tmp").apply { mkdirs() }
+            prootLoader = File(applicationInfo.nativeLibraryDir, "libloader.so")
             File(filesDir, "local-runtime/setup-trace.log").writeText("")
             trace("prepareAndStart version=${BuildConfig.VERSION_NAME} sdk=${Build.VERSION.SDK_INT}")
             installRuntimeLibraries()
@@ -144,6 +146,7 @@ class LocalRuntimeService : Service() {
                     environment()["PYTHONUNBUFFERED"] = "1"
                     environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
                     environment()["PATH"] = UBUNTU_PATH
+                    environment()["PROOT_LOADER"] = prootLoader.absolutePath
                     environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
                     environment()["PROOT_NO_SECCOMP"] = "1"
                     environment()["AGENT_PROVIDER"] = intentProvider
@@ -352,6 +355,7 @@ class LocalRuntimeService : Service() {
                 environment()["DEBIAN_FRONTEND"] = "noninteractive"
                 environment()["LD_LIBRARY_PATH"] = runtimeLibs.absolutePath
                 environment()["PATH"] = UBUNTU_PATH
+                environment()["PROOT_LOADER"] = prootLoader.absolutePath
                 environment()["PROOT_TMP_DIR"] = prootTemp.absolutePath
                 environment()["PROOT_NO_SECCOMP"] = "1"
             }
@@ -392,6 +396,7 @@ class LocalRuntimeService : Service() {
     private fun prootCommand(workingDirectory: String = "/root"): List<String> {
         val proot = File(applicationInfo.nativeLibraryDir, "libproot.so")
         check(proot.canExecute()) { "Bundled PRoot is missing or cannot execute" }
+        check(prootLoader.isFile && prootLoader.canExecute()) { "Bundled PRoot loader is missing or cannot execute" }
         return listOf(
             proot.absolutePath,
             "-0", "-l", "-r", rootfs.absolutePath,
@@ -508,6 +513,9 @@ class LocalRuntimeService : Service() {
             appendLine("  env=${fileDescription(File(rootfs, "usr/bin/env"))}")
             appendLine("  loader=${fileDescription(File(rootfs, "lib/ld-linux-aarch64.so.1"))}")
             appendLine("  realLoader=${fileDescription(File(rootfs, "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"))}")
+        }
+        if (::prootLoader.isInitialized) {
+            appendLine("  prootLoader=${prootLoader.absolutePath} ${fileDescription(prootLoader)}")
         }
         if (::prootTemp.isInitialized) {
             appendLine("  prootTemp=${prootTemp.absolutePath} dirMode=${fileDescription(prootTemp)}")
