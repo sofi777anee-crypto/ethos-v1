@@ -153,6 +153,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     private var streamJob: Job? = null
     private var activeRequestId: String? = null
+    private var pendingSteerMessage: String? = null
 
     init {
         viewModelScope.launch {
@@ -937,6 +938,14 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         startMessage(message)
     }
 
+    fun steerCurrentRun(text: String) {
+        val instruction = text.trim()
+        val requestId = activeRequestId
+        if (instruction.isBlank() || requestId == null || !_uiState.value.isStreaming) return
+        pendingSteerMessage = "[توجيه مباشر من المستخدم أثناء تنفيذ المهمة السابقة]: $instruction\n\nتابع المهمة السابقة مع أخذ هذا التوجيه في الحسبان. حافظ على العمل المنجز، وعدّل الخطوات التالية حسب الحاجة، ثم تحقّق من النتيجة."
+        stopStreaming()
+    }
+
     private fun startMessage(message: String) {
         if (message.isBlank() || _uiState.value.isStreaming) return
         val requestId = UUID.randomUUID().toString()
@@ -1029,10 +1038,18 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 if (activeRequestId == requestId) activeRequestId = null
                 viewModelScope.launch {
-                    val next = _uiState.value.queuedMessages.firstOrNull()
-                if (next != null && !_uiState.value.isStreaming) {
-                    _uiState.update { it.copy(queuedMessages = it.queuedMessages.drop(1)) }
-                    startMessage(next)
+                    if (!_uiState.value.isStreaming) {
+                        val steer = pendingSteerMessage
+                        if (steer != null) {
+                            pendingSteerMessage = null
+                            startMessage(steer)
+                        } else {
+                            val next = _uiState.value.queuedMessages.firstOrNull()
+                            if (next != null) {
+                                _uiState.update { it.copy(queuedMessages = it.queuedMessages.drop(1)) }
+                                startMessage(next)
+                            }
+                        }
                     }
                 }
             }
@@ -1041,6 +1058,12 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeQueuedMessage(index: Int) {
         _uiState.update { state -> state.copy(queuedMessages = state.queuedMessages.filterIndexed { i, _ -> i != index }) }
+    }
+
+    fun updateQueuedMessage(index: Int, value: String) {
+        _uiState.update { state ->
+            state.copy(queuedMessages = state.queuedMessages.mapIndexed { i, queued -> if (i == index) value else queued })
+        }
     }
 
     private fun handleStreamEvent(event: JsonObject, assistantId: String) = handleReducedStreamEvent(event, assistantId)

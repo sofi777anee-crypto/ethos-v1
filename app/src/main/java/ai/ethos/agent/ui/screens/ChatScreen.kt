@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -53,6 +55,8 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +88,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -113,9 +118,11 @@ fun ChatScreen(
     state: EthosUiState,
     onBack: () -> Unit,
     onSend: (String) -> Unit,
+    onSteer: (String) -> Unit,
     onDraftChange: (String) -> Unit,
     onStop: () -> Unit,
     onRemoveQueued: (Int) -> Unit,
+    onUpdateQueued: (Int, String) -> Unit,
     onOpenUsage: () -> Unit,
     onComingSoon: (String) -> Unit,
     onChooseModel: (String) -> Unit,
@@ -146,6 +153,8 @@ fun ChatScreen(
     var deleteOpen by remember { mutableStateOf(false) }
     var projectOpen by remember { mutableStateOf(false) }
     var createProjectOpen by remember { mutableStateOf(false) }
+    var sendOptionsOpen by remember { mutableStateOf(false) }
+    var sendOptionsMessage by remember { mutableStateOf("") }
     var taskName by remember(state.sessionMeta) { mutableStateOf(state.sessionMeta?.str("title").orEmpty()) }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -177,6 +186,17 @@ fun ChatScreen(
         if (state.chatMessages.isNotEmpty()) {
             listState.scrollToItem(state.chatMessages.lastIndex)
         }
+    }
+
+    fun submitComposer() {
+        val text = input.trim()
+        if (text.isBlank()) return
+        input = ""
+        onDraftChange("")
+        if (state.isStreaming) {
+            sendOptionsMessage = text
+            sendOptionsOpen = true
+        } else onSend(text)
     }
 
     Column(
@@ -336,8 +356,16 @@ fun ChatScreen(
                     .background(colors.inputBg).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Queued · ${queued.take(100)}", color = colors.muted, fontSize = 11.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                Text("×", color = colors.text, fontSize = 16.sp, modifier = Modifier.clickable { onRemoveQueued(index) }.padding(horizontal = 5.dp))
+                Text("Queued", color = colors.blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = queued,
+                    onValueChange = { onUpdateQueued(index, it) },
+                    textStyle = TextStyle(color = colors.text, fontSize = 12.sp),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("×", color = colors.text, fontSize = 18.sp, modifier = Modifier.clickable { onRemoveQueued(index) }.padding(start = 8.dp, horizontal = 4.dp))
             }
         }
 
@@ -381,6 +409,8 @@ fun ChatScreen(
                         onValueChange = { value -> input = value; onDraftChange(value) },
                         textStyle = TextStyle(color = colors.text.copy(alpha = 1f), fontSize = 15.sp, lineHeight = 22.sp),
                         cursorBrush = SolidColor(colors.blue),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitComposer() }),
                         maxLines = 5,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -412,51 +442,64 @@ fun ChatScreen(
                         }
                         if (state.isStreaming) Text(state.statusText.ifBlank { "Working…" }, color = colors.muted, fontSize = 11.sp, maxLines = 1)
                     }
-                    if (state.isStreaming) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(colors.darkButton)
-                                .clickable(onClick = onStop),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Stop",
-                                tint = colors.darkButtonText,
-                                modifier = Modifier.size(18.dp),
-                            )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state.isStreaming) {
+                            Box(
+                                modifier = Modifier.size(34.dp).clip(CircleShape).background(colors.darkButton).clickable(onClick = onStop),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Stop current task", tint = colors.darkButtonText, modifier = Modifier.size(18.dp))
+                            }
                         }
-                    }
-                    if (!state.isStreaming || input.isNotBlank()) {
-                        val active = input.isNotBlank()
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(if (active) colors.darkButton else colors.inputBg)
-                                .clickable(enabled = active) {
-                                    val text = input.trim()
-                                    if (text.isNotBlank()) {
-                                        input = ""
-                                        onDraftChange("")
-                                        onSend(text)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Send,
-                                contentDescription = "Send",
-                                tint = if (active) colors.darkButtonText else colors.muted,
-                                modifier = Modifier.size(17.dp),
-                            )
+                        if (!state.isStreaming || input.isNotBlank()) {
+                            val active = input.isNotBlank()
+                            Box(
+                                modifier = Modifier.size(34.dp).clip(CircleShape)
+                                    .background(if (active) colors.darkButton else colors.inputBg)
+                                    .clickable(enabled = active, onClick = { submitComposer() }),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Send, contentDescription = "Send", tint = if (active) colors.darkButtonText else colors.muted, modifier = Modifier.size(17.dp))
+                            }
                         }
                     }
                 }
             }
         }
+    }
+    if (sendOptionsOpen) {
+        AlertDialog(
+            onDismissRequest = {
+                sendOptionsOpen = false
+                input = sendOptionsMessage
+                onDraftChange(sendOptionsMessage)
+            },
+            title = { Text("How should Ethos handle this message?") },
+            text = { Text("The current task is still running. You can redirect it now or let it finish first.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val text = sendOptionsMessage
+                    sendOptionsOpen = false
+                    sendOptionsMessage = ""
+                    onSteer(text)
+                }) { Text("Interrupt & steer") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val text = sendOptionsMessage
+                        sendOptionsOpen = false
+                        sendOptionsMessage = ""
+                        onSend(text)
+                    }) { Text("Queue after task") }
+                    TextButton(onClick = {
+                        sendOptionsOpen = false
+                        input = sendOptionsMessage
+                        onDraftChange(sendOptionsMessage)
+                    }) { Text("Cancel") }
+                }
+            },
+        )
     }
     if (previewOpen) ExecutionPreviewDialog(state = state, timeline = computerTimeline, focusId = computerFocusId, onClose = { previewOpen = false })
     if (modelOpen) ModelPickerDialog(
