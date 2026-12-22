@@ -365,7 +365,7 @@ fun ChatScreen(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                Text("×", color = colors.text, fontSize = 18.sp, modifier = Modifier.clickable { onRemoveQueued(index) }.padding(start = 8.dp, horizontal = 4.dp))
+                Text("×", color = colors.text, fontSize = 18.sp, modifier = Modifier.clickable { onRemoveQueued(index) }.padding(horizontal = 4.dp).padding(start = 8.dp))
             }
         }
 
