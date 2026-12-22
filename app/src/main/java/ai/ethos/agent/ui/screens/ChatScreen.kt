@@ -442,47 +442,44 @@ fun ChatScreen(
                         }
                         if (state.isStreaming) Text(state.statusText.ifBlank { "Working…" }, color = colors.muted, fontSize = 11.sp, maxLines = 1)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (state.isStreaming) {
-                            Box(
-                                modifier = Modifier.size(34.dp).clip(CircleShape).background(colors.darkButton).clickable(onClick = onStop),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Stop current task", tint = colors.darkButtonText, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        if (!state.isStreaming || input.isNotBlank()) {
-                            val active = input.isNotBlank()
-                            Box(
-                                modifier = Modifier.size(34.dp).clip(CircleShape)
-                                    .background(if (active) colors.darkButton else colors.inputBg)
-                                    .clickable(enabled = active, onClick = { submitComposer() }),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Default.Send, contentDescription = "Send", tint = if (active) colors.darkButtonText else colors.muted, modifier = Modifier.size(17.dp))
-                            }
-                        }
+                    val showStop = state.isStreaming && input.isBlank()
+                    val canSend = input.isNotBlank()
+                    Box(
+                        modifier = Modifier.size(34.dp).clip(CircleShape)
+                            .background(if (showStop || canSend) colors.darkButton else colors.inputBg)
+                            .clickable(enabled = showStop || canSend) {
+                                if (showStop) onStop() else submitComposer()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (showStop) Icons.Default.Close else Icons.Default.Send,
+                            contentDescription = if (showStop) "Stop current task" else "Send",
+                            tint = if (showStop || canSend) colors.darkButtonText else colors.muted,
+                            modifier = Modifier.size(if (showStop) 18.dp else 17.dp),
+                        )
                     }
                 }
             }
         }
     }
     if (sendOptionsOpen) {
+        val arabic = state.language == "العربية" || state.language == "Arabic" || state.language == "ar"
         AlertDialog(
             onDismissRequest = {
                 sendOptionsOpen = false
                 input = sendOptionsMessage
                 onDraftChange(sendOptionsMessage)
             },
-            title = { Text("How should Ethos handle this message?") },
-            text = { Text("The current task is still running. You can redirect it now or let it finish first.") },
+            title = { Text(if (arabic) "كيف تريد من Ethos التعامل مع الرسالة؟" else "How should Ethos handle this message?") },
+            text = { Text(if (arabic) "المهمة الحالية ما زالت تعمل. يمكنك توجيهها الآن أو وضع الرسالة في الانتظار حتى تنتهي." else "The current task is still running. Redirect it now or queue this message for after it finishes.") },
             confirmButton = {
                 TextButton(onClick = {
                     val text = sendOptionsMessage
                     sendOptionsOpen = false
                     sendOptionsMessage = ""
                     onSteer(text)
-                }) { Text("Interrupt & steer") }
+                }) { Text(if (arabic) "إيقاف وتوجيه" else "Interrupt & steer") }
             },
             dismissButton = {
                 Row {
@@ -491,12 +488,12 @@ fun ChatScreen(
                         sendOptionsOpen = false
                         sendOptionsMessage = ""
                         onSend(text)
-                    }) { Text("Queue after task") }
+                    }) { Text(if (arabic) "إرسال بعد انتهاء المهمة" else "Queue after task") }
                     TextButton(onClick = {
                         sendOptionsOpen = false
                         input = sendOptionsMessage
                         onDraftChange(sendOptionsMessage)
-                    }) { Text("Cancel") }
+                    }) { Text(if (arabic) "إلغاء" else "Cancel") }
                 }
             },
         )

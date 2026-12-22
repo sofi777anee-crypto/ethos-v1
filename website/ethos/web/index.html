@@ -199,6 +199,19 @@
     .send-btn { width: 34px; height: 34px; border-radius: 50%; border: none; background: #e4e4e7; color: #71717a; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background .15s, color .15s; }
     .send-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
     .send-btn.active { background: #18181b; color: #ffffff; }
+    .send-btn:disabled { cursor: default; opacity: .78; }
+    .send-choice-backdrop { position: fixed; inset: 0; z-index: 120; display: none; align-items: center; justify-content: center; padding: 20px; background: rgba(0,0,0,.38); }
+    .send-choice-backdrop.open { display: flex; }
+    .send-choice { width: min(380px,100%); border-radius: 20px; padding: 20px; background: var(--surface); color: var(--text); box-shadow: var(--menu-shadow); }
+    .send-choice h3 { margin: 0 0 8px; font-size: 17px; }
+    .send-choice p { margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .send-choice-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+    .send-choice-actions button { border: 1px solid var(--border); border-radius: 11px; padding: 9px 12px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+    .send-choice-actions button.primary { background: #18181b; color: #fff; border-color: #18181b; }
+    .queued-message { display:flex; align-items:center; gap:8px; margin: 0 14px 5px; padding:7px 10px; border-radius:10px; background:var(--surface); border:1px solid var(--border); font-size:12px; }
+    .queued-message .queued-label { color:#2563eb; font-size:10px; font-weight:600; white-space:nowrap; }
+    .queued-message input { min-width:0; flex:1; border:0; outline:0; background:transparent; color:var(--text); font:inherit; }
+    .queued-message button { border:0; background:transparent; color:var(--muted); font-size:18px; cursor:pointer; }
 
     /* Centered Rename Modal */
     .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.38); display: none; align-items: center; justify-content: center; z-index: 75; padding: 20px; }
@@ -871,7 +884,20 @@
           </button>
         </div>
       </div>
-    </form>
+      </form>
+      <div id="queued-messages"></div>
+    </div>
+  </div>
+
+  <div class="send-choice-backdrop" id="send-choice-backdrop" role="dialog" aria-modal="true" aria-labelledby="send-choice-title">
+    <div class="send-choice">
+      <h3 id="send-choice-title"></h3>
+      <p id="send-choice-description"></p>
+      <div class="send-choice-actions">
+        <button type="button" id="send-choice-cancel"></button>
+        <button type="button" id="send-choice-queue"></button>
+        <button type="button" class="primary" id="send-choice-steer"></button>
+      </div>
     </div>
   </div>
 
@@ -1931,7 +1957,15 @@
         failed: ["فشل الطلب", "Request failed"],
         stopped: ["تم الإيقاف", "Stopped"],
         send: ["إرسال", "Send"],
-        stop: ["إيقاف", "Stop"]
+        stop: ["إيقاف", "Stop"],
+        sendWhileWorkingTitle: ["كيف تريد من Ethos التعامل مع الرسالة؟", "How should Ethos handle this message?"],
+        sendWhileWorkingDescription: ["المهمة الحالية ما زالت تعمل. يمكنك توجيهها الآن أو وضع الرسالة في الانتظار حتى تنتهي.", "The current task is still running. Redirect it now or queue this message for after it finishes."],
+        cancel: ["إلغاء", "Cancel"],
+        queueAfterTask: ["إرسال بعد انتهاء المهمة", "Queue after task"],
+        interruptAndSteer: ["إيقاف وتوجيه", "Interrupt & steer"],
+        queued: ["في الانتظار", "Queued"],
+        editQueued: ["تعديل الرسالة المنتظرة", "Edit queued message"],
+        removeQueued: ["حذف الرسالة المنتظرة", "Remove queued message"]
       };
       const pair = labels[key] || [key, key];
       return pair[isAr ? 0 : 1];
@@ -1993,7 +2027,7 @@
     input.addEventListener("input", () => {
       input.style.height = "auto";
       input.style.height = Math.min(input.scrollHeight, 140) + "px";
-      sendBtn.classList.toggle("active", input.value.trim().length > 0);
+      updateComposerAction();
     });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
@@ -2001,9 +2035,68 @@
         submitPrompt();
       }
     });
+    let _queuedComposerMessages = [];
+    let _pendingSteerMessage = "";
+    const sendChoiceBackdrop = document.getElementById("send-choice-backdrop");
+    function closeSendChoice(restore = false) {
+      sendChoiceBackdrop.classList.remove("open");
+      if (restore && _pendingComposerChoice) {
+        input.value = _pendingComposerChoice;
+        updateComposerAction();
+      }
+    }
+    let _pendingComposerChoice = "";
+    function showSendChoice(text) {
+      _pendingComposerChoice = text;
+      document.getElementById("send-choice-title").textContent = chatUIText("sendWhileWorkingTitle");
+      document.getElementById("send-choice-description").textContent = chatUIText("sendWhileWorkingDescription");
+      document.getElementById("send-choice-cancel").textContent = chatUIText("cancel");
+      document.getElementById("send-choice-queue").textContent = chatUIText("queueAfterTask");
+      document.getElementById("send-choice-steer").textContent = chatUIText("interruptAndSteer");
+      sendChoiceBackdrop.classList.add("open");
+    }
+    function renderQueuedComposerMessages() {
+      const host = document.getElementById("queued-messages");
+      host.replaceChildren();
+      _queuedComposerMessages.forEach((text, index) => {
+        const row = document.createElement("div");
+        row.className = "queued-message";
+        const label = document.createElement("span");
+        label.className = "queued-label";
+        label.textContent = chatUIText("queued");
+        const edit = document.createElement("input");
+        edit.value = text;
+        edit.setAttribute("aria-label", chatUIText("editQueued"));
+        edit.addEventListener("input", () => { _queuedComposerMessages[index] = edit.value; });
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", chatUIText("removeQueued"));
+        remove.addEventListener("click", () => { _queuedComposerMessages.splice(index, 1); renderQueuedComposerMessages(); });
+        row.append(label, edit, remove);
+        host.appendChild(row);
+      });
+    }
+    document.getElementById("send-choice-cancel").addEventListener("click", () => closeSendChoice(true));
+    sendChoiceBackdrop.addEventListener("click", (event) => { if (event.target === sendChoiceBackdrop) closeSendChoice(true); });
+    document.getElementById("send-choice-queue").addEventListener("click", () => {
+      if (_pendingComposerChoice.trim()) _queuedComposerMessages.push(_pendingComposerChoice.trim());
+      _pendingComposerChoice = "";
+      closeSendChoice();
+      renderQueuedComposerMessages();
+      input.value = "";
+      input.style.height = "auto";
+      updateComposerAction();
+    });
+    document.getElementById("send-choice-steer").addEventListener("click", () => {
+      _pendingSteerMessage = _pendingComposerChoice.trim();
+      _pendingComposerChoice = "";
+      closeSendChoice();
+      stopActiveRequest();
+    });
     sendBtn.addEventListener("click", () => {
-      if (_isWorking && _activeAbort) { stopActiveRequest(); return; }
-      submitPrompt();
+      if (sendBtn.dataset.action === "stop") { stopActiveRequest(); return; }
+      if (sendBtn.dataset.action === "send") submitPrompt();
     });
 
     function appendUserBubble(text) {
@@ -2659,14 +2752,18 @@
     }
 
     async function submitPrompt() {
-      if (_isWorking) return;
       const rawText = input.value.trim();
       if (!rawText) return;
+      if (_isWorking) {
+        showSendChoice(rawText);
+        return;
+      }
       const text = _activeComposerMode ? (_activeComposerMode.promptPrefix + rawText) : rawText;
       clearComposerMode();
       input.value = "";
       input.style.height = "auto";
       sendBtn.classList.remove("active");
+      updateComposerAction();
       const oldSugg = document.getElementById("sugg-row");
       if (oldSugg) oldSugg.remove();
       const pr = document.getElementById("tpl-pills-row");
@@ -2856,6 +2953,16 @@
         }
         block.querySelector(".agent-thinking").hidden = true;
         _activeAbort = null;
+        if (_pendingSteerMessage || _queuedComposerMessages.length) {
+          const next = _pendingSteerMessage
+            ? `[توجيه مباشر من المستخدم أثناء تنفيذ المهمة السابقة]: ${_pendingSteerMessage}\n\nتابع المهمة السابقة مع أخذ هذا التوجيه في الحسبان، وحافظ على العمل المنجز ثم تحقّق من النتيجة.`
+            : _queuedComposerMessages.shift();
+          _pendingSteerMessage = "";
+          renderQueuedComposerMessages();
+          input.value = next;
+          updateComposerAction();
+          queueMicrotask(submitPrompt);
+        }
       }
       renderSuggestions();
     }
@@ -3488,6 +3595,7 @@
     let _timelineIdx = 0;
     let _activeAbort = null;
     let _isWorking = false;
+    updateComposerAction();
 
     async function openComputerSheet() {
       setTimeout(refreshSubagentSwarm, 150);
@@ -3587,16 +3695,28 @@
       if (working) {
         bar.classList.add("visible");
         dot.style.display = "inline-block";
-        sendBtn.classList.add("active");
-        sendBtn.innerHTML = '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" fill="currentColor" stroke="none" rx="2"></rect></svg>';
-        sendBtn.title = chatUIText("stop");
       } else {
         dot.style.display = "none";
-        sendBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>';
-        sendBtn.title = chatUIText("send");
-        sendBtn.classList.toggle("active", input.value.trim().length > 0);
         if (_computerTimeline.length === 0) bar.classList.remove("visible");
       }
+      updateComposerAction();
+    }
+
+    function updateComposerAction() {
+      const hasText = !!input.value.trim();
+      const stopping = !!(_isWorking && _activeAbort?.stopping);
+      const action = _isWorking && !hasText ? "stop" : hasText ? "send" : "disabled";
+      const icons = {
+        stop: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" fill="currentColor" stroke="none" rx="2"></rect></svg>',
+        send: '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>',
+        disabled: '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>',
+      };
+      sendBtn.dataset.action = action;
+      sendBtn.innerHTML = icons[action];
+      sendBtn.title = action === "stop" ? chatUIText("stop") : chatUIText("send");
+      sendBtn.setAttribute("aria-label", sendBtn.title);
+      sendBtn.disabled = action === "disabled" || stopping;
+      sendBtn.classList.toggle("active", action === "stop" || action === "send");
     }
 
 
