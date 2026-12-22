@@ -60,13 +60,24 @@ fun stepCategory(tool: String): String = when {
     else -> "ops"
 }
 
+fun friendlyStepLabel(tool: String, args: JsonObject): String {
+    val labels = mapOf(
+        "write_workspace_file" to "Write file", "edit_workspace_file" to "Edit file",
+        "read_workspace_file" to "Read file", "run_linux_command" to "Run command",
+        "run_python_code" to "Run Python", "webapp_publish" to "Publish preview",
+        "verify_work" to "Verify work", "deliver_file" to "Prepare file",
+        "web_search" to "Search the web", "browse_url" to "Browse page",
+        "browser_open" to "Open page",
+    )
+    val label = labels[tool] ?: tool.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    val detail = listOf("path", "url", "query").firstNotNullOfOrNull { args.str(it).takeIf(String::isNotBlank) }
+    return if (detail.isNullOrBlank()) label else "$label: ${detail.take(100)}"
+}
+
 fun stepFromJson(value: JsonObject, defaultState: String = "completed"): ChatExecutionStep {
     val tool = value.str("name").ifBlank { value.str("tool").ifBlank { "tool" } }
     val args = value.obj("arguments") ?: JsonObject(emptyMap())
-    val detail = listOf("path", "command", "url", "query").firstNotNullOfOrNull { args.str(it).takeIf(String::isNotBlank) }.orEmpty()
-    val label = value.str("explanation").ifBlank { args.str("explanation") }.ifBlank {
-        tool.replace('_', ' ') + if (detail.isBlank()) "" else ": ${detail.take(100)}"
-    }
+    val label = friendlyStepLabel(tool, args).ifBlank { value.str("explanation").ifBlank { args.str("explanation") } }
     return ChatExecutionStep(value.str("call_id").ifBlank { UUID.randomUUID().toString() }, tool, label,
         value.str("state").ifBlank { defaultState }, value.str("preview"), args)
 }
@@ -123,6 +134,25 @@ fun parseChatHistory(history: JsonObject): List<ChatMessage> = history.arr("mess
         id = "history-$index-${item.str("timestamp")}", role = item.str("role").ifBlank { "assistant" },
         content = item.str("content"), timeline = events, artifacts = artifacts,
         outcome = ui?.str("outcome").orEmpty().ifBlank { "completed" }, timestamp = item.str("timestamp"),
+    )
+}
+
+fun finishChatMessage(message: ChatMessage, outcome: String, content: String): ChatMessage {
+    val terminal = outcome in setOf("completed", "stopped", "failed")
+    if (!terminal) return message
+    val terminalSteps = message.timeline.map { entry ->
+        val step = entry.step ?: return@map entry
+        if (step.state in setOf("preparing", "running")) {
+            entry.copy(step = step.copy(state = if (outcome == "completed") "unconfirmed" else outcome))
+        } else entry
+    }
+    return message.copy(
+        content = content,
+        draft = "",
+        timeline = terminalSteps,
+        outcome = outcome,
+        status = outcome,
+        streaming = false,
     )
 }
 
@@ -215,6 +245,7 @@ fun reduceChatEvent(message: ChatMessage, event: JsonObject): ChatMessage {
         status = outcome
     }
     if (event.bool("done") && content.isBlank()) content = "تم إكمال المهمة."
+    if (outcome != "working") return finishChatMessage(message.copy(timeline = timeline, artifacts = artifacts), outcome, content)
     return message.copy(content = content, draft = draft, timeline = timeline, artifacts = artifacts,
         outcome = outcome, streaming = outcome == "working", status = status)
 }

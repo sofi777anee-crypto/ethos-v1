@@ -52,4 +52,52 @@ class ChatPresentationTest {
         assertEquals("completed", assistant.timeline.last().step?.state)
         assertEquals(1, assistant.artifacts.size)
     }
+
+    @Test
+    fun stoppingTurnMarksOpenStepsStoppedAndClearsDraft() {
+        val running = ChatMessage(
+            id = "assistant-1",
+            role = "assistant",
+            content = "",
+            streaming = true,
+            draft = "Partial private response",
+            timeline = listOf(
+                ChatTimelineEntry("step-1", "step", step = ChatExecutionStep("call-1", "write_workspace_file", "Write file", "running")),
+            ),
+        )
+
+        val stopped = finishChatMessage(running, "stopped", "تم إيقاف المهمة.")
+
+        assertFalse(stopped.streaming)
+        assertEquals("stopped", stopped.outcome)
+        assertEquals("stopped", stopped.timeline.single().step?.state)
+        assertEquals("تم إيقاف المهمة.", stopped.content)
+        assertTrue(stopped.draft.isEmpty())
+    }
+
+    @Test
+    fun cancellationDoesNotRenderAsSuccessfulCompletion() {
+        val running = ChatMessage(
+            id = "assistant-1", role = "assistant", content = "", streaming = true,
+            timeline = listOf(ChatTimelineEntry("step-1", "step", step = ChatExecutionStep("call-1", "tool", "Tool", "preparing"))),
+        )
+
+        val stopped = reduceChatEvent(running, json.parseToJsonElement("""{"cancelled":true}""").jsonObject)
+
+        assertEquals("stopped", stopped.outcome)
+        assertEquals("stopped", stopped.timeline.single().step?.state)
+    }
+
+    @Test
+    fun executionLabelsAvoidRawToolNamesAndShellCommandDetails() {
+        val fileStep = stepFromJson(json.parseToJsonElement(
+            """{"name":"write_workspace_file","arguments":{"path":"workspace/index.html","command":"python secret.py"},"explanation":"write_workspace_file"}""",
+        ).jsonObject)
+        val commandStep = stepFromJson(json.parseToJsonElement(
+            """{"name":"run_linux_command","arguments":{"command":"python secret.py"}}""",
+        ).jsonObject)
+
+        assertEquals("Write file: workspace/index.html", fileStep.label)
+        assertEquals("Run command", commandStep.label)
+    }
 }

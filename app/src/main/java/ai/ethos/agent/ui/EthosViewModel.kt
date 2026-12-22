@@ -946,7 +946,9 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             sendMessage(instruction)
             return
         }
-        pendingSteerMessage = "[توجيه مباشر من المستخدم أثناء تنفيذ المهمة السابقة]: $instruction\n\nتابع المهمة السابقة مع أخذ هذا التوجيه في الحسبان. حافظ على العمل المنجز، وعدّل الخطوات التالية حسب الحاجة، ثم تحقّق من النتيجة."
+        // Keep the visible/history message identical to what the user typed. The
+        // continuation already has the preceding conversation as model context.
+        pendingSteerMessage = instruction
         stopStreaming()
     }
 
@@ -1126,8 +1128,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             state.copy(
                 chatMessages = state.chatMessages.map {
-                    if (it.streaming) {
-                        it.copy(content = it.content.ifBlank { "تم إيقاف المهمة." }, streaming = false, draft = "")
+                    if (it.id == "assistant-$requestId" && it.streaming) {
+                        finishChatMessage(it, "stopped", "تم إيقاف المهمة.")
                     } else it
                 },
                 isStreaming = false,

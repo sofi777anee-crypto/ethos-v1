@@ -2079,11 +2079,14 @@
     }
     function processNextComposerMessage() {
       if (_isWorking || _activeAbort) return;
-      const next = _pendingSteerMessage
-        ? `[توجيه مباشر من المستخدم أثناء تنفيذ المهمة السابقة]: ${_pendingSteerMessage}\n\nتابع المهمة السابقة مع أخذ هذا التوجيه في الحسبان، وحافظ على العمل المنجز ثم تحقّق من النتيجة.`
-        : _queuedComposerMessages.shift();
+      const steer = _pendingSteerMessage;
+      const next = steer || _queuedComposerMessages.find(message => message.trim());
       if (!next) return;
       _pendingSteerMessage = "";
+      if (!steer) {
+        const index = _queuedComposerMessages.indexOf(next);
+        if (index >= 0) _queuedComposerMessages.splice(index, 1);
+      }
       renderQueuedComposerMessages();
       input.value = next;
       updateComposerAction();
@@ -2155,11 +2158,15 @@
     }
 
     function _humanStepLabel(toolName, args, explanation) {
-      if (explanation && String(explanation).trim()) return String(explanation).trim();
       const a = args || {};
-      const labels = {write_workspace_file: "كتابة ملف", read_workspace_file: "قراءة ملف", run_linux_command: "تشغيل أمر", run_python_code: "تشغيل الكود", webapp_publish: "نشر المعاينة", verify_work: "فحص العمل", deliver_file: "تسليم الملف", web_search: "البحث في الويب", browse_url: "تصفح صفحة", browser_open: "فتح صفحة", tool: "استدعاء أداة"};
-      const label = labels[toolName] || String(toolName || "أداة").replace(/_/g, " ");
-      const detail = a.path || a.command || a.url || a.query;
+      const labels = {
+        write_workspace_file: "Write file", edit_workspace_file: "Edit file", read_workspace_file: "Read file",
+        run_linux_command: "Run command", run_python_code: "Run Python", webapp_publish: "Publish preview",
+        verify_work: "Verify work", deliver_file: "Prepare file", web_search: "Search the web",
+        browse_url: "Browse page", browser_open: "Open page", tool: "Use tool",
+      };
+      const label = labels[toolName] || String(toolName || "Tool").replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+      const detail = a.path || a.url || a.query;
       return detail ? `${label}: ${String(detail).slice(0, 100)}` : label;
     }
 
@@ -2948,13 +2955,17 @@
             break;
           }
         }
-        if (!sawDone) {
-          renderResponseMarkdown(bodyEl, "The response stream ended before the model replied. Please try again.");
+        if (!sawDone && _pendingSteerMessage) {
+          renderResponseMarkdown(bodyEl, "تم إيقاف المهمة.");
           finishAgentBlock(block, "stopped");
           setWorkingUI(false, "Stopped");
+        } else if (!sawDone) {
+          renderResponseMarkdown(bodyEl, "The response stream ended before the model replied. Please try again.");
+          finishAgentBlock(block, "failed");
+          setWorkingUI(false, "Failed");
         }
       } catch (err) {
-        if (err.name === "AbortError") { renderResponseMarkdown(bodyEl, "[Stopped by user]"); }
+        if (err.name === "AbortError") { renderResponseMarkdown(bodyEl, "تم إيقاف المهمة."); }
         else {
           const errMsg = "Request failed: " + (err.message || err);
           renderResponseMarkdown(bodyEl, errMsg);
@@ -3660,7 +3671,7 @@
       slider.max = String(Math.max(0, _computerTimeline.length - 1));
       slider.value = String(_timelineIdx);
       const miniThumb = document.getElementById("mini-thumb");
-      miniThumb.textContent = (stepObj.tool || "ethos") + "\n" + (stepObj.result || stepObj.subtitle || "").slice(0, 90);
+      miniThumb.textContent = _humanStepLabel(stepObj.tool, stepObj.args, "") + "\n" + (stepObj.result || stepObj.subtitle || "").slice(0, 90);
       miniThumb.classList.add("active");
       if (document.getElementById("computer-backdrop").classList.contains("open")) {
         renderComputerStep(_timelineIdx);
@@ -3673,11 +3684,14 @@
       const s = _computerTimeline[_timelineIdx];
       document.getElementById("comp-slider").value = String(_timelineIdx);
       document.getElementById("comp-tool-badge").textContent = "ethos-tools";
-      document.getElementById("comp-tool-name").textContent = s.tool || "step";
-      document.getElementById("comp-args").textContent = typeof s.args === "string" ? s.args : JSON.stringify(s.args || {}, null, 2);
+      document.getElementById("comp-tool-name").textContent = _humanStepLabel(s.tool, s.args, "");
+      const safeArgs = s.args && typeof s.args === "object"
+        ? Object.fromEntries(Object.entries(s.args).filter(([key]) => !["command", "code", "script", "content", "source"].includes(key)))
+        : {};
+      document.getElementById("comp-args").textContent = Object.keys(safeArgs).length ? JSON.stringify(safeArgs, null, 2) : "Details hidden";
       document.getElementById("comp-result").textContent = s.result || "Running...";
-      document.getElementById("comp-using-title").textContent = `Ethos is using ${s.tool || "tools"}`;
-      document.getElementById("comp-using-sub").textContent = s.subtitle || "Executing step";
+      document.getElementById("comp-using-title").textContent = "Ethos is working";
+      document.getElementById("comp-using-sub").textContent = _humanStepLabel(s.tool, s.args, "");
       const img = document.getElementById("comp-img");
       if (s.image_data_uri) { img.src = s.image_data_uri; img.style.display = "block"; } else { img.style.display = "none"; }
       document.getElementById("tl-prev").disabled = (_timelineIdx <= 0);
