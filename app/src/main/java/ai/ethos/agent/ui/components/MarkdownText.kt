@@ -3,8 +3,8 @@ package ai.ethos.agent.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,13 +15,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -37,9 +42,23 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     streaming: Boolean = false,
     baseFontSize: Int = 15,
+    linkResolver: ((String) -> String?)? = null,
 ) {
     val colors = LocalEthosColors.current
     val uriHandler = LocalUriHandler.current
+    val linkListener = remember(uriHandler) {
+        object : LinkInteractionListener {
+            override fun onClick(link: LinkAnnotation) {
+                val url = (link as? LinkAnnotation.Url)?.url ?: return
+                runCatching { uriHandler.openUri(url) }
+            }
+        }
+    }
+    val linkStyles = remember(colors.blue) {
+        TextLinkStyles(style = SpanStyle(color = colors.blue, textDecoration = TextDecoration.Underline))
+    }
+    val codeBackground = colors.inputBg
+    fun format(text: String): AnnotatedString = inlineMarkdown(text, linkStyles, linkListener, codeBackground, linkResolver)
     val blocks = markdownBlocks(source)
     Column(modifier = modifier) {
         blocks.forEachIndexed { index, rawBlock ->
@@ -54,24 +73,25 @@ fun MarkdownText(
             } else if (lines.first().startsWith("#")) {
                 val level = lines.first().takeWhile { it == '#' }.length.coerceIn(1, 6)
                 val heading = lines.first().drop(level).trim()
-                ClickableText(
-                    inlineMarkdown(heading),
-                    onClick = { offset -> openMarkdownLink(inlineMarkdown(heading), offset, uriHandler::openUri) },
+                Text(
+                    format(heading),
                     modifier = Modifier,
-                    style = androidx.compose.ui.text.TextStyle(
+                    style = TextStyle(
                         color = colors.text,
                         fontSize = (24 - level * 2).coerceAtLeast(14).sp,
                         fontWeight = FontWeight.Bold,
                     ),
                 )
-                if (lines.size > 1) MarkdownText(lines.drop(1).joinToString("\n"), baseFontSize = baseFontSize)
+                if (lines.size > 1) MarkdownText(lines.drop(1).joinToString("\n"), baseFontSize = baseFontSize, linkResolver = linkResolver)
             } else if (lines.all { it.trimStart().startsWith(">") }) {
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Box(Modifier.width(3.dp).heightIn(min = 20.dp).background(colors.blue))
-                    val quote = lines.joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }.let(::inlineMarkdown)
-                    ClickableText(quote, onClick = { offset -> openMarkdownLink(quote, offset, uriHandler::openUri) },
-                        style = androidx.compose.ui.text.TextStyle(color = colors.muted, fontSize = baseFontSize.sp),
-                        modifier = Modifier.padding(start = 10.dp))
+                    val quote = lines.joinToString("\n") { it.trimStart().removePrefix(">").trimStart() }
+                    Text(
+                        format(quote),
+                        style = TextStyle(color = colors.muted, fontSize = baseFontSize.sp),
+                        modifier = Modifier.weight(1f).padding(start = 10.dp),
+                    )
                 }
             } else if (lines.all { it.trimStart().matches(Regex("(?:[-*+] |\\d+[.)] ).*")) }) {
                 Column {
@@ -81,9 +101,12 @@ fun MarkdownText(
                         Row(modifier = Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp, bottom = 2.dp)) {
                             Text(match?.groupValues?.get(1)?.ifBlank { null } ?: match?.groupValues?.get(2).orEmpty(), color = colors.muted, fontSize = baseFontSize.sp)
                             Spacer(Modifier.width(8.dp))
-                            val item = inlineMarkdown(match?.groupValues?.get(3).orEmpty())
-                            ClickableText(item, onClick = { offset -> openMarkdownLink(item, offset, uriHandler::openUri) },
-                                style = androidx.compose.ui.text.TextStyle(color = colors.text, fontSize = baseFontSize.sp, lineHeight = 23.sp))
+                            val item = format(match?.groupValues?.get(3).orEmpty())
+                            Text(
+                                item,
+                                style = TextStyle(color = colors.text, fontSize = baseFontSize.sp, lineHeight = 23.sp),
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -93,11 +116,15 @@ fun MarkdownText(
                         .forEachIndexed { rowIndex, line ->
                             Row {
                                 line.trim().trim('|').split('|').forEach { cell ->
-                                    val cellText = inlineMarkdown(cell.trim())
-                                    ClickableText(cellText, onClick = { offset -> openMarkdownLink(cellText, offset, uriHandler::openUri) },
-                                        style = androidx.compose.ui.text.TextStyle(color = colors.text, fontSize = baseFontSize.sp,
-                                            fontWeight = if (rowIndex == 0) FontWeight.SemiBold else FontWeight.Normal),
-                                        modifier = Modifier.widthIn(min = 76.dp).border(1.dp, colors.softBorder).padding(horizontal = 9.dp, vertical = 7.dp))
+                                    Text(
+                                        format(cell.trim()),
+                                        style = TextStyle(
+                                            color = colors.text,
+                                            fontSize = baseFontSize.sp,
+                                            fontWeight = if (rowIndex == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        modifier = Modifier.widthIn(min = 76.dp).border(1.dp, colors.softBorder).padding(horizontal = 9.dp, vertical = 7.dp),
+                                    )
                                 }
                             }
                         }
@@ -106,11 +133,13 @@ fun MarkdownText(
                 Spacer(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(colors.border))
             } else {
                 val paragraph = buildAnnotatedString {
-                        append(inlineMarkdown(block))
-                        if (streaming && index == blocks.lastIndex) append(" ▌")
-                    }
-                ClickableText(paragraph, onClick = { offset -> openMarkdownLink(paragraph, offset, uriHandler::openUri) },
-                    style = androidx.compose.ui.text.TextStyle(color = colors.text, fontSize = baseFontSize.sp, lineHeight = 24.sp))
+                    append(format(block))
+                    if (streaming && index == blocks.lastIndex) append(" ▌")
+                }
+                Text(
+                    paragraph,
+                    style = TextStyle(color = colors.text, fontSize = baseFontSize.sp, lineHeight = 24.sp),
+                )
             }
             if (index < blocks.lastIndex) Spacer(Modifier.height(8.dp))
         }
@@ -157,15 +186,21 @@ private fun CodeBlock(code: String, language: String) {
     }
 }
 
-private fun inlineMarkdown(input: String) = buildAnnotatedString {
-    val pattern = Regex("(`[^`]+`|\\*\\*.+?\\*\\*|__.+?__|~~.+?~~|(?<!\\*)\\*[^*\\n]+\\*(?!\\*)|(?<!_)_[^_\\n]+_(?!_)|\\[[^]]+]\\([^)]+\\))")
+private fun inlineMarkdown(
+    input: String,
+    linkStyles: TextLinkStyles,
+    linkListener: LinkInteractionListener,
+    codeBackground: Color,
+    linkResolver: ((String) -> String?)?,
+): AnnotatedString = buildAnnotatedString {
+    val pattern = Regex("(`[^`]+`|\\*\\*.+?\\*\\*|__.+?__|~~.+?~~|(?<!\\*)\\*[^*\\n]+\\*(?!\\*)|(?<!_)_[^_\\n]+_(?!_)|\\[[^]]+]\\([^)]+\\)|https?://[^\\s<>()\\[\\]\"]+)")
     var cursor = 0
     pattern.findAll(input).forEach { match ->
         append(input.substring(cursor, match.range.first))
         val raw = match.value
         when {
             raw.startsWith("`") -> {
-                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFFECEEF2)))
+                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground))
                 append(raw.drop(1).dropLast(1))
                 pop()
             }
@@ -187,11 +222,31 @@ private fun inlineMarkdown(input: String) = buildAnnotatedString {
             raw.startsWith("[") -> {
                 val label = raw.substringAfter('[').substringBefore(']')
                 val url = raw.substringAfter("](").substringBeforeLast(")").trim('<', '>')
-                pushStyle(SpanStyle(color = Color(0xFF2563EB), textDecoration = TextDecoration.Underline))
-                pushStringAnnotation("URL", url)
-                append(label)
-                pop()
-                pop()
+                val resolved = resolveLinkUrl(url, linkResolver)
+                if (resolved != null) {
+                    pushLink(LinkAnnotation.Url(resolved, linkStyles, linkListener))
+                    append(label)
+                    pop()
+                } else {
+                    append(label)
+                }
+            }
+            else -> {
+                var url = raw
+                var trailing = ""
+                while (url.isNotEmpty() && url.last() in ".,;:!?") {
+                    trailing = url.last() + trailing
+                    url = url.dropLast(1)
+                }
+                val resolved = resolveLinkUrl(url, linkResolver)
+                if (resolved != null) {
+                    pushLink(LinkAnnotation.Url(resolved, linkStyles, linkListener))
+                    append(url)
+                    pop()
+                } else {
+                    append(url)
+                }
+                append(trailing)
             }
         }
         cursor = match.range.last + 1
@@ -199,8 +254,13 @@ private fun inlineMarkdown(input: String) = buildAnnotatedString {
     append(input.substring(cursor))
 }
 
-private fun openMarkdownLink(text: androidx.compose.ui.text.AnnotatedString, offset: Int, openUri: (String) -> Unit) {
-    text.getStringAnnotations("URL", offset, offset).firstOrNull()?.item?.let { url ->
-        if (url.startsWith("https://") || url.startsWith("http://") || url.startsWith("mailto:")) runCatching { openUri(url) }
+private fun resolveLinkUrl(raw: String, resolver: ((String) -> String?)?): String? {
+    val value = raw.trim().trim('<', '>')
+    if (value.isBlank()) return null
+    if (resolver != null) return resolver(value)
+    return when {
+        value.startsWith("https://", ignoreCase = true) || value.startsWith("http://", ignoreCase = true) ||
+            value.startsWith("mailto:", ignoreCase = true) -> value
+        else -> null
     }
 }

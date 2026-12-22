@@ -501,8 +501,9 @@ def create_http_server(
             if self.path == "/icon.svg":
                 svg_bytes = (
                     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
-                    '<rect width="128" height="128" rx="28" fill="#111827"/>'
-                    '<path d="M64 22l11 28 28 11-28 11-11 28-11-28-28-11 28-11z" fill="#38bdf8"/>'
+                    '<rect width="128" height="128" fill="#FFFFFF"/>'
+                    '<circle cx="64" cy="64" r="36" fill="#0A0A0A"/>'
+                    '<path d="M47 43h34v10H58v6h18v10H58v6h23v10H47z" fill="#FFFFFF"/>'
                     '</svg>'
                 ).encode("utf-8")
                 self._send_bytes(200, "image/svg+xml; charset=utf-8", svg_bytes)

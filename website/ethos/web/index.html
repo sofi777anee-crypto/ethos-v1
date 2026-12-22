@@ -95,8 +95,10 @@
     .agent-body ul, .agent-body ol { padding-inline-start: 22px; padding-left: 0; }
 
     .msg-agent { display: flex; flex-direction: column; gap: 10px; }
-    .agent-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; color: var(--text); }
-    .agent-badge { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid #d4d4d8; border-radius: 6px; padding: 1px 7px; background: #fafafa; }
+    .agent-brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 18px; letter-spacing: -0.2px; color: var(--text); }
+    .agent-logo { width: 23px; height: 23px; flex: 0 0 23px; color: var(--text); }
+    .agent-logo .logo-e { fill: var(--surface); }
+    .agent-badge { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid #d4d4d8; border-radius: 6px; padding: 1px 7px; background: var(--surface); }
     .agent-duration { font-size: 15.5px; line-height: 1.75; color: var(--muted); }
     .agent-duration[hidden] { display: none; }
     .agent-body { font-size: 15.5px; line-height: 1.75; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
@@ -116,22 +118,53 @@
     .agent-intro { display: none; font-size: 15.5px; line-height: 1.75; color: var(--text); white-space: pre-wrap; }
     .step-chips > .agent-progress-note { font-size: 15.5px; line-height: 1.75; color: var(--text); white-space: pre-wrap; margin: 8px 0; overflow-wrap: anywhere; }
     .agent-thinking[hidden], .agent-artifacts:empty, .agent-body:empty { display: none; }
-    .agent-artifacts { display: grid; gap: 10px; width: 100%; }
-    .artifact-card { border: 1px solid var(--border); border-radius: 18px; padding: 16px; background: var(--surface); min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-    .artifact-file { flex-direction: row; align-items: center; gap: 13px; color: var(--text); text-decoration: none; min-height: 78px; }
-    .artifact-file:hover { border-color: #b6becb; }
-    .artifact-file-icon { width: 34px; height: 42px; flex: 0 0 34px; }
-    .artifact-file-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-    .artifact-file-name { font-size: 14.5px; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; unicode-bidi: plaintext; }
-    .artifact-file small { font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+    .agent-artifacts { display: grid; gap: 11px; width: 100%; }
+    .artifact-card {
+      border: 1px solid var(--border); border-radius: 16px; background: var(--surface); min-width: 0;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .04);
+      transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+    }
+    .artifact-card:hover { border-color: #cfd4dc; box-shadow: 0 2px 4px rgba(16, 24, 40, .05), 0 14px 34px rgba(16, 24, 40, .08); transform: translateY(-1px); }
+    body.dark .artifact-card:hover { border-color: #3f4450; }
+    .artifact-file { display: flex; flex-direction: row; align-items: center; gap: 13px; padding: 13px 14px; color: var(--text); text-decoration: none; }
+    .artifact-file-icon { width: 46px; height: 46px; flex: 0 0 46px; border-radius: 13px; background: rgba(37, 99, 235, .10); color: #2563eb; display: flex; align-items: center; justify-content: center; }
+    .artifact-file-icon.archive { background: rgba(217, 119, 6, .12); color: #d97706; }
+    .artifact-file-icon svg { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .artifact-file-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+    .artifact-file-name { font-size: 14.5px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .artifact-file small, .artifact-image small { font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+    .artifact-file-action { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px; background: var(--bg); color: var(--muted); display: flex; align-items: center; justify-content: center; transition: background .15s, color .15s; }
+    .artifact-file-action svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .artifact-file:hover .artifact-file-action { background: #18181b; color: #fff; }
+    body.dark .artifact-file:hover .artifact-file-action { background: #f4f4f5; color: #18181b; }
     .artifact-card[hidden] { display: none; }
-    .artifact-more { width: 100%; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; padding: 15px; cursor: pointer; }
-    .artifact-image { padding: 0; border: 0; border-radius: 12px; background: transparent; width: fit-content; max-width: 100%; text-decoration: none; }
+    .artifact-more { width: 100%; border: 1px dashed var(--border); border-radius: 14px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; padding: 12px; cursor: pointer; transition: background .15s, color .15s; }
+    .artifact-more:hover { background: var(--surface); color: var(--text); }
+    .artifact-image { padding: 8px; display: flex; flex-direction: column; gap: 8px; width: fit-content; max-width: 100%; text-decoration: none; color: var(--text); }
+    .artifact-image-frame { display: block; border-radius: 11px; overflow: hidden; background: var(--bg); line-height: 0; max-width: min(280px, 100%); }
+    .artifact-image-frame img { display: block; width: auto; height: auto; max-width: 100%; max-height: 210px; object-fit: contain; border-radius: 11px; }
+    .artifact-image-meta { display: flex; flex-direction: column; gap: 2px; padding: 2px 4px 4px; }
+    .artifact-site { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .artifact-site-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .artifact-site-icon { width: 46px; height: 46px; flex: 0 0 46px; border-radius: 13px; background: rgba(37, 99, 235, .10); color: #2563eb; display: flex; align-items: center; justify-content: center; }
+    .artifact-site-icon svg { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .artifact-site-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+    .artifact-site-title { font-size: 14.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+    .artifact-site-meta { display: flex; align-items: center; gap: 6px; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+    .artifact-status-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex: 0 0 7px; }
+    .artifact-status-dot.stopped { background: #a1a1aa; }
+    .artifact-site-url { font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; text-align: left; }
+    .artifact-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .artifact-btn { display: inline-flex; align-items: center; gap: 6px; border-radius: 10px; padding: 8px 13px; font: inherit; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; border: 1px solid transparent; transition: background .15s, border-color .15s, opacity .15s; }
+    .artifact-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .artifact-btn-primary { background: #18181b; color: #fff; }
+    .artifact-btn-primary:hover { background: #27272a; }
+    body.dark .artifact-btn-primary { background: #f4f4f5; color: #18181b; }
+    .artifact-btn-secondary { background: transparent; color: var(--muted); border-color: var(--border); }
+    .artifact-btn-secondary:hover { background: var(--bg); color: var(--text); }
+    .artifact-btn-secondary:disabled { opacity: .55; cursor: default; }
     .artifact-card strong, .artifact-card a { overflow-wrap: anywhere; }
     .artifact-card small { color: var(--muted); }
-    .artifact-actions { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
-    .artifact-actions a, .artifact-actions button { font: inherit; font-size: 13px; color: #2563eb; }
-    .artifact-card img { display: block; width: auto; height: auto; max-width: min(240px, 100%); max-height: 180px; object-fit: contain; border-radius: 12px; }
     .msg-footer-row { display: flex; align-items: center; justify-content: space-between; }
     .rating-stars { display: flex; gap: 4px; }
     .star-btn { border: none; background: transparent; padding: 2px; cursor: pointer; color: #d4d4d8; }
@@ -2267,6 +2300,10 @@
     }
 
     function renderResponseMarkdown(bodyEl, source) {
+      if (bodyEl._renderTimer) { clearTimeout(bodyEl._renderTimer); bodyEl._renderTimer = null; }
+      bodyEl._pendingSource = null;
+      bodyEl._liveDraft = false;
+      delete bodyEl.dataset.liveDraft;
       bodyEl.dataset.markdown = source || "";
       bodyEl.replaceChildren();
       if (typeof marked === "undefined") { bodyEl.textContent = source || ""; return; }
@@ -2332,12 +2369,69 @@
       appendTokens(bodyEl, marked.lexer(source || "", {gfm: true, breaks: true}));
     }
 
+    function scheduleLiveMarkdown(bodyEl, source) {
+      bodyEl._pendingSource = source;
+      if (bodyEl._renderTimer) return;
+      bodyEl._renderTimer = setTimeout(() => {
+        bodyEl._renderTimer = null;
+        const pending = bodyEl._pendingSource;
+        bodyEl._pendingSource = null;
+        if (pending == null) return;
+        renderResponseMarkdown(bodyEl, pending);
+        bodyEl._liveDraft = true;
+        bodyEl.dataset.liveDraft = "true";
+      }, 45);
+    }
+
     function updateResponseDraft(block, text, append = false) {
-      const host = block.querySelector(".step-chips");
-      let draft = host.querySelector(".response-draft");
-      if (!text && !append) { if (draft) draft.remove(); return; }
-      if (!draft) { draft = document.createElement("div"); draft.className = "agent-progress-note response-draft"; host.appendChild(draft); }
-      draft.textContent = append ? draft.textContent + text : text;
+      const bodyEl = block.querySelector(".agent-body");
+      if (!bodyEl) return;
+      if (!text && !append) {
+        if (bodyEl._liveDraft || bodyEl.dataset.liveDraft === "true") {
+          if (bodyEl._renderTimer) { clearTimeout(bodyEl._renderTimer); bodyEl._renderTimer = null; }
+          bodyEl._pendingSource = null;
+          bodyEl._liveDraft = false;
+          delete bodyEl.dataset.liveDraft;
+          bodyEl.dataset.markdown = "";
+          bodyEl.replaceChildren();
+        }
+        return;
+      }
+      const previous = bodyEl.dataset.liveDraft === "true" ? (bodyEl.dataset.markdown || "") : "";
+      const source = append ? previous + text : String(text || "");
+      bodyEl.dataset.markdown = source;
+      bodyEl.dataset.liveDraft = "true";
+      bodyEl._liveDraft = true;
+      scheduleLiveMarkdown(bodyEl, source);
+    }
+
+    async function copyTextToClipboard(text) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+      } catch (_) {}
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text; ta.setAttribute("readonly", "");
+        ta.style.position = "fixed"; ta.style.top = "-1000px"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        return ok;
+      } catch (_) { return false; }
+    }
+
+    async function copyAgentResponse(btn) {
+      const body = btn.closest(".msg-agent")?.querySelector(".agent-body");
+      const text = (body?.dataset.markdown || body?.textContent || "").trim();
+      if (!text) return;
+      const ok = await copyTextToClipboard(text);
+      showToast(ok ? (_chatIsArabic() ? "تم نسخ الرد" : "Response copied") : (_chatIsArabic() ? "تعذّر النسخ" : "Copy failed"));
+      if (ok) {
+        const oldTitle = btn.title;
+        btn.title = _chatIsArabic() ? "تم النسخ" : "Copied";
+        btn.classList.add("copied");
+        setTimeout(() => { btn.title = oldTitle; btn.classList.remove("copied"); }, 1500);
+      }
     }
 
     function finishAgentBlock(block, outcome) {
@@ -2429,9 +2523,27 @@
       return row;
     }
 
-    function renderInlineThinking(bodyEl) {
-      const thinking = bodyEl.closest(".msg-agent").querySelector(".agent-thinking");
+    function _setAgentThinkingMode(block, mode) {
+      const thinking = block.querySelector(".agent-thinking");
+      if (!thinking) return;
+      const normalized = mode === "working" ? "working" : "thinking";
+      thinking.dataset.mode = normalized;
+      const text = chatUIText(normalized);
+      const label = thinking.querySelector(".working-glow");
+      if (label && label.textContent !== text) label.textContent = text;
+      if (_isWorking && block === chat.lastElementChild) {
+        const miniStatus = document.getElementById("mini-status-text");
+        if (miniStatus && miniStatus.textContent !== text) {
+          setWorkingUI(true, normalized === "working" ? "Working" : "Thinking");
+        }
+      }
+    }
+
+    function renderInlineThinking(bodyEl, mode = "thinking") {
+      const block = bodyEl.closest(".msg-agent");
+      const thinking = block.querySelector(".agent-thinking");
       thinking.hidden = false;
+      _setAgentThinkingMode(block, mode);
     }
 
     function updateExecutionIntro(block, text, append = false) {
@@ -2455,7 +2567,7 @@
     }
 
     function updateArtifactOverflow(host) {
-      const files = Array.from(host.querySelectorAll(".artifact-file"));
+      const files = Array.from(host.querySelectorAll(".artifact-file, .artifact-image"));
       const expanded = host.dataset.expanded === "true";
       files.forEach((card, index) => { card.hidden = !expanded && index >= 3; });
       let more = host.querySelector(".artifact-more");
@@ -2469,9 +2581,55 @@
           updateArtifactOverflow(host);
         };
       }
-      more.textContent = expanded ? "عرض ملفات أقل ⌃" : `عرض ${files.length - 3} ملفات أخرى ⌄`;
+      more.textContent = expanded
+        ? (_chatIsArabic() ? "عرض ملفات أقل ⌃" : "Show fewer files ⌃")
+        : (_chatIsArabic() ? `عرض ${files.length - 3} ملفات أخرى ⌄` : `Show ${files.length - 3} more ${files.length - 3 === 1 ? "file" : "files"} ⌄`);
       more.setAttribute("aria-expanded", String(expanded));
       host.appendChild(more);
+    }
+
+    function _localizeArtifactCard(card) {
+      const meta = card._artifact;
+      if (!meta) return;
+      const ar = _chatIsArabic();
+      if (meta.kind === "file") {
+        const titleEl = card.querySelector(".artifact-file-name");
+        if (titleEl) titleEl.textContent = meta.displayName || meta.name;
+        const kind = meta.image ? (ar ? "صورة" : "Image") : (ar ? "ملف" : "File");
+        const metaEl = card.querySelector(".artifact-file-meta");
+        if (metaEl) metaEl.textContent = `${kind} · ${formatArtifactSize(meta.size)}`;
+        const label = meta.image
+          ? (ar ? `فتح ${meta.name} بالحجم الكامل` : `Open ${meta.name} full size`)
+          : (ar ? `تنزيل ${meta.name}` : `Download ${meta.name}`);
+        card.title = label;
+        card.setAttribute("aria-label", label);
+        const action = card.querySelector(".artifact-file-action");
+        if (action) action.setAttribute("aria-label", ar ? "تنزيل" : "Download");
+      } else if (meta.kind === "site") {
+        const titleEl = card.querySelector(".artifact-site-title");
+        if (titleEl) titleEl.textContent = meta.title || (ar ? "معاينة الموقع" : "Website preview");
+        const metaEl = card.querySelector(".artifact-site-meta-text");
+        let statusText;
+        if (meta.stopped) statusText = ar ? "تم إيقاف المعاينة" : "Preview stopped";
+        else if (meta.publicUrl) {
+          const expires = meta.expiresAt ? new Date(meta.expiresAt).toLocaleString(ar ? "ar" : "en-US") : "";
+          statusText = ar ? `رابط عام مؤقت · ينتهي ${expires}` : `Temporary public link · expires ${expires}`;
+        } else statusText = ar ? "معاينة محلية" : "Local preview";
+        if (metaEl) metaEl.textContent = statusText;
+        const dot = card.querySelector(".artifact-status-dot");
+        if (dot) dot.classList.toggle("stopped", Boolean(meta.stopped));
+        const urlEl = card.querySelector(".artifact-site-url");
+        if (urlEl) urlEl.textContent = meta.publicUrl || meta.entryUrl || meta.href || "";
+        const openLabel = card.querySelector(".artifact-open-label");
+        if (openLabel) openLabel.textContent = ar ? "فتح الموقع" : "Open website";
+        const openLink = card.querySelector(".artifact-open");
+        if (openLink) openLink.setAttribute("aria-label", ar ? "فتح الموقع في نافذة جديدة" : "Open website in a new tab");
+        const stop = card.querySelector(".artifact-stop");
+        if (stop) {
+          stop.textContent = meta.stopped ? (ar ? "تم إيقاف المعاينة" : "Preview stopped") : (ar ? "إيقاف المعاينة" : "Stop preview");
+          stop.disabled = Boolean(meta.stopped);
+        }
+      }
     }
 
     function renderFileArtifact(host, file, parsed) {
@@ -2482,36 +2640,57 @@
       card.dataset.key = parsed.href;
       card.target = "_blank";
       card.rel = "noopener noreferrer";
-      card.title = image ? `فتح ${name} بالحجم الكامل` : `تنزيل ${name}`;
+      card._artifact = {
+        kind: "file", name, displayName: file.caption || name, size: file.size || 0, image,
+      };
       if (image) {
         const preview = new URL("/api/files/preview", location.origin);
         preview.searchParams.set("name", file.path || parsed.searchParams.get("name") || "");
         card.href = preview.href;
+        const frame = document.createElement("span");
+        frame.className = "artifact-image-frame";
         const img = document.createElement("img");
         img.src = preview.href;
         img.alt = file.caption || name;
         img.loading = "lazy";
-        card.appendChild(img);
+        frame.appendChild(img);
+        card.appendChild(frame);
+        const meta = document.createElement("span");
+        meta.className = "artifact-image-meta";
+        const title = document.createElement("span");
+        title.className = "artifact-file-name";
+        const sub = document.createElement("small");
+        sub.className = "artifact-file-meta";
+        meta.appendChild(title);
+        meta.appendChild(sub);
+        card.appendChild(meta);
       } else {
         card.href = parsed.href;
         card.download = name;
         const archive = /\.(zip|tar|gz|tgz|rar|7z)$/i.test(name);
         const icon = document.createElement("span");
-        icon.className = "artifact-file-icon";
+        icon.className = `artifact-file-icon${archive ? " archive" : ""}`;
         icon.setAttribute("aria-hidden", "true");
-        icon.innerHTML = `<svg viewBox="0 0 34 42" width="34" height="42"><path d="M4 0h17l13 13v25a4 4 0 0 1-4 4H4a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4Z" fill="${archive ? "#f6ad00" : "#4c87e5"}"/><path d="M21 0v10a3 3 0 0 0 3 3h10Z" fill="#fff" opacity=".35"/>${archive ? '<path d="M12 3h4v4h-4zm4 4h4v4h-4zm-4 4h4v4h-4zm4 4h4v4h-4zm-4 4h4v4h-4zm0 7h8v9h-8z" fill="#fff"/>' : '<path d="M8 20h8v3H8zm0 6h18v3H8zm0 6h18v3H8z" fill="#fff"/>'}</svg>`;
+        icon.innerHTML = archive
+          ? '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"></rect><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"></path><path d="M10 13h4"></path></svg>'
+          : '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M8 13h8M8 17h5"></path></svg>';
         card.appendChild(icon);
         const copy = document.createElement("span");
         copy.className = "artifact-file-copy";
         const title = document.createElement("span");
         title.className = "artifact-file-name";
-        title.textContent = file.caption || name;
         const meta = document.createElement("small");
-        meta.textContent = file.caption ? `${name} · ${formatArtifactSize(file.size)}` : `File · ${formatArtifactSize(file.size)}`;
+        meta.className = "artifact-file-meta";
         copy.appendChild(title);
         copy.appendChild(meta);
         card.appendChild(copy);
+        const action = document.createElement("span");
+        action.className = "artifact-file-action";
+        action.setAttribute("aria-hidden", "true");
+        action.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3v12"></path><path d="M7 10l5 5 5-5"></path><path d="M5 21h14"></path></svg>';
+        card.appendChild(action);
       }
+      _localizeArtifactCard(card);
       host.appendChild(card);
       updateArtifactOverflow(host);
     }
@@ -2535,37 +2714,63 @@
       if (Array.from(host.children).some(c => c.dataset.key === key)) return;
       if (file) { renderFileArtifact(host, file, parsed); return; }
       const card = document.createElement("div");
-      card.className = "artifact-card";
+      card.className = "artifact-card artifact-site";
       card.dataset.key = key;
+      card._artifact = {
+        kind: "site", title: site.title || "", publicUrl: site.public_url || "",
+        entryUrl: site.entry_url || "", expiresAt: site.expires_at || 0,
+        previewId: site.preview_id || "", stopped: Boolean(site.preview_stopped), href: parsed.href,
+      };
+      const head = document.createElement("div");
+      head.className = "artifact-site-head";
+      const icon = document.createElement("span");
+      icon.className = "artifact-site-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"></path></svg>';
+      const copy = document.createElement("span");
+      copy.className = "artifact-site-copy";
       const title = document.createElement("strong");
-      title.textContent = site.title || "معاينة الموقع";
-      card.appendChild(title);
+      title.className = "artifact-site-title";
       const meta = document.createElement("small");
-      meta.textContent = site.public_url ? `رابط عام مؤقت · ينتهي ${new Date(site.expires_at).toLocaleString()}` : "معاينة محلية";
-      card.appendChild(meta);
+      meta.className = "artifact-site-meta";
+      const dot = document.createElement("span");
+      dot.className = "artifact-status-dot";
+      const metaText = document.createElement("span");
+      metaText.className = "artifact-site-meta-text";
+      meta.append(dot, metaText);
+      copy.append(title, meta);
+      head.append(icon, copy);
+      card.appendChild(head);
+      const urlEl = document.createElement("div");
+      urlEl.className = "artifact-site-url";
+      card.appendChild(urlEl);
       const actions = document.createElement("div");
       actions.className = "artifact-actions";
       const link = document.createElement("a");
+      link.className = "artifact-btn artifact-btn-primary artifact-open";
       link.href = parsed.href;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = "فتح الموقع ↗";
+      link.innerHTML = '<span class="artifact-open-label"></span><svg viewBox="0 0 24 24"><path d="M14 4h6v6"></path><path d="M20 4l-9 9"></path><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>';
       actions.appendChild(link);
       if (site && site.preview_id) {
         const stop = document.createElement("button");
         stop.type = "button";
-        stop.textContent = "إيقاف الرابط";
+        stop.className = "artifact-btn artifact-btn-secondary artifact-stop";
         stop.onclick = async () => {
           stop.disabled = true;
           try {
             const r = await fetch("/api/previews", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "stop", preview_id: site.preview_id})});
-            if (!r.ok) throw new Error("تعذّر إيقاف الرابط");
-            stop.textContent = "تم إيقاف الرابط";
+            if (!r.ok) throw new Error(_chatIsArabic() ? "تعذّر إيقاف المعاينة" : "Could not stop preview");
+            card._artifact.stopped = true;
+            _localizeArtifactCard(card);
+            showToast(_chatIsArabic() ? "تم إيقاف المعاينة" : "Preview stopped");
           } catch (e) { stop.disabled = false; showToast(e.message); }
         };
         actions.appendChild(stop);
       }
       card.appendChild(actions);
+      _localizeArtifactCard(card);
       host.appendChild(card);
       updateArtifactOverflow(host);
     }
@@ -2679,7 +2884,7 @@
       block.dataset.state = "working";
       block.innerHTML = `
         <div class="agent-brand">
-          <svg viewBox="0 0 24 24" style="width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;"><path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"></path></svg>
+          <svg class="agent-logo" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11.5" fill="currentColor"></circle><path class="logo-e" d="M8.2 6.7h8.1v1.9h-5.8v2.1h4.9v1.9h-4.9v2.8h5.8v1.9H8.2z"></path></svg>
           <span>Ethos</span>
           <span class="agent-badge">Lite</span>
         </div>
@@ -2691,7 +2896,7 @@
         <div class="agent-artifacts"></div>
         <div class="msg-footer-row" hidden>
           <div class="msg-actions">
-            <button type="button" class="msg-act-btn" title="Copy response" onclick="navigator.clipboard?.writeText(this.closest('.msg-agent').querySelector('.agent-body').textContent); showToast('Response copied');">
+            <button type="button" class="msg-act-btn" title="Copy response" onclick="copyAgentResponse(this)">
               <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             </button>
             <button type="button" class="msg-act-btn" title="Listen (TTS)" onclick="toggleSpeakMsg(this)">
@@ -2876,7 +3081,7 @@
       block._startedAt = Date.now();
       const bodyEl = block.querySelector(".agent-body");
       const chipsEl = block.querySelector(".step-chips");
-      renderInlineThinking(bodyEl);
+      renderInlineThinking(bodyEl, "thinking");
 
       _activeAbort = new AbortController();
       const requestID = globalThis.crypto?.randomUUID?.() || `turn-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -2930,16 +3135,20 @@
             if (ev.draft_reset || ev.stream_reset) {
               clearPreparingTools(block);
               updateResponseDraft(block, "");
-              renderInlineThinking(bodyEl);
+              renderInlineThinking(bodyEl, "thinking");
             }
             if (ev.draft_token || ev.token) {
               updateResponseDraft(block, ev.draft_token || ev.token, true);
-              renderInlineThinking(bodyEl);
+              renderInlineThinking(bodyEl, "thinking");
             }
             if (ev.file || ev.site) renderArtifact(block, ev);
             if (ev.session_title) applySessionTitle(ev.session_title);
-            if (ev.tool_preparing) showPreparingTool(block, ev.tool_preparing);
+            if (ev.tool_preparing) {
+              showPreparingTool(block, ev.tool_preparing);
+              renderInlineThinking(bodyEl, "working");
+            }
             if (ev.tool_progress) {
+              renderInlineThinking(bodyEl, "working");
               const progress = String(ev.tool_progress);
               const latestStep = Array.from(pendingToolRows.values()).flat().at(-1);
               if (latestStep?.row) {
@@ -2957,9 +3166,9 @@
               addProgressNoteBlock(block, ev.progress_note);
             }
             if (ev.tool_step) {
-              const draft = block.querySelector(".response-draft");
-              if (draft) addProgressNoteBlock(block, draft.textContent);
-              renderInlineThinking(bodyEl);
+              const draftSource = bodyEl.dataset.liveDraft === "true" ? (bodyEl.dataset.markdown || "") : "";
+              if (draftSource.trim()) addProgressNoteBlock(block, draftSource);
+              renderInlineThinking(bodyEl, "working");
               const callId = String(ev.tool_step.call_id || "");
               const row = _findStepRow(chipsEl, ev.tool_step.name, callId) ||
                 addGroupedStepRow(chipsEl, ev.tool_step.name, ev.tool_step.arguments || {}, ev.tool_step.explanation, undefined, callId, "running");
@@ -2997,8 +3206,11 @@
                 if (entry.row) _setStepRowState(entry.row, ev.tool_result.state || "completed");
                 if (document.getElementById("computer-backdrop").classList.contains("open")) renderComputerStep(entry.tIdx);
               }
+              const stillActive = block.querySelector('.step-row-item[data-state="running"], .step-row-item[data-state="preparing"]');
+              renderInlineThinking(bodyEl, stillActive ? "working" : "thinking");
             }
             if (ev.live_preview) {
+              renderInlineThinking(bodyEl, "working");
               const lp = ev.live_preview;
               if (lp.tab === "terminal") {
                 document.getElementById("term-cmd").textContent = lp.command || "";
@@ -4037,7 +4249,10 @@
       }
       document.querySelectorAll(".msg-agent").forEach(block => {
         const thinking = block.querySelector(".working-glow");
-        if (thinking) thinking.textContent = chatUIText("thinking");
+        if (thinking) {
+          const mode = block.querySelector(".agent-thinking")?.dataset.mode === "working" ? "working" : "thinking";
+          thinking.textContent = chatUIText(mode);
+        }
         const durationEl = block.querySelector(".agent-duration");
         if (durationEl && !durationEl.hidden) {
           durationEl.textContent = formatExecutionDuration(Number(durationEl.dataset.elapsedMs) || 0, durationEl.dataset.working === "true");
@@ -4055,6 +4270,9 @@
           const key = done.dataset.outcome === "failed" ? "failed" : done.dataset.outcome === "stopped" ? "stopped" : "completed";
           done.querySelector("span").textContent = chatUIText(key);
         }
+        block.querySelectorAll(".artifact-card").forEach(_localizeArtifactCard);
+        const artifactsHost = block.querySelector(".agent-artifacts");
+        if (artifactsHost) updateArtifactOverflow(artifactsHost);
       });
       if (!currentMeta?.title) {
         const titleEl = document.getElementById("session-title-label");

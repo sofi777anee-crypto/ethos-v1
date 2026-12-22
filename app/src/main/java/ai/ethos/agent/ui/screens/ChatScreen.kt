@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -48,6 +49,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.filled.Add
@@ -87,6 +92,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -607,13 +613,13 @@ private fun MessageBubble(
     } else {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = colors.blue, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
+                EthosBrandMark(22.dp, colors)
+                Spacer(Modifier.width(7.dp))
                 Text(
                     text = "Ethos",
-                    color = colors.muted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = colors.text,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
             val hasSteps = groups.any { it.firstOrNull()?.type == "step" }
@@ -663,23 +669,44 @@ private fun MessageBubble(
                     else -> if (entry.text.isNotBlank()) Text(entry.text, color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                 } }
             }
-            if (message.content.isNotBlank()) {
+            val bodyText = message.content.ifBlank { if (message.streaming) message.draft else "" }
+            if (bodyText.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
-                MarkdownText(message.content, streaming = message.streaming, baseFontSize = 15)
-            }
-            if (message.draft.isNotBlank() && message.streaming) {
-                Text(message.draft, color = colors.text, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 7.dp))
+                SelectionContainer {
+                    MarkdownText(
+                        bodyText,
+                        streaming = message.streaming && message.content.isBlank(),
+                        baseFontSize = 15,
+                        linkResolver = { raw -> resolveChatLink(raw, state) },
+                    )
+                }
             }
             if (message.streaming) {
                 Spacer(Modifier.height(8.dp))
-                ThinkingStatus(message.status.ifBlank { state.statusText.ifBlank { "Thinking" } }, colors)
+                val hasActiveStep = groups.any { group ->
+                    group.any { entry -> entry.step?.state == "preparing" || entry.step?.state == "running" }
+                }
+                val activityLabel = when {
+                    hasActiveStep -> if (arabic) "جارٍ العمل" else "Working"
+                    else -> if (arabic) "جارٍ التفكير" else "Thinking"
+                }
+                ThinkingStatus(activityLabel, colors)
             }
             message.artifacts.forEach { artifact -> ChatArtifactCard(artifact = artifact, state = state, onStopPreview = onStopPreview) }
             if (!message.streaming && message.content.isNotBlank()) {
                 Row(Modifier.fillMaxWidth().padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     val clipboard = LocalClipboardManager.current
-                    FooterIcon(Icons.Default.ContentCopy, "Copy response", colors) {
+                    var copied by remember(message.id) { mutableStateOf(false) }
+                    LaunchedEffect(copied) {
+                        if (copied) { delay(1500); copied = false }
+                    }
+                    FooterIcon(
+                        if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                        if (copied) (if (arabic) "تم النسخ" else "Copied") else (if (arabic) "نسخ الرد" else "Copy response"),
+                        colors,
+                    ) {
                         clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
+                        copied = true
                     }
                     FooterIcon(Icons.Default.VolumeUp, "Listen to response", colors) { onSpeak(message.content) }
                     FooterIcon(Icons.Default.CallSplit, "Continue in a new task", colors, onBranch)
@@ -714,6 +741,42 @@ private fun MessageBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EthosBrandMark(size: androidx.compose.ui.unit.Dp, colors: ai.ethos.agent.ui.theme.EthosColors) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        drawCircle(color = colors.text, radius = s / 2f)
+        val fill = colors.surface
+        val left = s * 0.33f
+        val right = s * 0.67f
+        val top = s * 0.30f
+        val bottom = s * 0.70f
+        val thickness = s * 0.10f
+        drawRect(fill, Offset(left, top), Size(thickness, bottom - top))
+        drawRect(fill, Offset(left, top), Size(right - left, thickness))
+        drawRect(fill, Offset(left, (top + bottom - thickness) / 2f), Size((right - left) * 0.78f, thickness))
+        drawRect(fill, Offset(left, bottom - thickness), Size(right - left, thickness))
+    }
+}
+
+internal fun resolveChatLink(raw: String, state: EthosUiState): String? {
+    var href = raw.trim().trim('<', '>')
+    if (href.isBlank()) return null
+    if (href.startsWith("sandbox:", ignoreCase = true)) href = href.substring(8)
+    val base = (if (state.serverMode == "local") "http://127.0.0.1:18180" else state.remoteUrl).trimEnd('/')
+    val conversation = java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")
+    fun download(name: String): String =
+        "$base/api/files/download?name=${java.net.URLEncoder.encode(name.removePrefix("./"), "UTF-8")}&conversation_id=$conversation"
+    return when {
+        href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true) || href.startsWith("mailto:", ignoreCase = true) -> href
+        href.startsWith("/mnt/data/") -> download(href.removePrefix("/mnt/data/"))
+        href.startsWith("/") && base.isNotBlank() -> base + href
+        !href.contains("://") && !href.startsWith("#") && !href.startsWith("mailto:") &&
+            (href.contains('/') || Regex("\\.[A-Za-z0-9]{1,8}$").containsMatchIn(href)) && base.isNotBlank() -> download(href)
+        else -> null
     }
 }
 
@@ -821,12 +884,13 @@ private fun stepIcon(tool: String): androidx.compose.ui.graphics.vector.ImageVec
 private fun ChatArtifactCard(artifact: JsonObject, state: EthosUiState, onStopPreview: (String) -> Unit) {
     val colors = LocalEthosColors.current
     val uriHandler = LocalUriHandler.current
+    val arabic = state.language == "العربية" || state.language == "Arabic" || state.language == "ar"
     val file = artifact.obj("file")
     val site = artifact.obj("site")
     val image = file?.str("mime_type").orEmpty().startsWith("image/")
     val name = file?.str("caption").orEmpty().ifBlank { file?.str("file_name").orEmpty() }
         .ifBlank { file?.str("path").orEmpty().substringAfterLast('/') }
-        .ifBlank { site?.str("title").orEmpty().ifBlank { "Preview" } }
+        .ifBlank { site?.str("title").orEmpty().ifBlank { if (arabic) "معاينة الموقع" else "Website preview" } }
     val base = if (state.serverMode == "local") "http://127.0.0.1:18180" else state.remoteUrl.trimEnd('/')
     val download = file?.str("download_url").orEmpty()
     val target = when {
@@ -834,28 +898,87 @@ private fun ChatArtifactCard(artifact: JsonObject, state: EthosUiState, onStopPr
         file != null -> "$base/api/files/download?name=${java.net.URLEncoder.encode(file.str("path").ifBlank { file.str("file_name") }, "UTF-8")}&conversation_id=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}"
         else -> site?.str("public_url").orEmpty().ifBlank { site?.str("entry_url").orEmpty() }
     }
+    val meta = if (file != null) {
+        val kind = if (image) (if (arabic) "صورة" else "Image") else (if (arabic) "ملف" else "File")
+        "$kind · ${formatArtifactSize(file.long("size"))}"
+    } else if (site?.str("public_url").orEmpty().isNotBlank()) {
+        if (arabic) "معاينة عامة مؤقتة" else "Temporary public preview"
+    } else {
+        if (arabic) "معاينة محلية" else "Local preview"
+    }
+    val previewId = site?.str("preview_id").orEmpty()
+    val stopped = site?.bool("preview_stopped") == true
+    val actionLabel = if (file != null) (if (arabic) "تنزيل" else "Download") else (if (arabic) "فتح" else "Open")
     Column(
-        Modifier.fillMaxWidth().padding(top = 9.dp).clip(RoundedCornerShape(13.dp)).background(colors.surface)
-            .border(1.dp, colors.softBorder, RoundedCornerShape(13.dp)).padding(16.dp),
+        Modifier.fillMaxWidth().padding(top = 9.dp).clip(RoundedCornerShape(16.dp)).background(colors.surface)
+            .border(1.dp, colors.softBorder, RoundedCornerShape(16.dp)),
     ) {
-        Row(Modifier.fillMaxWidth().clickable {
-            if (target.startsWith("http")) runCatching { uriHandler.openUri(target) }
-        }.heightIn(min = 78.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (file != null) "▤" else "↗", color = colors.blue, fontSize = 23.sp, modifier = Modifier.width(34.dp))
-            Column(Modifier.weight(1f).padding(start = 9.dp)) {
-                Text(name, color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
-                Text(if (file != null) "${file.str("file_name").ifBlank { "File" }} · ${formatArtifactSize(file.long("size"))}" else site?.str("public_url")?.let { if (it.isNotBlank()) "Public preview" else "Local preview" } ?: "Website preview", color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(enabled = target.startsWith("http")) { runCatching { uriHandler.openUri(target) } }
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(46.dp).clip(RoundedCornerShape(13.dp)).background(colors.blue.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = when {
+                        image -> Icons.Default.Image
+                        file != null -> Icons.Default.Description
+                        else -> Icons.Default.Language
+                    },
+                    contentDescription = null,
+                    tint = colors.blue,
+                    modifier = Modifier.size(24.dp),
+                )
             }
-            Text("Open", color = colors.blue, fontSize = 13.sp)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(name, color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(meta, color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            if (target.startsWith("http")) {
+                Row(
+                    Modifier.padding(start = 10.dp).clip(RoundedCornerShape(999.dp)).background(colors.inputBg)
+                        .clickable { runCatching { uriHandler.openUri(target) } }.padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(actionLabel, color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        if (file != null) Icons.Default.FileDownload else Icons.Default.OpenInNew,
+                        contentDescription = null,
+                        tint = colors.text,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
-        if (image && file != null) {
-            val previewUrl = "$base/api/files/preview?name=${java.net.URLEncoder.encode(file.str("path").ifBlank { file.str("file_name") }, "UTF-8")}&conversation_id=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}".trimEnd()
-            AsyncImage(model = previewUrl, contentDescription = name, modifier = Modifier.widthIn(max = 240.dp).padding(top = 9.dp).heightIn(max = 180.dp).clip(RoundedCornerShape(12.dp)))
+        if (image && file != null && target.startsWith("http")) {
+            val previewUrl = "$base/api/files/preview?name=${java.net.URLEncoder.encode(file.str("path").ifBlank { file.str("file_name") }, "UTF-8")}&conversation_id=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}"
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.softBorder))
+            AsyncImage(
+                model = previewUrl,
+                contentDescription = name,
+                modifier = Modifier.padding(12.dp).widthIn(max = 260.dp).heightIn(max = 190.dp).clip(RoundedCornerShape(12.dp)),
+            )
         }
-        val previewId = site?.str("preview_id").orEmpty()
         if (previewId.isNotBlank()) {
-            Text(if (site?.bool("preview_stopped") == true) "Preview stopped" else "Stop preview", color = colors.blue, fontSize = 11.sp,
-                modifier = Modifier.clickable(enabled = site?.bool("preview_stopped") != true) { onStopPreview(previewId) }.padding(top = 8.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.softBorder))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), horizontalArrangement = Arrangement.End) {
+                Text(
+                    if (stopped) (if (arabic) "تم إيقاف المعاينة" else "Preview stopped")
+                    else (if (arabic) "إيقاف المعاينة" else "Stop preview"),
+                    color = if (stopped) colors.muted else colors.blue,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !stopped) { onStopPreview(previewId) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
         }
     }
 }
