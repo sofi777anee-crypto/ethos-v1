@@ -776,21 +776,21 @@ private fun ChatArtifactCard(artifact: JsonObject, state: EthosUiState, onStopPr
     }
     Column(
         Modifier.fillMaxWidth().padding(top = 9.dp).clip(RoundedCornerShape(13.dp)).background(colors.surface)
-            .border(1.dp, colors.softBorder, RoundedCornerShape(13.dp)).padding(11.dp),
+            .border(1.dp, colors.softBorder, RoundedCornerShape(13.dp)).padding(16.dp),
     ) {
         Row(Modifier.fillMaxWidth().clickable {
             if (target.startsWith("http")) runCatching { uriHandler.openUri(target) }
-        }, verticalAlignment = Alignment.CenterVertically) {
-            Text(if (file != null) "▤" else "↗", color = colors.blue, fontSize = 19.sp)
+        }.heightIn(min = 78.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (file != null) "▤" else "↗", color = colors.blue, fontSize = 23.sp, modifier = Modifier.width(34.dp))
             Column(Modifier.weight(1f).padding(start = 9.dp)) {
-                Text(name, color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(if (file != null) "${file.str("file_name").ifBlank { "File" }} · ${formatArtifactSize(file.long("size"))}" else site?.str("public_url")?.let { if (it.isNotBlank()) "Public preview" else "Local preview" } ?: "Website preview", color = colors.muted, fontSize = 10.sp)
+                Text(name, color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+                Text(if (file != null) "${file.str("file_name").ifBlank { "File" }} · ${formatArtifactSize(file.long("size"))}" else site?.str("public_url")?.let { if (it.isNotBlank()) "Public preview" else "Local preview" } ?: "Website preview", color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
             }
-            Text("Open", color = colors.blue, fontSize = 11.sp)
+            Text("Open", color = colors.blue, fontSize = 13.sp)
         }
         if (image && file != null) {
             val previewUrl = "$base/api/files/preview?name=${java.net.URLEncoder.encode(file.str("path").ifBlank { file.str("file_name") }, "UTF-8")}&conversation_id=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}".trimEnd()
-            AsyncImage(model = previewUrl, contentDescription = name, modifier = Modifier.fillMaxWidth().padding(top = 9.dp).heightIn(max = 190.dp).clip(RoundedCornerShape(9.dp)))
+            AsyncImage(model = previewUrl, contentDescription = name, modifier = Modifier.widthIn(max = 240.dp).padding(top = 9.dp).heightIn(max = 180.dp).clip(RoundedCornerShape(12.dp)))
         }
         val previewId = site?.str("preview_id").orEmpty()
         if (previewId.isNotBlank()) {
@@ -800,10 +800,11 @@ private fun ChatArtifactCard(artifact: JsonObject, state: EthosUiState, onStopPr
     }
 }
 
-private fun formatArtifactSize(bytes: Long): String = when {
+internal fun formatArtifactSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-    else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes < 1024 * 1024 -> "%.2f KB".format(bytes / 1024.0)
+    bytes < 1024L * 1024 * 1024 -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+    else -> "%.2f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
 @Composable

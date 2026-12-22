@@ -1,5 +1,6 @@
 package ai.ethos.agent.ui
 
+import ai.ethos.agent.ui.screens.formatArtifactSize
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -99,5 +100,13 @@ class ChatPresentationTest {
 
         assertEquals("Write file: workspace/index.html", fileStep.label)
         assertEquals("Run command", commandStep.label)
+    }
+
+    @Test
+    fun artifactSizesUseTheSameReadableUnitsAsTheWebsite() {
+        assertEquals("512 B", formatArtifactSize(512))
+        assertEquals("1.00 KB", formatArtifactSize(1024))
+        assertEquals("1.00 MB", formatArtifactSize(1024L * 1024))
+        assertEquals("1.00 GB", formatArtifactSize(1024L * 1024 * 1024))
     }
 }
