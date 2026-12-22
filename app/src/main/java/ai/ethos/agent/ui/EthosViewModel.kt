@@ -1335,7 +1335,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         settings.appearance = appearance
         _uiState.update { it.copy(appearance = appearance) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            val result = runCatching {
                 api.updateProfileState(
                     buildJsonObject {
                         put(
@@ -1347,6 +1347,15 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     },
                 )
             }
+            result.exceptionOrNull()?.let { error ->
+                _uiState.update {
+                    it.copy(toast = if (it.language == "العربية" || it.language == "Arabic" || it.language == "ar") {
+                        "تم حفظ المظهر على الجهاز، لكن تعذرت مزامنته مع الخادم."
+                    } else {
+                        "Appearance saved on this device; sync failed: ${error.message ?: "server unavailable"}"
+                    })
+                }
+            }
         }
     }
 
@@ -1354,7 +1363,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         settings.language = language
         _uiState.update { it.copy(language = language) }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            val result = runCatching {
                 api.updateProfileState(
                     buildJsonObject {
                         put(
@@ -1365,6 +1374,15 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     },
                 )
+            }
+            result.exceptionOrNull()?.let { error ->
+                _uiState.update {
+                    it.copy(toast = if (it.language == "العربية" || it.language == "Arabic" || it.language == "ar") {
+                        "تم حفظ اللغة على الجهاز، لكن تعذرت مزامنتها مع الخادم."
+                    } else {
+                        "Language saved on this device; sync failed: ${error.message ?: "server unavailable"}"
+                    })
+                }
             }
         }
     }

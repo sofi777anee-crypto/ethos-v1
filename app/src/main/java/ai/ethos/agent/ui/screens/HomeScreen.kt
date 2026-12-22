@@ -57,6 +57,7 @@ import ai.ethos.agent.ui.components.EthosIconButton
 import ai.ethos.agent.ui.components.EthosTextField
 import ai.ethos.agent.ui.components.RowDivider
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import ai.ethos.agent.ui.theme.ethosUiText
 
 private data class HomeShortcut(
     val label: String,
@@ -117,8 +118,7 @@ fun HomeScreen(
                     contentDescription = "Profile & Settings",
                     onClick = onOpenProfile,
                 )
-                Text(
-                    text = "Ethos",
+                Text(text = ethosUiText("Ethos"),
                     color = colors.text,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -172,7 +172,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = shortcut.label,
+                            text = ethosUiText(shortcut.label),
                             color = colors.text,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,

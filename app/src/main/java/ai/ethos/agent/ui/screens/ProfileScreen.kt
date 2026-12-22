@@ -23,7 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
@@ -82,6 +82,7 @@ import ai.ethos.agent.ui.components.RowDivider
 import ai.ethos.agent.ui.components.SegTabs
 import ai.ethos.agent.ui.components.parseHexColor
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import ai.ethos.agent.ui.theme.ethosUiText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -173,12 +174,12 @@ fun ProfileScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             EthosIconButton(
-                icon = Icons.Default.ArrowBack,
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = if (subpage.isBlank()) "Back" else "Back to profile",
                 onClick = if (subpage.isBlank()) onBack else onCloseSubpage,
             )
             Text(
-                text = if (subpage.isBlank()) "Ethos" else subpageTitle(subpage),
+                text = ethosUiText(if (subpage.isBlank()) "Ethos" else subpageTitle(subpage)),
                 color = colors.text,
                 fontSize = if (subpage.isBlank()) 18.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
@@ -207,10 +208,10 @@ fun ProfileScreen(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(name, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            Text("Personal", color = colors.muted, fontSize = 13.sp)
+                            Text(ethosUiText("Personal"), color = colors.muted, fontSize = 13.sp)
                         }
                     }
-                    Text("›", color = colors.muted, fontSize = 22.sp)
+                    Text(ethosUiText("›"), color = colors.muted, fontSize = 22.sp)
                 }
 
                 Spacer(Modifier.height(14.dp))
@@ -221,7 +222,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(state.planLabel, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        SmallAction("Switch Model") { modelDialog = true }
+                        SmallAction(ethosUiText("Switch Model")) { modelDialog = true }
                     }
                     RowDivider()
                     CardRow("Tokens Used", icon = Icons.Default.Star, trailingText = state.tokensText,
@@ -460,7 +461,7 @@ private fun ColumnScope.ProfileSubpage(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     ProfileAvatar(state.profileName.take(1), parseHexColor(state.avatarColor), size = 68.dp, fontSize = 26)
                     Spacer(Modifier.height(8.dp))
-                    Text("Tap to change profile picture", color = colors.muted, fontSize = 13.sp)
+                    Text(ethosUiText("Tap to change profile picture"), color = colors.muted, fontSize = 13.sp)
                     Spacer(Modifier.height(14.dp))
                 }
                 CardGroup {
@@ -477,7 +478,7 @@ private fun ColumnScope.ProfileSubpage(
                         showChevron = true, onClick = onDeleteAccount)
                 }
                 Spacer(Modifier.height(10.dp))
-                Text("Profile color", color = colors.muted, fontSize = 12.sp)
+                Text(ethosUiText("Profile color"), color = colors.muted, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 PillLightButton("Change profile color", onClick = onCycleAvatar)
             }
@@ -488,7 +489,7 @@ private fun ColumnScope.ProfileSubpage(
                         if (index == 0) RowDivider()
                     }
                 }
-                Text("More languages can be added with the full translation pass.", color = colors.muted, fontSize = 12.sp,
+                Text(ethosUiText("More languages can be added with the full translation pass."), color = colors.muted, fontSize = 12.sp,
                     modifier = Modifier.padding(8.dp))
             }
             "appearance" -> {
@@ -501,12 +502,12 @@ private fun ColumnScope.ProfileSubpage(
             }
             "voice-dict" -> {
                 CardGroup(contentPadding = PaddingValues(14.dp)) {
-                    Text("Names or terms often misheard", color = colors.muted, fontSize = 13.sp)
+                    Text(ethosUiText("Names or terms often misheard"), color = colors.muted, fontSize = 13.sp)
                     Spacer(Modifier.height(10.dp))
-                    SmallAction("+ Add term") { onAddVoice() }
+                    SmallAction(ethosUiText("+ Add term")) { onAddVoice() }
                 }
                 Spacer(Modifier.height(12.dp))
-                if (voice.isEmpty()) EmptyMessage("Your voice dictionary is empty.")
+                if (voice.isEmpty()) EmptyMessage(ethosUiText("Your voice dictionary is empty."))
                 voice.forEachIndexed { index, item ->
                     val word = (item as? JsonPrimitive)?.contentOrNull.orEmpty()
                     CardGroup(modifier = Modifier.padding(bottom = 8.dp)) {
@@ -519,10 +520,10 @@ private fun ColumnScope.ProfileSubpage(
                     ToggleRow("Use knowledge", knowledge?.bool("enabled") != false, onToggleKnowledge)
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("Apply relevant knowledge in your tasks.", color = colors.muted, fontSize = 13.sp,
+                Text(ethosUiText("Apply relevant knowledge in your tasks."), color = colors.muted, fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 val items = knowledge?.arr("items").orEmpty()
-                if (items.isEmpty()) EmptyMessage("No knowledge yet")
+                if (items.isEmpty()) EmptyMessage(ethosUiText("No knowledge yet"))
                 items.forEachIndexed { index, el ->
                     val item = el as? JsonObject ?: return@forEachIndexed
                     CardGroup(modifier = Modifier.padding(bottom = 10.dp), contentPadding = PaddingValues(14.dp)) {
@@ -534,17 +535,17 @@ private fun ColumnScope.ProfileSubpage(
                                 Text(item.str("content"), color = colors.muted, fontSize = 13.sp)
                             }
                             Checkbox(checked = item.bool("enabled"), onCheckedChange = { onToggleKnowledgeItem(index, it) })
-                            Text("×", color = colors.danger, modifier = Modifier.clickable { onDeleteKnowledge(index) }.padding(8.dp))
+                            Text(ethosUiText("×"), color = colors.danger, modifier = Modifier.clickable { onDeleteKnowledge(index) }.padding(8.dp))
                         }
                     }
                 }
-                SmallAction("+ Add now", onAddKnowledge)
+                SmallAction(ethosUiText("+ Add now"), onAddKnowledge)
             }
             "mail-ethos" -> MailSubpage(mail, onOpenMailTask, onAddWorkflow, onRemoveWorkflow, onAddSender, onRemoveSender)
             "skills" -> {
                 val personal = state.skills.filter { it.str("category") == "Personal" }
                 val official = state.skills.filter { it.str("category") != "Personal" }
-                Text("Ready-to-use skills for workflows", color = colors.muted, fontSize = 13.sp,
+                Text(ethosUiText("Ready-to-use skills for workflows"), color = colors.muted, fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 8.dp))
                 state.skills.forEach { skill ->
                     val skillName = skill.str("name")
@@ -559,12 +560,12 @@ private fun ColumnScope.ProfileSubpage(
                         }
                         if (skill.str("category") == "Personal") {
                             Spacer(Modifier.height(6.dp))
-                            SmallAction("Delete") { onDeleteSkill(skillName) }
+                            SmallAction(ethosUiText("Delete")) { onDeleteSkill(skillName) }
                         }
                     }
                 }
-                if (personal.isEmpty() && official.isEmpty()) EmptyMessage("No skills available")
-                SmallAction("+ Create Skill", onCreateSkill)
+                if (personal.isEmpty() && official.isEmpty()) EmptyMessage(ethosUiText("No skills available"))
+                SmallAction(ethosUiText("+ Create Skill"), onCreateSkill)
             }
             "connectors" -> {
                 state.connectors.forEach { connector ->
@@ -579,7 +580,7 @@ private fun ColumnScope.ProfileSubpage(
                         }
                     }
                 }
-                SmallAction("+ Add connector") { onAddConnector() }
+                SmallAction(ethosUiText("+ Add connector")) { onAddConnector() }
             }
             "data-controls" -> DataControlsSubpage(state.dataControls, onRunDataControl)
             "cloud-browser" -> {
@@ -588,7 +589,7 @@ private fun ColumnScope.ProfileSubpage(
                     ToggleRow("Persist login", cb?.bool("persist_login") == true, onSetCloudPersist)
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("Saved browser cookies: ${cb?.arr("cookies")?.size ?: 0}", color = colors.muted, fontSize = 13.sp)
+                Text(ethosUiText("Saved browser cookies") + ": ${cb?.arr("cookies")?.size ?: 0}", color = colors.muted, fontSize = 13.sp)
                 Spacer(Modifier.height(10.dp))
                 PillDarkButton("Clear all cookies", onClick = onClearBrowserCookies)
             }
@@ -603,7 +604,7 @@ private fun ColumnScope.ProfileSubpage(
                         showChevron = true, onClick = onBudget)
                 }
                 Spacer(Modifier.height(14.dp))
-                Text("Live Telemetry Usage", color = colors.muted, fontSize = 13.sp)
+                Text(ethosUiText("Live Telemetry Usage"), color = colors.muted, fontSize = 13.sp)
                 CardGroup {
                     CardRow("Estimated Cost", trailingText = "\$${telemetry?.get("estimated_cost_usd")?.jsonString() ?: "0.0000"}")
                     RowDivider()
@@ -613,17 +614,17 @@ private fun ColumnScope.ProfileSubpage(
                 }
             }
             "scheduled" -> {
-                if (state.cronJobs.isEmpty()) EmptyMessage("No scheduled tasks yet")
+                if (state.cronJobs.isEmpty()) EmptyMessage(ethosUiText("No scheduled tasks yet"))
                 state.cronJobs.forEach { job ->
                     CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
                         Text(job.str("name").ifBlank { "Scheduled task" }, color = colors.text, fontWeight = FontWeight.SemiBold)
                         Text(job.str("prompt"), color = colors.muted, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                SmallAction("+ New scheduled task", onCreateScheduledTask)
+                SmallAction(ethosUiText("+ New scheduled task"), onCreateScheduledTask)
             }
             "projects" -> {
-                if (state.projects.isEmpty()) EmptyMessage("No projects yet")
+                if (state.projects.isEmpty()) EmptyMessage(ethosUiText("No projects yet"))
                 state.projects.forEach { project ->
                     val id = project.str("id")
                     CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
@@ -632,11 +633,11 @@ private fun ColumnScope.ProfileSubpage(
                                 Text(project.str("name"), color = colors.text, fontWeight = FontWeight.SemiBold)
                                 if (project.str("instructions").isNotBlank()) Text(project.str("instructions"), color = colors.muted, fontSize = 12.sp, maxLines = 3)
                             }
-                            Text("Delete", color = colors.danger, fontSize = 12.sp, modifier = Modifier.clickable { onDeleteProject(id) }.padding(8.dp))
+                            Text(ethosUiText("Delete"), color = colors.danger, fontSize = 12.sp, modifier = Modifier.clickable { onDeleteProject(id) }.padding(8.dp))
                         }
                     }
                 }
-                SmallAction("+ Create project", onCreateProject)
+                SmallAction(ethosUiText("+ Create project"), onCreateProject)
             }
             "integrations" -> {
                 val integrations = profile?.obj("integrations")
@@ -651,7 +652,7 @@ private fun ColumnScope.ProfileSubpage(
                         showChevron = true, onClick = { onComingSoon("Webhook settings are coming in the next parity pass.") })
                 }
                 Spacer(Modifier.height(12.dp))
-                EmptyMessage("External messaging connections require service credentials.")
+                EmptyMessage(ethosUiText("External messaging connections require service credentials."))
             }
             "eval" -> JsonDataCard(state.evalData)
             "email-agent" -> {
@@ -662,7 +663,7 @@ private fun ColumnScope.ProfileSubpage(
                     CardRow("Address", trailingText = email?.str("address").orEmpty().ifBlank { "Not set" })
                 }
                 Spacer(Modifier.height(10.dp))
-                EmptyMessage("SMTP/IMAP credentials are configured on the server. The native setup form is part of the next channel pass.")
+                EmptyMessage(ethosUiText("SMTP/IMAP credentials are configured on the server. The native setup form is part of the next channel pass."))
             }
             "phone-agent" -> {
                 val phone = profile?.obj("phone_agent")
@@ -671,7 +672,7 @@ private fun ColumnScope.ProfileSubpage(
                     RowDivider()
                     CardRow("Status", trailingText = phone?.str("status").orEmpty().ifBlank { "stopped" })
                 }
-                EmptyMessage("Phone control uses the configured server bridge.")
+                EmptyMessage(ethosUiText("Phone control uses the configured server bridge."))
             }
             "my-computer" -> {
                 val computer = profile?.obj("my_computer")
@@ -682,19 +683,19 @@ private fun ColumnScope.ProfileSubpage(
                 }
             }
             "clear-cache" -> {
-                Text("Cached data helps speed things up. Clearing it may cause content to reload.", color = colors.muted,
+                Text(ethosUiText("Cached data helps speed things up. Clearing it may cause content to reload."), color = colors.muted,
                     fontSize = 14.sp, modifier = Modifier.padding(vertical = 12.dp))
                 PillDarkButton("Clear cache", onClick = onClearCache)
             }
             "help" -> {
                 CardGroup(contentPadding = PaddingValues(16.dp)) {
-                    Text("Ethos Agent Help", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(ethosUiText("Ethos Agent Help"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
-                    Text("The Android client connects to your local or remote Ethos server. Use the server address configured during setup.",
+                    Text(ethosUiText("The Android client connects to your local or remote Ethos server. Use the server address configured during setup."),
                         color = colors.muted, fontSize = 14.sp)
                 }
             }
-            else -> EmptyMessage("This section is not available yet.")
+            else -> EmptyMessage(ethosUiText("This section is not available yet."))
         }
     }
 }
@@ -711,39 +712,39 @@ private fun MailSubpage(
     val colors = LocalEthosColors.current
     var tab by remember { mutableStateOf(0) }
     CardGroup(contentPadding = PaddingValues(14.dp)) {
-        Text("Mail Ethos", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text(ethosUiText("Mail Ethos"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(5.dp))
-        Text("Email Ethos to create a task. CC others to collaborate.", color = colors.muted, fontSize = 13.sp)
+        Text(ethosUiText("Email Ethos to create a task. CC others to collaborate."), color = colors.muted, fontSize = 13.sp)
     }
     Spacer(Modifier.height(12.dp))
     SegTabs(listOf("Settings", "Inbox"), tab, { tab = it })
     Spacer(Modifier.height(12.dp))
     if (tab == 0) {
-        SectionTitle("Ethos's email")
+        SectionTitle(ethosUiText("Ethos's email"))
         CardGroup { CardRow(mail?.str("address").orEmpty().ifBlank { "Not configured" }, icon = Icons.Default.Email) }
         Spacer(Modifier.height(12.dp))
-        SectionTitle("Workflow email")
-        if (mail?.arr("workflows").isNullOrEmpty()) EmptyMessage("No workflow aliases")
+        SectionTitle(ethosUiText("Workflow email"))
+        if (mail?.arr("workflows").isNullOrEmpty()) EmptyMessage(ethosUiText("No workflow aliases"))
         mail?.arr("workflows").orEmpty().forEachIndexed { index, item ->
             val workflow = item as? JsonObject ?: return@forEachIndexed
             CardGroup(modifier = Modifier.padding(bottom = 8.dp)) {
                 CardRow("${workflow.str("alias")}\n${workflow.str("instruction")}", trailingText = "×", onClick = { onRemoveWorkflow(index) })
             }
         }
-        SmallAction("Add workflow email", onAddWorkflow)
+        SmallAction(ethosUiText("Add workflow email"), onAddWorkflow)
         Spacer(Modifier.height(12.dp))
-        SectionTitle("Approved senders")
+        SectionTitle(ethosUiText("Approved senders"))
         mail?.arr("approved_senders").orEmpty().forEachIndexed { index, item ->
             CardGroup(modifier = Modifier.padding(bottom = 8.dp)) {
                 CardRow((item as? JsonPrimitive)?.contentOrNull.orEmpty(), trailingText = "×", onClick = { onRemoveSender(index) })
             }
         }
-        SmallAction("Add allowed sender", onAddSender)
+        SmallAction(ethosUiText("Add allowed sender"), onAddSender)
     } else {
         val inbox = mail?.arr("inbox").orEmpty()
         if (inbox.isEmpty()) {
-            EmptyMessage("No emails received yet")
-            SmallAction("+ Send Test Email Task", onOpenTask)
+            EmptyMessage(ethosUiText("No emails received yet"))
+            SmallAction(ethosUiText("+ Send Test Email Task"), onOpenTask)
         }
         inbox.forEach { item ->
             val entry = item as? JsonObject ?: return@forEach
@@ -774,16 +775,16 @@ private fun DataControlsSubpage(data: JsonObject?, onAction: (String, String, St
     categories.forEach { (key, label) ->
         val array = data?.arr(key).orEmpty()
         CardGroup(modifier = Modifier.padding(bottom = 12.dp), contentPadding = PaddingValues(14.dp)) {
-            Text(label, color = LocalEthosColors.current.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(ethosUiText(label), color = LocalEthosColors.current.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            if (array.isEmpty()) Text("No items", color = LocalEthosColors.current.muted, fontSize = 13.sp)
+            if (array.isEmpty()) Text(ethosUiText("No items"), color = LocalEthosColors.current.muted, fontSize = 13.sp)
             array.take(12).forEach { element ->
                 val item = element as? JsonObject ?: return@forEach
                 val id = item.str("session_id").ifBlank { item.str("id") }
                 val file = item.str("name")
                 val title = item.str("title").ifBlank { file.ifBlank { id } }
                 Row(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, color = LocalEthosColors.current.text, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2)
+                    Text(ethosUiText(title), color = LocalEthosColors.current.text, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2)
                     if (key == "archived_tasks") SmallActionInline("Restore") { onAction("unarchive", id, "") }
                     if (key == "shared_tasks") SmallActionInline("Unshare") { onAction("unshare", id, "") }
                     if (key in listOf("shared_files", "deployed_websites", "apps")) SmallActionInline("Delete") { onAction("delete_file", "", file) }
@@ -797,7 +798,7 @@ private fun DataControlsSubpage(data: JsonObject?, onAction: (String, String, St
 private fun JsonDataCard(data: JsonObject?) {
     val colors = LocalEthosColors.current
     if (data == null) {
-        EmptyMessage("No evaluation data available")
+        EmptyMessage(ethosUiText("No evaluation data available"))
         return
     }
     CardGroup(contentPadding = PaddingValues(14.dp)) {
@@ -814,9 +815,9 @@ private fun JsonSummary(data: JsonObject, colors: ai.ethos.agent.ui.theme.EthosC
                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
                 JsonSummary(value, colors, depth + 1)
             }
-            is JsonArray -> Text("$key: ${value.size} items", color = colors.muted, fontSize = 13.sp,
+            is JsonArray -> Text(ethosUiText("$key: ${value.size} items"), color = colors.muted, fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 4.dp))
-            else -> Text("$key: ${value.jsonString()}", color = colors.muted, fontSize = 13.sp,
+            else -> Text(ethosUiText("$key: ${value.jsonString()}"), color = colors.muted, fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 4.dp))
         }
     }
@@ -844,8 +845,8 @@ private fun SelectableRow(title: String, subtitle: String, selected: Boolean, on
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            if (subtitle.isNotBlank()) Text(subtitle, color = colors.muted, fontSize = 12.5.sp)
+            Text(ethosUiText(title), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            if (subtitle.isNotBlank()) Text(ethosUiText(subtitle), color = colors.muted, fontSize = 12.5.sp)
         }
         if (selected) Icon(Icons.Default.Check, contentDescription = "Selected", tint = colors.blue, modifier = Modifier.size(19.dp))
     }
@@ -856,7 +857,7 @@ private fun ToggleRow(title: String, checked: Boolean, onCheckedChange: (Boolean
     val colors = LocalEthosColors.current
     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(title, color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(ethosUiText(title), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -873,9 +874,9 @@ private fun ConfirmDialog(
     val colors = LocalEthosColors.current
     Dialog(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
-            Text(title, color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(ethosUiText(title), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
-            Text(message, color = colors.muted, fontSize = 14.sp, lineHeight = 21.sp)
+            Text(ethosUiText(message), color = colors.muted, fontSize = 14.sp, lineHeight = 21.sp)
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
@@ -890,15 +891,15 @@ private fun ProfileModelDialog(selected: String, onClose: () -> Unit, onSelect: 
     val colors = LocalEthosColors.current
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(18.dp)) {
-            Text("Choose a model", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(ethosUiText("Choose a model"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             listOf("max" to "Ethos Max", "standard" to "Ethos Standard", "lite" to "Ethos Lite").forEach { (key, label) ->
                 Row(
                     Modifier.fillMaxWidth().clickable { onSelect(key) }.padding(horizontal = 4.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(label, color = colors.text, fontSize = 14.sp)
-                    if (selected == label) Text("✓", color = colors.blue, fontWeight = FontWeight.Bold)
+                    Text(ethosUiText(label), color = colors.text, fontSize = 14.sp)
+                    if (selected == label) Text(ethosUiText("✓"), color = colors.blue, fontWeight = FontWeight.Bold)
                 }
                 RowDivider()
             }
@@ -921,7 +922,7 @@ private fun TextEntryDialog(
     var value by remember(title) { mutableStateOf(initial) }
     Dialog(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
-            Text(title, color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(ethosUiText(title), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             EthosTextField(value, { value = it }, placeholder, keyboardOptions = KeyboardOptions(keyboardType = keyboard), visualTransformation = visualTransformation)
             Spacer(Modifier.height(16.dp))
@@ -946,7 +947,7 @@ private fun TwoFieldDialog(
     var second by remember(title) { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
-            Text(title, color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(ethosUiText(title), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             EthosTextField(first, { first = it }, firstPlaceholder)
             Spacer(Modifier.height(10.dp))
@@ -976,13 +977,13 @@ private fun ScheduledTaskDialog(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface)
                 .verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
-            Text("New scheduled task", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(ethosUiText("New scheduled task"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             EthosTextField(name, { name = it }, "Task name")
             Spacer(Modifier.height(10.dp))
             EthosTextField(prompt, { prompt = it }, "What should Ethos do?", singleLine = false, minHeight = 90.dp)
             Spacer(Modifier.height(12.dp))
-            Text("Repeat", color = colors.muted, fontSize = 13.sp)
+            Text(ethosUiText("Repeat"), color = colors.muted, fontSize = 13.sp)
             Spacer(Modifier.height(7.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 frequencies.forEach { (value, label) ->
@@ -993,7 +994,7 @@ private fun ScheduledTaskDialog(
                             .clickable { recurrence = value }.padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(label, color = if (selected) colors.authBg else colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(ethosUiText(label), color = if (selected) colors.darkButtonText else colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1020,14 +1021,14 @@ private fun SmallAction(text: String, onClick: () -> Unit) {
             .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(ethosUiText(text), color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 private fun SmallActionInline(text: String, onClick: () -> Unit) {
     val colors = LocalEthosColors.current
-    Text(text, color = colors.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+    Text(ethosUiText(text), color = colors.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp))
 }
 
@@ -1035,13 +1036,13 @@ private fun SmallActionInline(text: String, onClick: () -> Unit) {
 private fun EmptyMessage(text: String) {
     val colors = LocalEthosColors.current
     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-        Text(text, color = colors.muted, fontSize = 14.sp)
+        Text(ethosUiText(text), color = colors.muted, fontSize = 14.sp)
     }
 }
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, color = LocalEthosColors.current.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+    Text(ethosUiText(text), color = LocalEthosColors.current.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(start = 4.dp, bottom = 7.dp))
 }
 

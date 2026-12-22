@@ -599,6 +599,29 @@
       background: var(--bg); color: var(--text); border-color: var(--border);
     }
     body.dark .profile-card, body.dark .home-card, body.dark .file-row { background: var(--surface); }
+    body.dark .icon-btn, body.dark .model-pill, body.dark .msg-act-btn { color: var(--text); }
+    body.dark .icon-btn:hover, body.dark .model-pill:hover, body.dark .msg-act-btn:hover, body.dark .menu-item:hover { background: #29292e; }
+    body.dark .dots-menu, body.dark .project-submenu, body.dark .appearance-menu { border-color: var(--border); }
+    body.dark .menu-divider { background: var(--border); }
+    body.dark .meta-tag, body.dark .skill-pill.active, body.dark .seg-tabs { background: #29292e; color: var(--text); }
+    body.dark .subpage-overlay, body.dark .subpage-hdr { background: var(--bg); color: var(--text); }
+    body.dark .subpage-hdr-title, body.dark .seg-tab.active { color: var(--text); }
+    body.dark .seg-tab.active { background: var(--surface); }
+    body.dark .skill-card, body.dark .dashed-action-card, body.dark .appearance-menu { background: var(--surface); color: var(--text); border-color: var(--border); }
+    body.dark .skill-pill, body.dark .sub-sec-label, body.dark .sub-caption, body.dark .empty-center { color: var(--muted); }
+    body.dark .skill-card-foot { border-color: var(--border); }
+    body.dark .artifact-site-url, body.dark .artifact-file-action { background: #25252a; border-color: var(--border); }
+    body.dark .artifact-btn-primary:hover { background: #e4e4e7; }
+    body.dark .fab-plus { background: var(--surface); color: var(--text); border-color: var(--border); }
+    body.dark input, body.dark textarea, body.dark select { color: var(--text); }
+    body.dark [style*="background:#fff"], body.dark [style*="background: #fff"], body.dark [style*="background:#ffffff"], body.dark [style*="background: #ffffff"] { background: var(--surface) !important; color: var(--text) !important; border-color: var(--border) !important; }
+    body.dark [style*="background:#f6f6f7"], body.dark [style*="background: #f6f6f7"], body.dark [style*="background:#f5f5f5"], body.dark [style*="background: #f5f5f5"] { background: var(--bg) !important; color: var(--text) !important; }
+    body.dark [style*="color:#111"], body.dark [style*="color: #111"], body.dark [style*="color:#18181b"], body.dark [style*="color: #18181b"] { color: var(--text) !important; }
+    body.dark input::placeholder, body.dark textarea::placeholder { color: var(--muted); }
+    html[dir="rtl"] input:not([type="email"]):not([type="url"]), html[dir="rtl"] textarea, html[dir="rtl"] select { direction: rtl; text-align: start; }
+    html[dir="rtl"] input[type="email"], html[dir="rtl"] input[type="url"], html[dir="rtl"] pre, html[dir="rtl"] code { direction: ltr; text-align: left; }
+    html[dir="rtl"] .dots-menu, html[dir="rtl"] .project-submenu { inset-inline-end: 0; right: auto; left: auto; }
+    html[dir="rtl"] .fab-plus, html[dir="rtl"] .fab-new-task { right: auto; inset-inline-end: 20px; }
 
     /* Profile & Settings Hub (matching 28541-28542.jpg) */
     .profile-card {
@@ -4135,13 +4158,34 @@
     function closeProfilePage() {
       document.getElementById("profile-page").classList.remove("open");
     }
-    function toggleAppearance(mode) {
-      document.body.classList.toggle("dark", mode === "dark");
-      localStorage.setItem("ethos_theme", mode);
+    const _systemColorScheme = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+    function applyWebsiteAppearance(mode) {
+      const resolved = mode === "dark" || (mode === "system" && Boolean(_systemColorScheme?.matches));
+      document.body.classList.toggle("dark", resolved);
+      document.documentElement.style.colorScheme = resolved ? "dark" : "light";
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.content = resolved ? "#111113" : "#f5f5f5";
+      ["system", "light", "dark"].forEach(value => {
+        const check = document.getElementById("app-chk-" + value);
+        if (check) check.textContent = mode === value ? "✓" : "";
+      });
+      const label = document.getElementById("prof-theme-label");
+      if (label) label.textContent = mode === "dark" ? "Dark mode" : mode === "system" ? "Follow system" : "Light mode";
+      return resolved;
     }
-    if (localStorage.getItem("ethos_theme") === "dark") {
-      document.body.classList.add("dark");
-      setTimeout(() => { const el = document.getElementById("prof-theme"); if (el) el.value = "dark"; }, 0);
+    function toggleAppearance(mode) {
+      localStorage.setItem("ethos_theme", mode);
+      applyWebsiteAppearance(mode);
+    }
+    const _savedTheme = localStorage.getItem("ethos_theme") || "system";
+    applyWebsiteAppearance(["dark", "light", "system"].includes(_savedTheme) ? _savedTheme : "system");
+    if (_systemColorScheme) {
+      const onSystemThemeChange = () => {
+        const mode = (profileState?.preferences?.appearance) || localStorage.getItem("ethos_theme") || "system";
+        if (mode === "system") applyWebsiteAppearance("system");
+      };
+      if (_systemColorScheme.addEventListener) _systemColorScheme.addEventListener("change", onSystemThemeChange);
+      else if (_systemColorScheme.addListener) _systemColorScheme.addListener(onSystemThemeChange);
     }
     function openAccountEditModal() {
       modalContent.innerHTML = `
@@ -4235,8 +4279,101 @@
     }
 
 
+    const _webArabicStrings = {
+      "Account": "الحساب", "Activity & Alerts": "النشاط والتنبيهات", "Add connector": "إضافة موصل",
+      "Add Knowledge": "إضافة معرفة", "Add project": "إضافة مشروع", "Add term": "إضافة مصطلح",
+      "All Tasks": "كل المهام", "Appearance": "المظهر", "Apply": "تطبيق", "Approved senders": "المرسلون المعتمدون",
+      "Archive": "أرشفة", "Back": "رجوع", "Budget limit": "حد الميزانية", "Cancel": "إلغاء",
+      "Change Password": "تغيير كلمة المرور", "Clear all cookies": "مسح جميع ملفات تعريف الارتباط",
+      "Clear cache": "مسح ذاكرة التخزين المؤقت", "Close": "إغلاق", "Cloud Browser": "المتصفح السحابي",
+      "Completed": "مكتمل", "Connectors": "الموصلات", "Create project": "إنشاء مشروع",
+      "Create Skill": "إنشاء مهارة", "Dark mode": "الوضع الداكن", "Data controls": "عناصر التحكم بالبيانات",
+      "Delete": "حذف", "Delete Account": "حذف الحساب", "Done": "تم", "Download": "تنزيل",
+      "Email": "البريد الإلكتروني", "English": "الإنجليزية", "Evaluation & Training Data": "بيانات التقييم والتدريب",
+      "Failed": "فشل", "Files": "الملفات", "Follow system": "اتباع إعداد النظام", "Get help": "المساعدة",
+      "Integrations": "التكاملات", "Knowledge": "المعرفة", "Language": "اللغة", "Light mode": "الوضع الفاتح",
+      "Log out": "تسجيل الخروج", "Mail Ethos": "بريد Ethos", "My computer": "جهازي", "Name": "الاسم",
+      "New task": "مهمة جديدة", "No files yet": "لا توجد ملفات بعد", "No project": "بلا مشروع",
+      "Open": "فتح", "Open website": "فتح الموقع", "Personal": "شخصي", "Phone": "الهاتف",
+      "Preview stopped": "تم إيقاف المعاينة", "Projects": "المشاريع", "Rate this app": "قيّم التطبيق",
+      "Repeat": "التكرار", "Save": "حفظ", "Scheduled tasks": "المهام المجدولة", "Search": "بحث",
+      "Send": "إرسال", "Settings": "الإعدادات", "Sign-in & security": "تسجيل الدخول والأمان",
+      "Skills": "المهارات", "Stop preview": "إيقاف المعاينة", "Switch Model": "تغيير النموذج",
+      "Thinking": "جارٍ التفكير", "Tokens Used": "الرموز المستخدمة", "Usage & Cost": "الاستخدام والتكلفة",
+      "User ID": "معرّف المستخدم", "Version": "الإصدار", "Voice input dictionary": "قاموس الإدخال الصوتي",
+      "Wallet": "المحفظة", "Working": "جارٍ العمل", "What can I do for you?": "ماذا يمكنني أن أفعل لك؟",
+      "Send a message to Ethos...": "أرسل رسالة إلى Ethos...", "Type a task below or pick a suggestion to get started.": "اكتب مهمة أدناه أو اختر اقتراحًا للبدء.",
+      "Tap to change profile picture": "اضغط لتغيير صورة الملف الشخصي", "Profile color": "لون الملف الشخصي",
+      "Change profile color": "تغيير لون الملف الشخصي", "More languages can be added with the full translation pass.": "يمكن إضافة لغات أخرى عند استكمال الترجمة.",
+      "Use knowledge": "استخدام المعرفة", "Apply relevant knowledge in your tasks.": "تطبيق المعرفة المناسبة على مهامك.",
+      "Ready-to-use skills for workflows": "مهارات جاهزة لسير العمل", "Live Telemetry Usage": "استخدام القياس المباشر",
+      "Saved browser cookies": "ملفات تعريف الارتباط المحفوظة", "Persist login": "الاحتفاظ بتسجيل الدخول",
+      "Clear cache": "مسح ذاكرة التخزين المؤقت", "Follow system": "اتباع إعداد النظام",
+      "Are you sure to log out?": "هل تريد تسجيل الخروج؟", "You will not lose your data if you log out. You can still log in to this account.": "لن تفقد بياناتك عند تسجيل الخروج، ويمكنك تسجيل الدخول إلى الحساب مجددًا.",
+      "Delete this task?": "هل تريد حذف هذه المهمة؟", "The task will be removed from your history.": "ستُزال المهمة من السجل.",
+      "Waiting for the next execution update…": "بانتظار تحديث التنفيذ التالي…", "Arguments": "الوسائط", "Result": "النتيجة",
+      "Choose a model": "اختر نموذجًا", "Task options": "خيارات المهمة", "Add to project": "إضافة إلى مشروع",
+      "There are no projects yet.": "لا توجد مشاريع بعد.", "Rate this task": "قيّم هذه المهمة",
+      "Copy response": "نسخ الرد", "Listen (TTS)": "الاستماع إلى الرد", "Branch from here": "إنشاء مهمة متابعة",
+      "Regenerate": "إعادة إنشاء الرد", "Open live execution preview  ↗": "فتح معاينة التنفيذ المباشر  ↗",
+      "Preview  ↗": "معاينة  ↗", "No scheduled tasks yet": "لا توجد مهام مجدولة بعد",
+      "No knowledge yet": "لا توجد معرفة محفوظة بعد", "Your voice dictionary is empty.": "قاموسك الصوتي فارغ.",
+      "Arabic": "العربية", "Email Ethos to create a task. CC others to collaborate.": "أرسل بريدًا إلى Ethos لإنشاء مهمة، وأضف الآخرين للمشاركة.",
+      "No projects yet": "لا توجد مشاريع بعد", "Cache cleared": "تم مسح ذاكرة التخزين المؤقت"
+    };
+    const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
+    // Translate only known UI labels; never cache arbitrary or user-generated text.
+    const _uiTranslationSkip = 'script, style, .agent-body, .agent-intro, .agent-progress-note, .msg-user, .artifact-file-name, .artifact-site-title, .step-row-text, .agent-duration, .working-glow, .task-done-bar, #mini-status-text, #session-title-label, #prof-name, #prof-avatar-letter, .home-task-title, pre, code, input, textarea, [contenteditable="true"], [data-no-translate]';
+    function _translateWebsiteUi(root = document.body, isArabic = document.documentElement.lang === 'ar') {
+      if (!root || root.closest?.(_uiTranslationSkip)) return;
+      const translate = value => {
+        const text = value.trim();
+        const english = _webEnglishStrings[text] || text;
+        const result = isArabic ? (_webArabicStrings[english] || text) : (_webEnglishStrings[text] || text);
+        return value.replace(text, result);
+      };
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) { return node.parentElement?.closest(_uiTranslationSkip) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; }
+      });
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const value = node.nodeValue || '';
+        const translated = translate(value);
+        if (value !== translated) node.nodeValue = translated;
+      }
+      const elements = [...(root.matches?.('[placeholder], [title], [aria-label]') ? [root] : []), ...root.querySelectorAll('[placeholder], [title], [aria-label]')];
+      for (const el of elements) {
+        if (el.closest('script, style, .agent-body, .msg-user, pre, code, [data-no-translate]')) continue;
+        for (const attr of ['placeholder', 'title', 'aria-label']) {
+          const value = el.getAttribute(attr);
+          if (value && translate(value) !== value) el.setAttribute(attr, translate(value));
+        }
+      }
+    }
+    let _websiteI18nObserver = null;
+    function ensureWebsiteI18nObserver() {
+      if (_websiteI18nObserver || !document.body || !window.MutationObserver) return;
+      _websiteI18nObserver = new MutationObserver(records => {
+        // Disconnect while translating so our writes cannot trigger an observer loop.
+        _websiteI18nObserver.disconnect();
+        try {
+          const roots = new Set();
+          for (const record of records) {
+            if (record.type === 'characterData') roots.add(record.target.parentElement);
+            else if (record.type === 'attributes') roots.add(record.target);
+            else for (const node of record.addedNodes) roots.add(node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+          }
+          for (const root of roots) if (root?.isConnected) _translateWebsiteUi(root);
+        } finally { _observeWebsiteUi(); }
+      });
+      _observeWebsiteUi();
+    }
+    function _observeWebsiteUi() {
+      _websiteI18nObserver.observe(document.body, { childList: true, characterData: true, attributes: true, attributeFilter: ['placeholder', 'title', 'aria-label'], subtree: true });
+    }
+
     function setUILanguage(lang, opts = {}) {
-      const isAr = (lang === "Arabic");
+      const isAr = ["Arabic", "العربية", "ar"].includes(lang);
       document.documentElement.lang = isAr ? "ar" : "en";
       document.documentElement.dir = isAr ? "rtl" : "ltr";
       localStorage.setItem("ethos_lang", lang);
@@ -4284,13 +4421,16 @@
           ? "<h1>مرحباً بك في Ethos</h1><p>اكتب أي مهمة في الأسفل أو اختر أحد الاقتراحات للبدء.</p>"
           : "<h1>Welcome to Ethos</h1><p>Type a task below or pick a suggestion to get started.</p>";
       }
+      _websiteI18nObserver?.disconnect();
+      _translateWebsiteUi(document.body, isAr);
+      if (_websiteI18nObserver) _observeWebsiteUi();
+      else ensureWebsiteI18nObserver();
       if (window.ethosSessionState && ["account", "local_open"].includes(window.ethosSessionState)) refreshSessionMeta();
       if (!opts.silent) showToast(isAr ? "تم التحويل إلى العربية" : "Switched to English");
     }
     if (localStorage.getItem("ethos_lang") === "Arabic") {
       setTimeout(() => {
-        const el = document.getElementById("prof-lang");
-        if (el) { el.value = "Arabic"; setUILanguage("Arabic", { silent: true }); }
+        setUILanguage("Arabic", { silent: true });
       }, 0);
     }
 
@@ -4386,10 +4526,10 @@
       if (prefs.avatar_color) avEl.style.background = prefs.avatar_color;
     }
     if (langEl) langEl.textContent = prefs.language || 'English';
-    const mode = prefs.appearance || 'light';
+    const mode = prefs.appearance || localStorage.getItem('ethos_theme') || 'system';
+    localStorage.setItem('ethos_theme', mode);
     if (themeEl) themeEl.textContent = mode === 'dark' ? 'Dark mode' : (mode === 'system' ? 'Follow system' : 'Light mode');
-    const darkOn = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.body.classList.toggle('dark', darkOn);
+      applyWebsiteAppearance(mode);
     ['system', 'light', 'dark'].forEach(m => {
       const c = document.getElementById('app-chk-' + m);
       if (c) c.textContent = (mode === m) ? '✓' : '';
@@ -4399,6 +4539,7 @@
     if (typeof setUILanguage === 'function' && wantsArabic !== (document.documentElement.lang === 'ar')) {
       setUILanguage(wantsArabic ? 'Arabic' : 'English', { silent: true });
     }
+    _translateWebsiteUi();
   }
 
   function toggleAppearanceMenu(ev) {
@@ -4414,6 +4555,10 @@
   function setAppearanceMode(mode) {
     const m = document.getElementById('appearance-menu');
     if (m) m.classList.remove('open');
+    localStorage.setItem('ethos_theme', mode);
+    applyWebsiteAppearance(mode);
+    profileState.preferences.appearance = mode;
+    _translateWebsiteUi();
     saveProfileState({ preferences: { appearance: mode } }).then(ok => {
       if (ok) showToast('Appearance: ' + (mode === 'dark' ? 'Dark mode' : mode === 'system' ? 'Follow system' : 'Light mode'));
     });
@@ -4678,12 +4823,7 @@
     } else if (name === 'language') {
       titleEl.textContent = 'Language';
       const cur = (profileState.preferences || {}).language || 'English';
-      const langs = [
-        ['English', 'English'], ['简体中文', 'Chinese (Simplified)'], ['繁體中文', 'Chinese (Traditional)'],
-        ['日本語', 'Japanese'], ['한국어', 'Korean'], ['Deutsch', 'German'],
-        ['Español (España)', 'Spanish (Spain)'], ['Español (Latinoamérica)', 'Spanish (Latin America)'],
-        ['العربية', 'Arabic'], ['Français', 'French'], ['Bahasa Indonesia', 'Indonesian'], ['Italiano', 'Italian']
-      ];
+      const langs = [['English', 'English'], ['العربية', 'Arabic']];
       bodyEl.innerHTML = `<div class="card-group">` + langs.map(([native, en]) => `
         <div class="card-row" style="cursor:pointer;padding:12px 16px;" onclick="selectProfileLanguage('${native}', '${en}')">
           <div><div style="font-size:15px;font-weight:500;">${native}</div><div style="font-size:12.5px;color:#6b7280;">${en}</div></div>
@@ -5203,9 +5343,12 @@
   }
 
   async function selectProfileLanguage(native, en) {
-    const saved = await saveProfileState({ preferences: { language: en === 'Arabic' ? 'العربية' : native } });
+    const selected = en === 'Arabic' ? 'العربية' : 'English';
+    profileState.preferences.language = selected;
+    setUILanguage(en === 'Arabic' ? 'Arabic' : 'English', { silent: true });
+    renderSubPage('language');
+    const saved = await saveProfileState({ preferences: { language: selected } });
     if (!saved) return;
-    if (typeof setUILanguage === 'function') setUILanguage(en === 'Arabic' ? 'Arabic' : 'English', { silent: true });
     renderSubPage('language');
     showToast('Language saved: ' + native);
   }

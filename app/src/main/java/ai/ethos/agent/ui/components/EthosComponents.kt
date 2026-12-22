@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import ai.ethos.agent.ui.theme.ethosUiText
 
 @Composable
 fun EthosIconButton(
@@ -57,7 +58,7 @@ fun EthosIconButton(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = ethosUiText(contentDescription),
             tint = tint ?: colors.text.copy(alpha = 0.86f),
             modifier = Modifier.size(20.dp),
         )
@@ -82,7 +83,7 @@ fun PillDarkButton(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = text,
+            text = ethosUiText(text),
             color = colors.darkButtonText,
             fontSize = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
@@ -108,7 +109,7 @@ fun PillLightButton(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = text,
+            text = ethosUiText(text),
             color = colors.text,
             fontSize = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
@@ -139,7 +140,7 @@ fun EthosTextField(
         contentAlignment = Alignment.CenterStart,
     ) {
         if (value.isEmpty()) {
-            Text(text = placeholder, color = colors.muted, fontSize = 14.5.sp)
+            Text(text = ethosUiText(placeholder), color = colors.muted, fontSize = 14.5.sp)
         }
         BasicTextField(
             value = value,
@@ -205,7 +206,7 @@ fun CardRow(
                 Spacer(Modifier.width(12.dp))
             }
             Text(
-                text = title,
+                text = ethosUiText(title),
                 color = titleColor ?: colors.text,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
@@ -215,7 +216,7 @@ fun CardRow(
         }
         if (trailingText != null) {
             Text(
-                text = trailingText,
+                text = ethosUiText(trailingText),
                 color = colors.muted,
                 fontSize = 13.5.sp,
                 modifier = Modifier.padding(start = 8.dp),
@@ -302,7 +303,7 @@ fun SegTabs(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = label,
+                    text = ethosUiText(label),
                     color = if (active) colors.text else colors.muted,
                     fontSize = 14.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,

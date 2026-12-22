@@ -35,6 +35,7 @@ import ai.ethos.agent.ui.components.PillDarkButton
 import ai.ethos.agent.ui.components.PillLightButton
 import ai.ethos.agent.ui.components.SegTabs
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import ai.ethos.agent.ui.theme.ethosUiText
 
 @Composable
 fun LoginScreen(
@@ -65,16 +66,14 @@ fun LoginScreen(
                 .padding(horizontal = 22.dp, vertical = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = "Ethos",
+            Text(text = ethosUiText("Ethos"),
                 color = colors.text,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.3).sp,
             )
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Sign in to your workspace",
+            Text(text = ethosUiText("Sign in to your workspace"),
                 color = colors.muted,
                 fontSize = 13.5.sp,
             )

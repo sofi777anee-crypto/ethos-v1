@@ -47,6 +47,7 @@ import ai.ethos.agent.ui.components.CardGroup
 import ai.ethos.agent.ui.components.EthosTextField
 import ai.ethos.agent.ui.components.PillDarkButton
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import ai.ethos.agent.ui.theme.ethosUiText
 
 @Composable
 fun SetupScreen(
@@ -75,16 +76,14 @@ fun SetupScreen(
                 .padding(horizontal = 22.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = "Ethos",
+            Text(text = ethosUiText("Ethos"),
                 color = colors.text,
                 fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
             )
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Ethos Agent · Android",
+            Text(text = ethosUiText("Ethos Agent · Android"),
                 color = colors.muted,
                 fontSize = 13.5.sp,
             )
@@ -93,15 +92,13 @@ fun SetupScreen(
             CardGroup(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp),
             ) {
-                Text(
-                    text = "Connect to your workspace",
+                Text(text = ethosUiText("Connect to your workspace"),
                     color = colors.text,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Choose how Ethos Agent reaches the agent server.",
+                Text(text = ethosUiText("Choose how Ethos Agent reaches the agent server."),
                     color = colors.muted,
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp,
@@ -126,8 +123,8 @@ fun SetupScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("Remote server", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Connect to a running Ethos server via HTTPS", color = colors.muted, fontSize = 12.5.sp)
+                            Text(ethosUiText("Remote server"), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ethosUiText("Connect to a running Ethos server via HTTPS"), color = colors.muted, fontSize = 12.5.sp)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -167,8 +164,8 @@ fun SetupScreen(
                         Icon(Icons.Default.Home, contentDescription = null, tint = colors.blue, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("Local on this device", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Ubuntu + PRoot · ARM64", color = colors.muted, fontSize = 12.5.sp)
+                            Text(ethosUiText("Local on this device"), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ethosUiText("Ubuntu + PRoot · ARM64"), color = colors.muted, fontSize = 12.5.sp)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -201,8 +198,7 @@ fun SetupScreen(
                         visualTransformation = PasswordVisualTransformation(),
                     )
                     Spacer(Modifier.height(5.dp))
-                    Text(
-                        "First setup downloads Ubuntu and Python, then uses about 160 MB of storage. Internet is needed.",
+                    Text(ethosUiText("First setup downloads Ubuntu and Python, then uses about 160 MB of storage. Internet is needed."),
                         color = colors.muted,
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
@@ -225,7 +221,7 @@ fun SetupScreen(
                     }
                     if (state.localRuntimePhase == LocalRuntimePhase.RUNNING) {
                         Spacer(Modifier.height(8.dp))
-                        Text("Local server is running. Connecting to it…", color = colors.blue, fontSize = 12.5.sp)
+                        Text(ethosUiText("Local server is running. Connecting to it…"), color = colors.blue, fontSize = 12.5.sp)
                     }
                     Spacer(Modifier.height(10.dp))
                     if (state.localRuntimePhase == LocalRuntimePhase.PREPARING || state.localRuntimePhase == LocalRuntimePhase.INSTALLING) {
@@ -241,8 +237,7 @@ fun SetupScreen(
             }
 
             Spacer(Modifier.height(18.dp))
-            Text(
-                text = "v0.5.4 · Native Jetpack Compose client",
+            Text(text = ethosUiText("v0.5.4 · Native Jetpack Compose client"),
                 color = colors.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

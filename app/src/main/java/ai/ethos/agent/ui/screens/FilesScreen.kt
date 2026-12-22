@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +38,7 @@ import ai.ethos.agent.ui.EthosUiState
 import ai.ethos.agent.ui.WorkspaceFile
 import ai.ethos.agent.ui.components.EthosIconButton
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import ai.ethos.agent.ui.theme.ethosUiText
 
 @Composable
 fun FilesScreen(
@@ -58,7 +59,7 @@ fun FilesScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             EthosIconButton(
-                icon = Icons.Default.ArrowBack,
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = if (editing) "Back to files" else "Back to tasks",
                 onClick = if (editing) onCloseEditor else onBack,
             )
@@ -113,8 +114,8 @@ fun FilesScreen(
             ) {
                 Icon(Icons.Default.Description, contentDescription = null, tint = colors.muted, modifier = Modifier.size(44.dp))
                 Spacer(Modifier.height(12.dp))
-                Text("No files yet", color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("Files created by Ethos appear here.", color = colors.muted, fontSize = 13.sp)
+                Text(ethosUiText("No files yet"), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(ethosUiText("Files created by Ethos appear here."), color = colors.muted, fontSize = 13.sp)
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
@@ -143,7 +144,7 @@ private fun FileRow(file: WorkspaceFile, onOpenFile: (String) -> Unit) {
             Text(file.name, color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(formatSize(file.size), color = colors.muted, fontSize = 12.sp)
         }
-        Text("›", color = colors.muted, fontSize = 22.sp)
+        Text(ethosUiText("›"), color = colors.muted, fontSize = 22.sp)
     }
 }
 

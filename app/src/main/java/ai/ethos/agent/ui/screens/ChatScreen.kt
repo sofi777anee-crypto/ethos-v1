@@ -37,7 +37,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
@@ -121,6 +121,7 @@ import ai.ethos.agent.ui.components.PillLightButton
 import ai.ethos.agent.ui.components.RowDivider
 import ai.ethos.agent.ui.components.MarkdownText
 import ai.ethos.agent.ui.theme.LocalEthosColors
+import ai.ethos.agent.ui.theme.ethosUiText
 import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -229,7 +230,7 @@ fun ChatScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 EthosIconButton(
-                    icon = Icons.Default.ArrowBack,
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "All Tasks",
                     onClick = onBack,
                 )
@@ -370,7 +371,7 @@ fun ChatScreen(
                     .background(colors.inputBg).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Queued", color = colors.blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(ethosUiText("Queued"), color = colors.blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(8.dp))
                 BasicTextField(
                     value = queued,
@@ -379,7 +380,7 @@ fun ChatScreen(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                Text("×", color = colors.text, fontSize = 18.sp, modifier = Modifier.clickable { onRemoveQueued(index) }.padding(horizontal = 4.dp).padding(start = 8.dp))
+                Text(ethosUiText("×"), color = colors.text, fontSize = 18.sp, modifier = Modifier.clickable { onRemoveQueued(index) }.padding(horizontal = 4.dp).padding(start = 8.dp))
             }
         }
 
@@ -411,9 +412,8 @@ fun ChatScreen(
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (input.isEmpty()) {
-                        Text(
-                            text = "Message Ethos...",
-                            color = Color(0xFF71717A),
+                        Text(text = ethosUiText("Message Ethos..."),
+                            color = colors.muted,
                             fontSize = 15.sp,
                         )
                     }
@@ -615,8 +615,7 @@ private fun MessageBubble(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 EthosBrandMark(22.dp, colors)
                 Spacer(Modifier.width(7.dp))
-                Text(
-                    text = "Ethos",
+                Text(text = ethosUiText("Ethos"),
                     color = colors.text,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -1030,7 +1029,7 @@ private fun ExecutionCard(state: EthosUiState, onOpenPreview: () -> Unit, modifi
                 }
             }
             if (state.executionDraft.isNotBlank()) Text(state.executionDraft, color = colors.muted, fontSize = 12.sp, maxLines = 3, modifier = Modifier.padding(start = 18.dp, top = 7.dp))
-            if (state.livePreview != null) Text("Open live execution preview  ↗", color = colors.blue, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onOpenPreview).padding(start = 18.dp, top = 8.dp))
+            if (state.livePreview != null) Text(ethosUiText("Open live execution preview  ↗"), color = colors.blue, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onOpenPreview).padding(start = 18.dp, top = 8.dp))
         }
     }
 }
@@ -1056,7 +1055,7 @@ private fun LivePreviewBar(preview: ai.ethos.agent.ui.ChatLivePreview, onClick: 
             Text(preview.title.ifBlank { preview.path.ifBlank { preview.url.ifBlank { "Live execution" } } }, color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             Text(preview.status.replaceFirstChar { it.uppercase() }, color = colors.muted, fontSize = 10.sp, maxLines = 1)
         }
-        Text("Preview  ↗", color = colors.blue, fontSize = 11.sp)
+        Text(ethosUiText("Preview  ↗"), color = colors.blue, fontSize = 11.sp)
     }
 }
 
@@ -1077,11 +1076,11 @@ private fun ExecutionPreviewDialog(state: EthosUiState, timeline: List<ai.ethos.
             Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Ethos computer", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(ethosUiText("Ethos computer"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 EthosIconButton(Icons.Default.Close, "Close preview", onClose)
             }
             if (computerTimeline.isNotEmpty()) {
-                Text("Step ${timelineIndex + 1} of ${computerTimeline.size}", color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
+                Text(ethosUiText("Step ${timelineIndex + 1} of ${computerTimeline.size}"), color = colors.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
                 if (computerTimeline.size > 1) {
                     Slider(
                         value = timelineIndex.toFloat().coerceIn(0f, (computerTimeline.lastIndex).coerceAtLeast(0).toFloat()),
@@ -1099,12 +1098,12 @@ private fun ExecutionPreviewDialog(state: EthosUiState, timeline: List<ai.ethos.
             if (step != null) {
                 Text("${stepGlyph(step.state)}  ${step.label}", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
                 val args = step.arguments.toString()
-                Text("Arguments", color = colors.muted, fontSize = 10.sp)
+                Text(ethosUiText("Arguments"), color = colors.muted, fontSize = 10.sp)
                 Box(Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).background(colors.inputBg).padding(10.dp)) {
                     Text(args, color = colors.text, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 14.sp)
                 }
                 if (step.preview.isNotBlank()) {
-                    Text("Result", color = colors.muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text(ethosUiText("Result"), color = colors.muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
                     Text(step.preview, color = colors.text, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.fillMaxWidth().padding(top = 3.dp).clip(RoundedCornerShape(10.dp)).background(colors.inputBg).padding(10.dp))
                 }
             }
@@ -1117,8 +1116,8 @@ private fun ExecutionPreviewDialog(state: EthosUiState, timeline: List<ai.ethos.
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.inputBg).padding(12.dp)) {
                         Text(body.take(10000), color = colors.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
                     }
-                } else Text("Waiting for the next execution update…", color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 24.dp))
-            } ?: if (step == null) Text("Execution details appear here while Ethos is working.", color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 24.dp)) else Unit
+                } else Text(ethosUiText("Waiting for the next execution update…"), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 24.dp))
+            } ?: if (step == null) Text(ethosUiText("Execution details appear here while Ethos is working."), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 24.dp)) else Unit
         }
     }
 }
@@ -1147,7 +1146,7 @@ private fun ModelPickerDialog(
     )
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
-            Text("Choose a model", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp))
+            Text(ethosUiText("Choose a model"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp))
             options.forEach { (mode, title, description) ->
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).clickable { onSelect(mode) }.padding(vertical = 11.dp, horizontal = 8.dp),
@@ -1157,7 +1156,7 @@ private fun ModelPickerDialog(
                         Text(title, color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Text(description, color = colors.muted, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 3.dp))
                     }
-                    if (selected == title) Text("✓", color = colors.blue, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    if (selected == title) Text(ethosUiText("✓"), color = colors.blue, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
                 RowDivider()
             }
@@ -1181,7 +1180,7 @@ private fun ModelPickerDialog(
                     )
                 }
             }
-            Text("Custom provider", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 13.dp, bottom = 7.dp))
+            Text(ethosUiText("Custom provider"), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 13.dp, bottom = 7.dp))
             ModelInput("Provider name (optional)", displayName, { displayName = it }, colors)
             ModelInput("Base URL", baseUrl, { baseUrl = it }, colors, hint = providerHint(provider))
             ModelInput("API key (leave blank if not required)", apiKey, { apiKey = it }, colors, secret = true)
@@ -1269,7 +1268,7 @@ private fun TaskOptionsDialog(
     val colors = LocalEthosColors.current
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
-            Text("Task options", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
+            Text(ethosUiText("Task options"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
             listOf(
                 "Add to project" to onProject,
                 "Copy task link" to onCopy,
@@ -1320,8 +1319,8 @@ private fun ProjectPickerDialog(state: EthosUiState, onClose: () -> Unit, onAssi
     val colors = LocalEthosColors.current
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(16.dp)) {
-            Text("Add to project", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("No project", color = colors.muted, fontSize = 13.sp,
+            Text(ethosUiText("Add to project"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(ethosUiText("No project"), color = colors.muted, fontSize = 13.sp,
                 modifier = Modifier.fillMaxWidth().clickable { onAssign("") }.padding(vertical = 11.dp))
             state.projects.forEach { project ->
                 val id = project.str("id")
@@ -1330,7 +1329,7 @@ private fun ProjectPickerDialog(state: EthosUiState, onClose: () -> Unit, onAssi
                     modifier = Modifier.fillMaxWidth().clickable { onAssign(id) }.padding(vertical = 11.dp))
                 RowDivider()
             }
-            if (state.projects.isEmpty()) Text("There are no projects yet.", color = colors.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            if (state.projects.isEmpty()) Text(ethosUiText("There are no projects yet."), color = colors.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillLightButton("Close", onClose, Modifier.weight(1f))
                 PillDarkButton("Create new", onCreate, Modifier.weight(1f))
@@ -1344,8 +1343,8 @@ private fun ConfirmTaskDeleteDialog(onClose: () -> Unit, onDelete: () -> Unit) {
     val colors = LocalEthosColors.current
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surface).padding(18.dp)) {
-            Text("Delete this task?", color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("The task will be removed from your history.", color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Text(ethosUiText("Delete this task?"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(ethosUiText("The task will be removed from your history."), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillLightButton("Cancel", onClose, Modifier.weight(1f))
                 PillDarkButton("Delete", onDelete, Modifier.weight(1f))
@@ -1379,8 +1378,7 @@ fun UsageDialog(
                 .background(colors.surface)
                 .padding(20.dp),
         ) {
-            Text(
-                text = "Usage & Cost",
+            Text(text = ethosUiText("Usage & Cost"),
                 color = colors.text,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -1395,7 +1393,7 @@ fun UsageDialog(
             Spacer(Modifier.height(10.dp))
             RowDivider()
             Spacer(Modifier.height(14.dp))
-            Text("Rate this task", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(ethosUiText("Rate this task"), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (i in 1..5) {
