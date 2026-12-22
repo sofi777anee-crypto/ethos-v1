@@ -981,6 +981,7 @@
       </button>
     </div>
     <div class="sheet-body">
+      <div id="sch-jobs-list"></div>
       <label class="form-lbl">Title</label>
       <input class="card-input" id="sch-title" placeholder="Enter scheduled task title..." oninput="updateScheduleSaveState()" />
 
@@ -1936,13 +1937,86 @@
     }
     function closeFilesPage() { document.getElementById("files-page").classList.remove("open"); }
 
-    function openSchedulePage() {
+    async function openSchedulePage() {
       const sel = document.getElementById("sch-project");
       sel.innerHTML = `<option value="">None</option>` + projectsList.map(p => `<option value="${p}">${p}</option>`).join("");
+      const save = document.getElementById("sch-save-btn");
+      delete save.dataset.editId;
+      save.textContent = "Save";
+      document.getElementById("sch-title").value = "";
+      document.getElementById("sch-prompt").value = "";
+      document.getElementById("sch-rec").value = "daily";
+      document.getElementById("sch-time").value = "08:00";
+      document.getElementById("sch-never").checked = true;
+      document.getElementById("sch-skip").checked = false;
       document.getElementById("schedule-page").classList.add("open");
+      await refreshScheduledJobs();
       updateScheduleSaveState();
     }
     function closeSchedulePage() { document.getElementById("schedule-page").classList.remove("open"); }
+    async function refreshScheduledJobs() {
+      const list = document.getElementById("sch-jobs-list");
+      if (!list) return;
+      try {
+        const response = await fetch("/api/cron");
+        if (!response.ok) throw new Error("Could not load scheduled tasks");
+        const { jobs = [] } = await response.json();
+        list.innerHTML = jobs.length ? `<label class="form-lbl">Scheduled tasks</label>${jobs.map(job => {
+          const id = String(job.job_id || "");
+          const safeId = JSON.stringify(id);
+          const next = job.next_run_iso ? new Date(job.next_run_iso).toLocaleString() : "—";
+          return `<div class="card-group" style="padding:12px;margin-bottom:10px;">
+            <div class="card-row"><strong>${escapeHtml(job.name || "Scheduled task")}</strong><span>${job.enabled ? "Enabled" : "Paused"}</span></div>
+            <div style="color:var(--muted);font-size:12px;padding:4px 12px;">${escapeHtml(job.recurrence || "interval")} · ${escapeHtml(job.time || "—")} · ${escapeHtml(job.timezone || "UTC")}</div>
+            <div style="color:var(--muted);font-size:12px;padding:4px 12px;">Next run: ${escapeHtml(next)}</div>
+            <div style="color:var(--muted);font-size:12px;padding:4px 12px;">${escapeHtml(job.last_status || "pending")}</div>
+            <div class="card-row" style="justify-content:flex-end;gap:8px;">
+              <button class="dtab" onclick="toggleScheduledTask(${safeId},${!job.enabled})">${job.enabled ? "Pause" : "Enable"}</button>
+              <button class="dtab" onclick="editScheduledTask(${safeId})">Edit</button>
+              <button class="dtab" onclick="deleteScheduledTask(${safeId})">Delete</button>
+            </div>
+          </div>`;
+        }).join("")}` : `<div class="empty-files">No scheduled tasks yet</div>`;
+      } catch (error) {
+        list.innerHTML = `<div class="empty-files">Could not load scheduled tasks</div>`;
+      }
+    }
+    async function manageScheduledTask(id, body) {
+      const response = await fetch(`/api/cron/${encodeURIComponent(id)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not update scheduled task");
+      await refreshScheduledJobs();
+      return data;
+    }
+    async function toggleScheduledTask(id, enabled) {
+      try { await manageScheduledTask(id, { action: "toggle", enabled }); showToast(enabled ? "Scheduled task enabled" : "Scheduled task paused"); }
+      catch (error) { showToast(error.message); }
+    }
+    async function deleteScheduledTask(id) {
+      if (!window.confirm("Delete this scheduled task?")) return;
+      try { await manageScheduledTask(id, { action: "delete" }); showToast("Scheduled task deleted"); }
+      catch (error) { showToast(error.message); }
+    }
+    async function editScheduledTask(id) {
+      try {
+        const response = await fetch("/api/cron");
+        const { jobs = [] } = await response.json();
+        const job = jobs.find(item => item.job_id === id);
+        if (!job) throw new Error("Scheduled task not found");
+        const set = (key, value) => { const element = document.getElementById(key); if (element) element.value = value ?? ""; };
+        document.getElementById("sch-title").value = job.name || "";
+        document.getElementById("sch-prompt").value = job.prompt || "";
+        set("sch-rec", job.recurrence || "daily"); set("sch-time", job.time || "08:00");
+        document.getElementById("sch-never").checked = job.never_ends !== false;
+        document.getElementById("sch-skip").checked = !!job.skip_confirmations;
+        set("sch-project", job.project || "");
+        document.getElementById("sch-save-btn").dataset.editId = id;
+        document.getElementById("sch-save-btn").textContent = "Update task";
+        updateScheduleSaveState();
+      } catch (error) { showToast(error.message); }
+    }
     function updateScheduleSaveState() {
       const ok = document.getElementById("sch-prompt").value.trim().length > 0;
       document.getElementById("sch-save-btn").classList.toggle("ready", ok);
@@ -1951,21 +2025,31 @@
       const name = document.getElementById("sch-title").value.trim() || "Scheduled Task";
       const prompt = document.getElementById("sch-prompt").value.trim();
       if (!prompt) { showToast("Please enter a prompt"); return; }
-      await fetch("/api/cron", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const btn = document.getElementById("sch-save-btn");
+      const editId = btn.dataset.editId;
+      try {
+        const response = await fetch(editId ? `/api/cron/${encodeURIComponent(editId)}` : "/api/cron", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+          ...(editId ? {} : {}),
           name,
           prompt,
           recurrence: document.getElementById("sch-rec").value,
           time: document.getElementById("sch-time").value,
           never_ends: document.getElementById("sch-never").checked,
           skip_confirmations: document.getElementById("sch-skip").checked,
-          project: document.getElementById("sch-project").value
-        })
-      });
-      closeSchedulePage();
-      showToast("Scheduled task saved");
+          project: document.getElementById("sch-project").value,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+          })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Could not save scheduled task");
+        delete btn.dataset.editId; btn.textContent = "Save";
+        await refreshScheduledJobs();
+        closeSchedulePage();
+        showToast(editId ? "Scheduled task updated" : "Scheduled task saved");
+      } catch (error) { showToast(error.message); }
     }
 
     async function refreshSessionMeta() {
@@ -4283,6 +4367,13 @@
       "Account": "الحساب", "Activity & Alerts": "النشاط والتنبيهات", "Add connector": "إضافة موصل",
       "Add Knowledge": "إضافة معرفة", "Add project": "إضافة مشروع", "Add term": "إضافة مصطلح",
       "All Tasks": "كل المهام", "Appearance": "المظهر", "Apply": "تطبيق", "Approved senders": "المرسلون المعتمدون",
+      "Scheduled task": "مهمة مجدولة", "New Scheduled Task": "مهمة مجدولة جديدة", "Next run": "التشغيل التالي",
+      "Enabled": "مفعّلة", "Paused": "متوقفة مؤقتًا", "Enable": "تفعيل", "Pause": "إيقاف مؤقت",
+      "Edit": "تعديل", "No scheduled tasks yet": "لا توجد مهام مجدولة بعد", "Could not load scheduled tasks": "تعذر تحميل المهام المجدولة",
+      "Delete this scheduled task?": "هل تريد حذف هذه المهمة المجدولة؟", "Scheduled task saved": "تم حفظ المهمة المجدولة",
+      "Scheduled task updated": "تم تحديث المهمة المجدولة", "Scheduled task deleted": "تم حذف المهمة المجدولة",
+      "Scheduled task enabled": "تم تفعيل المهمة المجدولة", "Scheduled task paused": "تم إيقاف المهمة المجدولة مؤقتًا",
+      "Daily": "يوميًا", "Hourly": "كل ساعة", "Weekly": "أسبوعيًا",
       "Archive": "أرشفة", "Back": "رجوع", "Budget limit": "حد الميزانية", "Cancel": "إلغاء",
       "Change Password": "تغيير كلمة المرور", "Clear all cookies": "مسح جميع ملفات تعريف الارتباط",
       "Clear cache": "مسح ذاكرة التخزين المؤقت", "Close": "إغلاق", "Cloud Browser": "المتصفح السحابي",

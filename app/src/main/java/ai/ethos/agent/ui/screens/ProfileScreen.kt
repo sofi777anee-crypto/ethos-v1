@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import ai.ethos.agent.data.arr
 import ai.ethos.agent.data.bool
+import ai.ethos.agent.data.int
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import ai.ethos.agent.ui.EthosUiState
@@ -137,6 +138,9 @@ fun ProfileScreen(
     onClearBrowserCookies: () -> Unit,
     onClearCache: () -> Unit,
     onCreateScheduledTask: (String, String, String, String) -> Unit,
+    onUpdateScheduledTask: (JsonObject, String, String, String, String, Int) -> Unit,
+    onToggleScheduledTask: (JsonObject) -> Unit,
+    onDeleteScheduledTask: (JsonObject) -> Unit,
     onComingSoon: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
@@ -153,6 +157,7 @@ fun ProfileScreen(
     var budgetDialog by remember { mutableStateOf(false) }
     var mailTaskDialog by remember { mutableStateOf(false) }
     var scheduledTaskDialog by remember { mutableStateOf(false) }
+    var editingScheduledTask by remember { mutableStateOf<JsonObject?>(null) }
     var passwordDialog by remember { mutableStateOf(false) }
     var modelDialog by remember { mutableStateOf(false) }
     var projectDialog by remember { mutableStateOf(false) }
@@ -315,7 +320,10 @@ fun ProfileScreen(
                 onSetCloudPersist = onSetCloudPersist,
                 onClearBrowserCookies = onClearBrowserCookies,
                 onRunDataControl = onRunDataControl,
-                onCreateScheduledTask = { scheduledTaskDialog = true },
+                onCreateScheduledTask = { editingScheduledTask = null; scheduledTaskDialog = true },
+                onEditScheduledTask = { editingScheduledTask = it; scheduledTaskDialog = true },
+                onToggleScheduledTask = onToggleScheduledTask,
+                onDeleteScheduledTask = onDeleteScheduledTask,
                 onCreateProject = { projectDialog = true },
                 onDeleteProject = onDeleteProject,
             )
@@ -384,10 +392,14 @@ fun ProfileScreen(
         mailTaskDialog = false; onTriggerMail(subject, body)
     }
     if (scheduledTaskDialog) ScheduledTaskDialog(
+        initial = editingScheduledTask,
         onDismiss = { scheduledTaskDialog = false },
         onCreate = { name, prompt, recurrence, time ->
             scheduledTaskDialog = false
-            onCreateScheduledTask(name, prompt, recurrence, time)
+            val existing = editingScheduledTask
+            if (existing == null) onCreateScheduledTask(name, prompt, recurrence, time)
+            else onUpdateScheduledTask(existing, name, prompt, recurrence, time, existing.int("weekday"))
+            editingScheduledTask = null
         },
     )
 }
@@ -429,6 +441,9 @@ private fun ColumnScope.ProfileSubpage(
     onClearBrowserCookies: () -> Unit,
     onRunDataControl: (String, String, String) -> Unit,
     onCreateScheduledTask: () -> Unit,
+    onEditScheduledTask: (JsonObject) -> Unit,
+    onToggleScheduledTask: (JsonObject) -> Unit,
+    onDeleteScheduledTask: (JsonObject) -> Unit,
     onCreateProject: () -> Unit,
     onDeleteProject: (String) -> Unit,
 ) {
@@ -617,8 +632,22 @@ private fun ColumnScope.ProfileSubpage(
                 if (state.cronJobs.isEmpty()) EmptyMessage(ethosUiText("No scheduled tasks yet"))
                 state.cronJobs.forEach { job ->
                     CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
-                        Text(job.str("name").ifBlank { "Scheduled task" }, color = colors.text, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(job.str("name").ifBlank { "Scheduled task" }, color = colors.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(ethosUiText(if (job.bool("enabled")) "Enabled" else "Paused"), color = if (job.bool("enabled")) colors.green else colors.muted, fontSize = 12.sp)
+                        }
                         Text(job.str("prompt"), color = colors.muted, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            scheduleSummary(job),
+                            color = colors.muted,
+                            fontSize = 12.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                            SmallActionInline(if (job.bool("enabled")) "Pause" else "Enable") { onToggleScheduledTask(job) }
+                            SmallActionInline("Edit") { onEditScheduledTask(job) }
+                            SmallActionInline("Delete") { onDeleteScheduledTask(job) }
+                        }
                     }
                 }
                 SmallAction(ethosUiText("+ New scheduled task"), onCreateScheduledTask)
@@ -963,14 +992,15 @@ private fun TwoFieldDialog(
 
 @Composable
 private fun ScheduledTaskDialog(
+    initial: JsonObject? = null,
     onDismiss: () -> Unit,
     onCreate: (String, String, String, String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
-    var name by remember { mutableStateOf("") }
-    var prompt by remember { mutableStateOf("") }
-    var recurrence by remember { mutableStateOf("daily") }
-    var time by remember { mutableStateOf("08:00") }
+    var name by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("name").orEmpty()) }
+    var prompt by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("prompt").orEmpty()) }
+    var recurrence by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("recurrence").orEmpty().ifBlank { "daily" }) }
+    var time by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("time").orEmpty().ifBlank { "08:00" }) }
     val frequencies = listOf("daily" to "Daily", "weekly" to "Weekly", "hourly" to "Hourly")
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -1030,6 +1060,15 @@ private fun SmallActionInline(text: String, onClick: () -> Unit) {
     val colors = LocalEthosColors.current
     Text(ethosUiText(text), color = colors.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp))
+}
+
+private fun scheduleSummary(job: JsonObject): String {
+    val recurrence = job.str("recurrence").ifBlank { "interval" }
+    val time = job.str("time").ifBlank { "—" }
+    val timezone = job.str("timezone").ifBlank { "UTC" }
+    val next = job.str("next_run_iso").replace('T', ' ').substringBefore('.')
+    return listOf(ethosUiText(recurrence.replaceFirstChar { it.uppercase() }), time, timezone, if (next.isBlank()) "" else "${ethosUiText("Next")}: $next")
+        .filter(String::isNotBlank).joinToString(" · ")
 }
 
 @Composable

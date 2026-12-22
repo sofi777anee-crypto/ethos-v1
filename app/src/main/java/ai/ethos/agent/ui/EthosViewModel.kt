@@ -891,6 +891,59 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateScheduledTask(job: JsonObject, name: String, prompt: String, recurrence: String, time: String, weekday: Int = -1) {
+        val jobId = job.str("job_id")
+        if (jobId.isBlank() || prompt.trim().isBlank()) {
+            showToast("Please enter a prompt")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true) }
+            try {
+                api.updateScheduledTask(
+                    jobId = jobId,
+                    name = name,
+                    prompt = prompt,
+                    recurrence = recurrence,
+                    time = time,
+                    weekday = weekday,
+                    timezone = job.str("timezone").ifBlank { java.util.TimeZone.getDefault().id },
+                )
+                val data = api.cron()
+                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                _uiState.update { it.copy(cronJobs = jobs, subLoading = false, toast = "Scheduled task updated") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, toast = e.message ?: "Could not update task") }
+            }
+        }
+    }
+
+    fun toggleScheduledTask(job: JsonObject) {
+        val jobId = job.str("job_id")
+        if (jobId.isBlank()) return
+        viewModelScope.launch {
+            try {
+                api.toggleScheduledTask(jobId, !job.bool("enabled"))
+                val data = api.cron()
+                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                _uiState.update { it.copy(cronJobs = jobs, toast = if (job.bool("enabled")) "Scheduled task paused" else "Scheduled task enabled") }
+            } catch (e: Exception) { showToast(e.message ?: "Could not update task") }
+        }
+    }
+
+    fun deleteScheduledTask(job: JsonObject) {
+        val jobId = job.str("job_id")
+        if (jobId.isBlank()) return
+        viewModelScope.launch {
+            try {
+                api.deleteScheduledTask(jobId)
+                val data = api.cron()
+                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                _uiState.update { it.copy(cronJobs = jobs, toast = "Scheduled task deleted") }
+            } catch (e: Exception) { showToast(e.message ?: "Could not delete task") }
+        }
+    }
+
     private fun parseMessages(history: JsonObject): List<ChatMessage> {
         return parseChatHistory(history)
     }

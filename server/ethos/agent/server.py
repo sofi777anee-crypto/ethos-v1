@@ -2670,22 +2670,68 @@ def create_http_server(
                 tenant_manager.get_agent_and_lock(tenant_id)[0].session_id = new_id
                 self._send_json(200, {"deleted": deleted, "new_session_id": new_id})
                 return
-            if self.path == "/api/cron":
-                name = str(body.get("name", "مهمة مجدولة")).strip()
-                prompt = str(body.get("prompt", "")).strip()
-                recurrence = str(body.get("recurrence", "daily")).strip()
-                every_min = int(body.get("interval_minutes") or (1440 if recurrence == "daily" else 10080 if recurrence == "weekly" else 60))
-                if not prompt:
-                    self._send_json(400, {"error": "prompt is required"})
-                    return
-                with target_lock:
-                    job = target_agent.cron_scheduler.add_job(name=name, prompt=prompt, interval_minutes=every_min)
-                    job["recurrence"] = recurrence
-                    job["time"] = str(body.get("time", "08:00"))
-                    job["never_ends"] = bool(body.get("never_ends", True))
-                    job["skip_confirmations"] = bool(body.get("skip_confirmations", False))
-                    job["project"] = str(body.get("project", ""))
-                self._send_json(200, {"status": "scheduled", "job": job})
+            if self.path == "/api/cron" or self.path.startswith("/api/cron/"):
+                segments = [segment for segment in self.path.split("/") if segment]
+                job_id = segments[2] if len(segments) == 3 else ""
+                action = str(body.get("action") or ("update" if job_id else "create")).strip().lower()
+                try:
+                    with target_lock:
+                        if action == "create":
+                            name = str(body.get("name", "مهمة مجدولة")).strip()
+                            prompt = str(body.get("prompt", "")).strip()
+                            recurrence = str(body.get("recurrence", "daily")).strip().lower()
+                            every_min = int(body.get("interval_minutes") or (
+                                1440 if recurrence == "daily" else 10080 if recurrence == "weekly" else 60
+                            ))
+                            if not prompt:
+                                self._send_json(400, {"error": "prompt is required"})
+                                return
+                            job = target_agent.cron_scheduler.add_job(
+                                name=name,
+                                prompt=prompt,
+                                interval_minutes=every_min,
+                                run_immediately=bool(body.get("run_immediately", False)),
+                                recurrence=recurrence,
+                                time=str(body.get("time", "08:00")),
+                                timezone_name=str(body.get("timezone") or "UTC"),
+                                weekday=body.get("weekday", -1),
+                                never_ends=bool(body.get("never_ends", True)),
+                                skip_confirmations=bool(body.get("skip_confirmations", False)),
+                                project=str(body.get("project", "")),
+                                run_option=str(body.get("run_option", "same")),
+                                agent=str(body.get("agent", "Ethos")),
+                                sandbox=str(body.get("sandbox", "auto")),
+                            )
+                            self._send_json(201, {"status": "scheduled", "job": job})
+                            return
+                        if not job_id:
+                            job_id = str(body.get("job_id") or "").strip()
+                        if not job_id:
+                            self._send_json(400, {"error": "job_id is required"})
+                            return
+                        if action in {"delete", "remove"}:
+                            deleted = target_agent.cron_scheduler.delete_job(job_id)
+                            if not deleted:
+                                self._send_json(404, {"error": "Scheduled task not found"})
+                                return
+                            self._send_json(200, {"ok": True, "deleted": job_id})
+                            return
+                        if action in {"toggle", "enable", "disable"}:
+                            enabled = action == "enable" if action != "toggle" else bool(body.get("enabled", True))
+                            job = target_agent.cron_scheduler.update_job(
+                                job_id, {"enabled": enabled, "recalculate": False}
+                            )
+                        else:
+                            updates = {key: value for key, value in body.items() if key not in {"action", "job_id"}}
+                            job = target_agent.cron_scheduler.update_job(job_id, updates)
+                        if job is None:
+                            self._send_json(404, {"error": "Scheduled task not found"})
+                            return
+                    self._send_json(200, {"ok": True, "job": job})
+                except (TypeError, ValueError) as exc:
+                    self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"error": _safe_err(exc)})
                 return
             if self.path == "/api/sessions/reset":
                 with target_lock:

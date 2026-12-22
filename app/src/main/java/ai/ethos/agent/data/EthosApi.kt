@@ -283,7 +283,14 @@ class EthosApi(
         executeJson("GET", "/api/cron")
     }
 
-    suspend fun createScheduledTask(name: String, prompt: String, recurrence: String, time: String): JsonObject =
+    suspend fun createScheduledTask(
+        name: String,
+        prompt: String,
+        recurrence: String,
+        time: String,
+        weekday: Int = -1,
+        timezone: String = java.util.TimeZone.getDefault().id,
+    ): JsonObject =
         withContext(Dispatchers.IO) {
             executeJson(
                 "POST",
@@ -293,11 +300,43 @@ class EthosApi(
                     put("prompt", prompt)
                     put("recurrence", recurrence)
                     put("time", time)
+                    put("weekday", weekday)
+                    put("timezone", timezone)
                     put("never_ends", true)
                     put("skip_confirmations", false)
                 },
             )
         }
+
+    suspend fun updateScheduledTask(
+        jobId: String,
+        name: String,
+        prompt: String,
+        recurrence: String,
+        time: String,
+        weekday: Int,
+        timezone: String = java.util.TimeZone.getDefault().id,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/cron/$jobId", buildJsonObject {
+            put("name", name)
+            put("prompt", prompt)
+            put("recurrence", recurrence)
+            put("time", time)
+            put("weekday", weekday)
+            put("timezone", timezone)
+        })
+    }
+
+    suspend fun toggleScheduledTask(jobId: String, enabled: Boolean): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/cron/$jobId", buildJsonObject {
+            put("action", "toggle")
+            put("enabled", enabled)
+        })
+    }
+
+    suspend fun deleteScheduledTask(jobId: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/cron/$jobId", buildJsonObject { put("action", "delete") })
+    }
 
     suspend fun files(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/files")

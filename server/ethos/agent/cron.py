@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 import uuid
+from zoneinfo import ZoneInfo
 
 
 @dataclass
@@ -20,6 +21,16 @@ class ScheduledJob:
     enabled: bool = True
     last_status: str = "pending"
     last_result_preview: str = ""
+    recurrence: str = "interval"
+    time: str = ""
+    timezone: str = "UTC"
+    weekday: int = -1
+    never_ends: bool = True
+    skip_confirmations: bool = False
+    project: str = ""
+    run_option: str = "same"
+    agent: str = "Ethos"
+    sandbox: str = "auto"
 
 
 class CronScheduler:
@@ -27,59 +38,230 @@ class CronScheduler:
 
     def __init__(self, jobs_file: Path) -> None:
         self.jobs_file = jobs_file.resolve()
+        self._lock = threading.RLock()
         self.jobs_file.parent.mkdir(parents=True, exist_ok=True)
         if not self.jobs_file.exists():
             self.jobs_file.write_text("[]", encoding="utf-8")
 
+    @staticmethod
+    def _job_from_dict(item: Dict[str, Any]) -> ScheduledJob:
+        """Load old jobs while tolerating fields added by newer clients."""
+        fields = {field for field in ScheduledJob.__dataclass_fields__}
+        values = {key: value for key, value in item.items() if key in fields}
+        values.setdefault("recurrence", "interval")
+        values.setdefault("time", "")
+        values.setdefault("timezone", "UTC")
+        values.setdefault("weekday", -1)
+        values["interval_minutes"] = max(1, int(values.get("interval_minutes", 60)))
+        values["weekday"] = int(values.get("weekday", -1))
+        return ScheduledJob(**values)
+
     def _load(self) -> List[ScheduledJob]:
-        raw = json.loads(self.jobs_file.read_text(encoding="utf-8"))
-        return [ScheduledJob(**item) for item in raw]
+        try:
+            raw = json.loads(self.jobs_file.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return []
+        return [self._job_from_dict(item) for item in raw if isinstance(item, dict)]
 
     def _save(self, jobs: List[ScheduledJob]) -> None:
-        self.jobs_file.write_text(
-            json.dumps([asdict(j) for j in jobs], ensure_ascii=False, indent=2),
+        payload = json.dumps([asdict(j) for j in jobs], ensure_ascii=False, indent=2)
+        temporary = self.jobs_file.with_suffix(self.jobs_file.suffix + ".tmp")
+        temporary.write_text(
+            payload,
             encoding="utf-8",
         )
+        temporary.replace(self.jobs_file)
 
-    def add_job(self, name: str, prompt: str, interval_minutes: int = 60, run_immediately: bool = False) -> Dict[str, Any]:
-        jobs = self._load()
-        now = datetime.now(timezone.utc)
-        next_run = now if run_immediately else now + timedelta(minutes=max(1, interval_minutes))
-        job = ScheduledJob(
-            job_id=uuid.uuid4().hex[:8],
-            name=name.strip(),
-            prompt=prompt.strip(),
-            interval_minutes=max(1, interval_minutes),
-            next_run_iso=next_run.isoformat(),
-        )
-        jobs.append(job)
+    @staticmethod
+    def _normalized_recurrence(value: str) -> str:
+        value = str(value or "interval").strip().lower()
+        return value if value in {"hourly", "daily", "weekly", "interval"} else "daily"
+
+    @staticmethod
+    def _clock(value: str) -> tuple[int, int]:
+        try:
+            hour, minute = (int(part) for part in str(value or "08:00").split(":", 1))
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return hour, minute
+        except (TypeError, ValueError):
+            pass
+        return 8, 0
+
+    @classmethod
+    def _next_run_for(cls, job: ScheduledJob, now: datetime) -> datetime:
+        recurrence = cls._normalized_recurrence(job.recurrence)
+        if recurrence == "interval":
+            return now + timedelta(minutes=max(1, job.interval_minutes))
+        try:
+            local_now = now.astimezone(ZoneInfo(job.timezone or "UTC"))
+        except (KeyError, ValueError):
+            job.timezone = "UTC"
+            local_now = now.astimezone(timezone.utc)
+        hour, minute = cls._clock(job.time)
+        candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if recurrence == "hourly":
+            if candidate <= local_now:
+                candidate += timedelta(hours=1)
+        elif recurrence == "daily":
+            if candidate <= local_now:
+                candidate += timedelta(days=1)
+        else:
+            weekday = job.weekday if 0 <= job.weekday <= 6 else local_now.weekday()
+            candidate += timedelta(days=(weekday - local_now.weekday()) % 7)
+            if candidate <= local_now:
+                candidate += timedelta(days=7)
+        return candidate.astimezone(timezone.utc)
+
+    def _save_locked(self, jobs: List[ScheduledJob]) -> None:
         self._save(jobs)
-        return asdict(job)
+
+    def add_job(
+        self,
+        name: str,
+        prompt: str,
+        interval_minutes: int = 60,
+        run_immediately: bool = False,
+        recurrence: str = "interval",
+        time: str = "",
+        timezone_name: str = "UTC",
+        weekday: int = -1,
+        never_ends: bool = True,
+        skip_confirmations: bool = False,
+        project: str = "",
+        run_option: str = "same",
+        agent: str = "Ethos",
+        sandbox: str = "auto",
+    ) -> Dict[str, Any]:
+        recurrence = self._normalized_recurrence(recurrence)
+        try:
+            ZoneInfo(timezone_name or "UTC")
+        except (KeyError, ValueError):
+            timezone_name = "UTC"
+        try:
+            weekday = int(weekday)
+        except (TypeError, ValueError):
+            weekday = -1
+        weekday = weekday if 0 <= weekday <= 6 else -1
+        interval_minutes = max(1, int(interval_minutes))
+        with self._lock:
+            jobs = self._load()
+            now = datetime.now(timezone.utc)
+            job = ScheduledJob(
+                job_id=uuid.uuid4().hex[:8],
+                name=name.strip() or "Scheduled task",
+                prompt=prompt.strip(),
+                interval_minutes=interval_minutes,
+                next_run_iso=now.isoformat(),
+                recurrence=recurrence,
+                time=time or "08:00",
+                timezone=timezone_name or "UTC",
+                weekday=weekday,
+                never_ends=bool(never_ends),
+                skip_confirmations=bool(skip_confirmations),
+                project=str(project or ""),
+                run_option=str(run_option or "same"),
+                agent=str(agent or "Ethos"),
+                sandbox=str(sandbox or "auto"),
+            )
+            if not run_immediately:
+                job.next_run_iso = self._next_run_for(job, now).isoformat()
+            jobs.append(job)
+            self._save_locked(jobs)
+            return asdict(job)
 
     def list_jobs(self) -> List[Dict[str, Any]]:
-        return [asdict(j) for j in self._load()]
+        with self._lock:
+            return [asdict(j) for j in self._load()]
+
+    def update_job(self, job_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            jobs = self._load()
+            job = next((item for item in jobs if item.job_id == job_id), None)
+            if job is None:
+                return None
+            if "name" in updates:
+                job.name = str(updates["name"]).strip() or job.name
+            if "prompt" in updates:
+                prompt = str(updates["prompt"]).strip()
+                if prompt:
+                    job.prompt = prompt
+            if "interval_minutes" in updates and updates["interval_minutes"] is not None:
+                job.interval_minutes = max(1, int(updates["interval_minutes"]))
+            if "recurrence" in updates:
+                job.recurrence = self._normalized_recurrence(updates["recurrence"])
+            if "time" in updates:
+                job.time = str(updates["time"] or "08:00")
+            if "timezone" in updates:
+                try:
+                    ZoneInfo(str(updates["timezone"] or "UTC"))
+                    job.timezone = str(updates["timezone"] or "UTC")
+                except (KeyError, ValueError):
+                    job.timezone = "UTC"
+            if "weekday" in updates:
+                try:
+                    weekday = int(updates["weekday"])
+                    job.weekday = weekday if 0 <= weekday <= 6 else -1
+                except (TypeError, ValueError):
+                    job.weekday = -1
+            if "enabled" in updates:
+                job.enabled = bool(updates["enabled"])
+            for field in ("never_ends", "skip_confirmations"):
+                if field in updates:
+                    setattr(job, field, bool(updates[field]))
+            for field in ("project", "run_option", "agent", "sandbox"):
+                if field in updates:
+                    setattr(job, field, str(updates[field] or ""))
+            if "recalculate" not in updates or bool(updates.get("recalculate", True)):
+                job.next_run_iso = self._next_run_for(job, datetime.now(timezone.utc)).isoformat()
+            self._save_locked(jobs)
+            return asdict(job)
+
+    def delete_job(self, job_id: str) -> bool:
+        with self._lock:
+            jobs = self._load()
+            remaining = [job for job in jobs if job.job_id != job_id]
+            if len(remaining) == len(jobs):
+                return False
+            self._save_locked(remaining)
+            return True
 
     def run_due_jobs(self, runner_fn: Callable[[str], str]) -> List[Dict[str, Any]]:
-        jobs = self._load()
-        now = datetime.now(timezone.utc)
         executed: List[Dict[str, Any]] = []
-
-        for job in jobs:
-            if not job.enabled:
-                continue
-            due_at = datetime.fromisoformat(job.next_run_iso)
-            if due_at <= now:
-                try:
-                    output = runner_fn(job.prompt)
-                    job.last_status = "success"
-                    job.last_result_preview = output[:300]
-                except Exception as exc:
-                    job.last_status = f"error: {exc}"
-                    job.last_result_preview = ""
-                job.next_run_iso = (now + timedelta(minutes=job.interval_minutes)).isoformat()
-                executed.append(asdict(job))
-
-        self._save(jobs)
+        while True:
+            with self._lock:
+                jobs = self._load()
+                now = datetime.now(timezone.utc)
+                job = next(
+                    (
+                        item for item in jobs
+                        if item.enabled and datetime.fromisoformat(item.next_run_iso) <= now
+                    ),
+                    None,
+                )
+                if job is None:
+                    break
+                job.next_run_iso = self._next_run_for(job, now).isoformat()
+                job.last_status = "running"
+                self._save_locked(jobs)
+                job_id = job.job_id
+                prompt = job.prompt
+            try:
+                output = runner_fn(prompt)
+                status = "success"
+                preview = str(output)[:300]
+            except Exception as exc:
+                status = f"error: {exc}"
+                preview = ""
+            with self._lock:
+                jobs = self._load()
+                updated = next((item for item in jobs if item.job_id == job_id), None)
+                if updated is not None:
+                    updated.last_status = status
+                    updated.last_result_preview = preview
+                    if not updated.never_ends:
+                        updated.enabled = False
+                    executed.append(asdict(updated))
+                    self._save_locked(jobs)
         return executed
 
 
