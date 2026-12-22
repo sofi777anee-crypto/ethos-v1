@@ -6,6 +6,22 @@ The app is a native Kotlin/Jetpack Compose client for the existing Ethos Python
 server. The server remains the source of truth for accounts, conversations,
 profile state, usage, files and agent execution.
 
+## Source layout
+
+This Git repository tracks the Android client and its build configuration. The
+client source is under `app/src/main/java/ai/ethos/agent/`, split into `ui/`,
+`data/` and `runtime/`. Android resources are under `app/src/main/res/`, and the
+ARM64 PRoot libraries are under `app/src/main/jniLibs/arm64-v8a/`.
+
+The local runtime's Python payload is `app/src/main/assets/ethos-server.zip`.
+Within the archive, `ethos/agent/` contains the server and agent modules,
+`ethos/main.py` is the package entry point, and `ethos/web/index.html` is the
+web UI. These are bundled payload files, not separately tracked server and web
+source directories in this repository. When updating the server or web UI,
+refresh the archive from the corresponding Ethos sources so the local runtime
+and remote deployment use matching code. The Ubuntu filesystem is intentionally
+absent from Git; the local runtime downloads it during first-time setup.
+
 ## Server modes
 
 - **Remote:** use the configured server URL. HTTPS is recommended; HTTP is
