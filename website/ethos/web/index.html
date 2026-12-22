@@ -1971,6 +1971,7 @@
             <div style="color:var(--muted);font-size:12px;padding:4px 12px;">Next run: ${escapeHtml(next)}</div>
             <div style="color:var(--muted);font-size:12px;padding:4px 12px;">${escapeHtml(job.last_status || "pending")}</div>
             <div class="card-row" style="justify-content:flex-end;gap:8px;">
+              ${job.last_session_id ? `<button class="dtab" onclick="switchToSession(${JSON.stringify(String(job.last_session_id))})">View result</button>` : ""}
               <button class="dtab" onclick="toggleScheduledTask(${safeId},${!job.enabled})">${job.enabled ? "Pause" : "Enable"}</button>
               <button class="dtab" onclick="editScheduledTask(${safeId})">Edit</button>
               <button class="dtab" onclick="deleteScheduledTask(${safeId})">Delete</button>
@@ -4373,6 +4374,7 @@
       "Delete this scheduled task?": "هل تريد حذف هذه المهمة المجدولة؟", "Scheduled task saved": "تم حفظ المهمة المجدولة",
       "Scheduled task updated": "تم تحديث المهمة المجدولة", "Scheduled task deleted": "تم حذف المهمة المجدولة",
       "Scheduled task enabled": "تم تفعيل المهمة المجدولة", "Scheduled task paused": "تم إيقاف المهمة المجدولة مؤقتًا",
+      "View result": "عرض النتيجة",
       "Daily": "يوميًا", "Hourly": "كل ساعة", "Weekly": "أسبوعيًا",
       "Archive": "أرشفة", "Back": "رجوع", "Budget limit": "حد الميزانية", "Cancel": "إلغاء",
       "Change Password": "تغيير كلمة المرور", "Clear all cookies": "مسح جميع ملفات تعريف الارتباط",

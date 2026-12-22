@@ -141,6 +141,7 @@ fun ProfileScreen(
     onUpdateScheduledTask: (JsonObject, String, String, String, String, Int) -> Unit,
     onToggleScheduledTask: (JsonObject) -> Unit,
     onDeleteScheduledTask: (JsonObject) -> Unit,
+    onOpenScheduledResult: (String, String) -> Unit,
     onComingSoon: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
@@ -324,6 +325,7 @@ fun ProfileScreen(
                 onEditScheduledTask = { editingScheduledTask = it; scheduledTaskDialog = true },
                 onToggleScheduledTask = onToggleScheduledTask,
                 onDeleteScheduledTask = onDeleteScheduledTask,
+                onOpenScheduledResult = onOpenScheduledResult,
                 onCreateProject = { projectDialog = true },
                 onDeleteProject = onDeleteProject,
             )
@@ -444,6 +446,7 @@ private fun ColumnScope.ProfileSubpage(
     onEditScheduledTask: (JsonObject) -> Unit,
     onToggleScheduledTask: (JsonObject) -> Unit,
     onDeleteScheduledTask: (JsonObject) -> Unit,
+    onOpenScheduledResult: (String, String) -> Unit,
     onCreateProject: () -> Unit,
     onDeleteProject: (String) -> Unit,
 ) {
@@ -644,6 +647,11 @@ private fun ColumnScope.ProfileSubpage(
                             fontSize = 12.sp,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                            if (job.str("last_session_id").isNotBlank()) {
+                                SmallActionInline("View result") {
+                                    onOpenScheduledResult(job.str("last_session_id"), job.str("name"))
+                                }
+                            }
                             SmallActionInline(if (job.bool("enabled")) "Pause" else "Enable") { onToggleScheduledTask(job) }
                             SmallActionInline("Edit") { onEditScheduledTask(job) }
                             SmallActionInline("Delete") { onDeleteScheduledTask(job) }

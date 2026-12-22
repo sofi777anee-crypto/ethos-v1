@@ -57,11 +57,14 @@ class CronSchedulerTests(unittest.TestCase):
     def test_due_task_runs_once_when_never_ends_is_false(self):
         job = self.scheduler.add_job("Once", "do work", run_immediately=True, never_ends=False)
         calls = []
-        executed = self.scheduler.run_due_jobs(lambda prompt: calls.append(prompt) or "done")
+        executed = self.scheduler.run_due_jobs(
+            lambda prompt, job: calls.append(prompt) or {"output": "done", "session_id": "session123"}
+        )
         self.assertEqual(calls, ["do work"])
         self.assertEqual(executed[0]["last_status"], "success")
+        self.assertEqual(executed[0]["last_session_id"], "session123")
         self.assertFalse(self.scheduler.list_jobs()[0]["enabled"])
-        self.assertEqual(self.scheduler.run_due_jobs(lambda prompt: "again"), [])
+        self.assertEqual(self.scheduler.run_due_jobs(lambda prompt, job: "again"), [])
 
     def test_loads_legacy_job_schema(self):
         self.scheduler.jobs_file.write_text(json.dumps([{

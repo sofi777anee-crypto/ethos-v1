@@ -31,6 +31,7 @@ class ScheduledJob:
     run_option: str = "same"
     agent: str = "Ethos"
     sandbox: str = "auto"
+    last_session_id: str = ""
 
 
 class CronScheduler:
@@ -225,7 +226,7 @@ class CronScheduler:
             self._save_locked(remaining)
             return True
 
-    def run_due_jobs(self, runner_fn: Callable[[str], str]) -> List[Dict[str, Any]]:
+    def run_due_jobs(self, runner_fn: Callable[[str, Dict[str, Any]], Any]) -> List[Dict[str, Any]]:
         executed: List[Dict[str, Any]] = []
         while True:
             with self._lock:
@@ -245,19 +246,30 @@ class CronScheduler:
                 self._save_locked(jobs)
                 job_id = job.job_id
                 prompt = job.prompt
+                job_payload = asdict(job)
             try:
-                output = runner_fn(prompt)
-                status = "success"
+                run_result = runner_fn(prompt, job_payload)
+                if isinstance(run_result, dict):
+                    output = run_result.get("output", "")
+                    session_id = str(run_result.get("session_id") or "")
+                    failure = str(run_result.get("error") or "")
+                else:
+                    output = run_result
+                    session_id = ""
+                    failure = ""
+                status = f"error: {failure}" if failure else "success"
                 preview = str(output)[:300]
             except Exception as exc:
                 status = f"error: {exc}"
                 preview = ""
+                session_id = ""
             with self._lock:
                 jobs = self._load()
                 updated = next((item for item in jobs if item.job_id == job_id), None)
                 if updated is not None:
                     updated.last_status = status
                     updated.last_result_preview = preview
+                    updated.last_session_id = session_id
                     if not updated.never_ends:
                         updated.enabled = False
                     executed.append(asdict(updated))

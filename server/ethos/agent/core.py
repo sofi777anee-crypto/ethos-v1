@@ -1846,14 +1846,31 @@ class GeneralAIAgent:
 
     def run_due_cron_jobs(self) -> List[Dict[str, Any]]:
         """Executes any scheduled cron jobs that are due."""
-        return self.cron_scheduler.run_due_jobs(
-            lambda prompt: GeneralAIAgent(
+        def run_scheduled_task(prompt: str, job: Dict[str, Any]) -> Dict[str, str]:
+            title = str(job.get("name") or "Scheduled task").strip() or "Scheduled task"
+            session_id = self.session_store.new_session(title=title)
+            scheduled_agent = GeneralAIAgent(
                 config=self.config,
                 llm=self.llm,
                 fallback_llm=self.fallback_llm,
                 _is_subagent=True,
-            ).run(prompt)
-        )
+                session_store=self.session_store,
+                initial_session_id=session_id,
+            )
+            try:
+                output = scheduled_agent.run(prompt)
+                return {"output": output, "session_id": session_id}
+            except Exception as exc:
+                error_message = f"Scheduled task failed: {exc}"
+                self.session_store.log_message(
+                    session_id,
+                    Message(role="assistant", content=error_message),
+                )
+                return {"output": error_message, "session_id": session_id, "error": str(exc)}
+            finally:
+                scheduled_agent.shutdown()
+
+        return self.cron_scheduler.run_due_jobs(run_scheduled_task)
 
     def reset_conversation(self) -> None:
         self.conversation.clear()

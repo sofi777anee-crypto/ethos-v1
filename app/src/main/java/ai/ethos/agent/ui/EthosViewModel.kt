@@ -773,6 +773,14 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openScheduledResult(sessionId: String, title: String) {
+        if (sessionId.isBlank()) {
+            showToast("No scheduled run result yet")
+            return
+        }
+        openTask(TaskSummary(sessionId = sessionId, title = title.ifBlank { "Scheduled task" }))
+    }
+
     fun createNewTask() {
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true, error = null) }
