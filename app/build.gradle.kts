@@ -5,9 +5,22 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val bundledServerAssets = layout.buildDirectory.dir("generated/ethosAssets")
+val packageEthosServer by tasks.registering(Zip::class) {
+    from(rootProject.layout.projectDirectory.dir("server/ethos")) { into("ethos") }
+    from(rootProject.layout.projectDirectory.dir("website/ethos")) { into("ethos") }
+    exclude("**/__pycache__/**", "**/*.pyc")
+    archiveFileName.set("ethos-server.zip")
+    destinationDirectory.set(bundledServerAssets)
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}
+
 android {
     namespace = "ai.ethos.agent"
     compileSdk = 35
+    sourceSets.getByName("main").assets.srcDir(bundledServerAssets)
 
     defaultConfig {
         applicationId = "ai.ethos.agent"
@@ -74,6 +87,10 @@ android {
             keepDebugSymbols += "**/libloader.so"
         }
     }
+}
+
+tasks.named("preBuild") {
+    dependsOn(packageEthosServer)
 }
 
 dependencies {

@@ -1,0 +1,130 @@
+"""Hybrid SQLite FTS5 + Cosine/Overlap Knowledge Base for workspace RAG retrieval."""
+
+from collections import Counter
+import math
+from pathlib import Path
+import re
+import sqlite3
+from typing import Any, Dict, List
+
+
+def _tokenize(text: str) -> List[str]:
+    return re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", (text or "").lower())
+
+
+def _cosine(a: Counter, b: Counter) -> float:
+    if not a or not b:
+        return 0.0
+    common = set(a.keys()) & set(b.keys())
+    num = sum(a[k] * b[k] for k in common)
+    if num == 0:
+        return 0.0
+    den = math.sqrt(sum(v * v for v in a.values())) * math.sqrt(sum(v * v for v in b.values()))
+    return num / den if den else 0.0
+
+
+class KnowledgeBase:
+    """Indexes text, Markdown, code, and JSON files into SQLite FTS5 with overlap chunking & cosine fallback."""
+
+    TEXT_EXTENSIONS = {".txt", ".md", ".py", ".json", ".csv", ".yaml", ".yml", ".html", ".sh"}
+
+    def __init__(self, db_path: Path, workspace_dir: Path) -> None:
+        self.db_path = db_path.resolve()
+        self.workspace_dir = workspace_dir.resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(str(self.db_path))
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks
+                USING fts5(doc_path, chunk_index, content, tokenize='porter unicode61')
+                """
+            )
+            conn.commit()
+
+    def index_text(self, doc_path: str, text: str, chunk_size: int = 800, overlap: int = 120) -> int:
+        step = max(100, chunk_size - max(0, overlap))
+        chunks: List[str] = []
+        i = 0
+        while i < len(text):
+            piece = text[i : i + chunk_size]
+            if piece.strip():
+                chunks.append(piece)
+            if i + chunk_size >= len(text):
+                break
+            i += step
+        with self._connect() as conn:
+            conn.execute("DELETE FROM kb_chunks WHERE doc_path = ?", (doc_path,))
+            for idx, chunk in enumerate(chunks):
+                conn.execute(
+                    "INSERT INTO kb_chunks (doc_path, chunk_index, content) VALUES (?, ?, ?)",
+                    (doc_path, str(idx), chunk),
+                )
+            conn.commit()
+        return len(chunks)
+
+    def index_workspace(self, subdir: str = ".") -> Dict[str, int]:
+        target = (self.workspace_dir / subdir).resolve()
+        if not target.is_relative_to(self.workspace_dir) or not target.exists():
+            return {"files_indexed": 0, "chunks_indexed": 0}
+        files_count = 0
+        chunks_count = 0
+        for p in sorted(target.rglob("*")):
+            if p.is_file() and p.suffix.lower() in self.TEXT_EXTENSIONS:
+                rel = str(p.relative_to(self.workspace_dir))
+                text = p.read_text(encoding="utf-8", errors="replace")
+                if text.strip():
+                    chunks_count += self.index_text(rel, text)
+                    files_count += 1
+        return {"files_indexed": files_count, "chunks_indexed": chunks_count}
+
+    def search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        q = query.strip()
+        if not q:
+            return []
+        results: List[Dict[str, Any]] = []
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT doc_path, chunk_index,
+                           snippet(kb_chunks, 2, '[', ']', '...', 24) AS snippet,
+                           bm25(kb_chunks) AS score
+                    FROM kb_chunks
+                    WHERE kb_chunks MATCH ?
+                    ORDER BY score
+                    LIMIT ?
+                    """,
+                    (q, limit),
+                ).fetchall()
+                results = [dict(r) for r in rows]
+            except sqlite3.OperationalError:
+                results = []
+
+            if not results:
+                q_vec = Counter(_tokenize(q))
+                all_rows = conn.execute("SELECT doc_path, chunk_index, content FROM kb_chunks").fetchall()
+                scored: List[tuple[float, Dict[str, Any]]] = []
+                for r in all_rows:
+                    sim = _cosine(q_vec, Counter(_tokenize(r["content"])))
+                    if sim > 0.0:
+                        scored.append(
+                            (
+                                sim,
+                                {
+                                    "doc_path": r["doc_path"],
+                                    "chunk_index": r["chunk_index"],
+                                    "snippet": r["content"][:260],
+                                    "score": round(sim, 4),
+                                },
+                            )
+                        )
+                scored.sort(key=lambda x: x[0], reverse=True)
+                results = [item for _, item in scored[:limit]]
+        return results

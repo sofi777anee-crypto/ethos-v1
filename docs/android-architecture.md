@@ -8,19 +8,21 @@ profile state, usage, files and agent execution.
 
 ## Source layout
 
-This Git repository tracks the Android client and its build configuration. The
-client source is under `app/src/main/java/ai/ethos/agent/`, split into `ui/`,
-`data/` and `runtime/`. Android resources are under `app/src/main/res/`, and the
-ARM64 PRoot libraries are under `app/src/main/jniLibs/arm64-v8a/`.
+The Android client is under `app/src/main/java/ai/ethos/agent/`, split into
+`ui/`, `data/` and `runtime/`. Android resources are under `app/src/main/res/`,
+and ARM64 PRoot libraries are under `app/src/main/jniLibs/arm64-v8a/`.
 
-The local runtime's Python payload is `app/src/main/assets/ethos-server.zip`.
-Within the archive, `ethos/agent/` contains the server and agent modules,
-`ethos/main.py` is the package entry point, and `ethos/web/index.html` is the
-web UI. These are bundled payload files, not separately tracked server and web
-source directories in this repository. When updating the server or web UI,
-refresh the archive from the corresponding Ethos sources so the local runtime
-and remote deployment use matching code. The Ubuntu filesystem is intentionally
-absent from Git; the local runtime downloads it during first-time setup.
+The source payload is split into `server/ethos/` (Python entry point and agent
+modules) and `website/ethos/web/` (the bundled browser UI). Gradle combines both
+trees into `app/src/main/assets/ethos-server.zip` before `preBuild`; the runtime
+extracts that archive into `/opt/ethos` and starts `main.py`. Edit the source
+trees, not the generated archive. The source marker is advanced with this split
+so already-installed local runtimes extract the rebuilt payload. The Ubuntu
+filesystem is downloaded during first-time setup and is absent from Git.
+
+For a local web preview, run `python3 scripts/run_site.py -- --provider mock
+--backend local --host 127.0.0.1 --port 18181`. It copies the source payload to a
+temporary directory so preview state does not mix with the repository.
 
 ## Server modes
 

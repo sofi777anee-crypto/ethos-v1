@@ -644,7 +644,7 @@ class LocalRuntimeService : Service() {
         private const val RUNTIME_LAYOUT_VERSION = "3"
         private const val CHANNEL_ID = "ethos_local_runtime"
         private const val NOTIFICATION_ID = 2408
-        private const val SERVER_SOURCE_VERSION = "local-runtime-2026-12"
+        private const val SERVER_SOURCE_VERSION = "local-runtime-split-sources-2026-12-22"
         private const val UBUNTU_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         private const val UBUNTU_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz"
         private const val UBUNTU_SHA256 = "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2"

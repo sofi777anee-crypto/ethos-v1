@@ -1,6 +1,7 @@
-# Ethos Agent (Android)
+# Ethos Agent — Android, Python runtime and web UI
 
-Native Android client for the Ethos agent, built with Kotlin and Jetpack Compose.
+Repository for the native Android app and the source payload used by its local
+Python runtime. The Android client is built with Kotlin and Jetpack Compose.
 
 - **Application ID:** `ai.ethos.agent`
 - **Min SDK:** 29 (Android 10)
@@ -10,23 +11,25 @@ Native Android client for the Ethos agent, built with Kotlin and Jetpack Compose
 
 ## Repository map
 
-This repository tracks the Android app and its build configuration. Android
-client source lives under `app/src/main/java/ai/ethos/agent/`:
+The project is split by what runs on each side:
 
-- `ui/` contains Compose navigation, state, chat presentation and screens.
-- `data/` contains the HTTP API client, settings and local credential storage.
-- `runtime/` contains the on-device PRoot/Python runtime service.
+- `app/` is the Android application. Compose screens/state are in
+  `app/src/main/java/ai/ethos/agent/ui/`; networking and settings are in `data/`;
+  the on-device runtime service is in `runtime/`.
 - `app/src/main/jniLibs/arm64-v8a/` contains the ARM64 PRoot support libraries.
-- `app/src/main/assets/ethos-server.zip` is the source payload unpacked by the
-  local runtime. It contains the Python server under `ethos/agent/`, its entry
-  point at `ethos/main.py`, and the bundled web UI at `ethos/web/index.html`.
-- `docs/android-architecture.md` describes how the client, bundled server,
-  remote server and local runtime fit together.
+- `server/ethos/` is the Python server and agent source. Its entry point is
+  `server/ethos/main.py` and the agent modules live in `server/ethos/agent/`.
+- `website/ethos/web/` is the server's bundled browser UI and vendor assets.
+- `app/src/main/assets/ethos-server.zip` is the packaged runtime asset generated
+  from `server/` and `website/` by Gradle before the Android build.
+- `scripts/run_site.py` runs the source server and site in temporary runtime
+  storage, keeping test data out of the tracked source tree.
+- `docs/android-architecture.md` describes the client/server contract and local
+  runtime setup.
 
-The web UI and Python server are bundled inside `ethos-server.zip`; they are not
-separate top-level source trees in this Android repository. Update that archive
-from the corresponding Ethos sources when changing the bundled server or web UI.
-Ubuntu itself is downloaded on first local-runtime setup and is not checked in.
+Edit `server/` and `website/` as the sources of truth. Do not edit the generated
+ZIP by hand. The Ubuntu filesystem is downloaded on first local-runtime setup
+and is not checked in.
 
 ## Build
 
@@ -49,4 +52,4 @@ Local build (requires JDK 17 + Android SDK platform 35):
 See the architecture document for implementation boundaries and setup details.
 
 See [docs/android-architecture.md](docs/android-architecture.md) for the
-client/server contract, source locations and current implementation boundary.
+client/server contract and current implementation boundary.

@@ -1,0 +1,1915 @@
+"""Core ReAct / Tool-Calling loop with prompt-cache stability, telemetry, compression, hooks, and subagents."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import ast
+import json
+import os
+import re
+import threading
+import uuid
+import contextvars
+from pathlib import Path
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+from .backends import ExecutionBackend, LocalLinuxBackend, resolve_execution_backend
+from .cancellation import TurnControl, TurnCancelled, cancellation_scope, check_cancelled, current_control
+from .browser import ChromeBrowser
+from .cache import LLMCache
+from .config import AgentConfig
+from .automations import EventAutomationEngine
+from .design_canvas import DesignCanvasManager
+from .design_importer import DesignToCodeImporter
+from .browser_extension_bridge import BrowserExtensionBridge
+from .connectors_hub import ConnectorsHub
+from .billing_portal import BillingPortalManager
+from .mobile_builder import MobileAppBuilder
+from .project_memory import ProjectMemoryStore
+from .public_preview import PublicPreviewManager
+from .desktop_daemon import DesktopDaemonBridge
+from .game_sandbox import GameSandboxManager
+from .video_timeline import VideoTimelineManager
+from .webapp_host import WebAppHostManager
+from .cron import CronScheduler
+from .critic import CriticVerifier
+from .events import EventBus
+from .context_budget import ContextBudgetManager, prune_tool_output
+from .fts_memory import FTS5MemoryIndex
+from .multi_agent import MultiAgentOrchestrator
+from .google_workspace import GoogleWorkspaceClient
+from .knowledge import KnowledgeBase
+from .llm import BaseLLMProvider, create_llm_provider
+from .memory import ConversationMemory, MarkdownMemoryStore, Message, SessionStore
+from .planner import TaskPlanner
+from .plugins import PluginLoader
+from .policy import ToolPolicy, redact_secrets
+from .rl_export import TrajectoryStore
+from .router import ModelRouter, MultiProviderRouter
+from .scratchpad import SpillManager
+from .search import ParallelDeepSearch
+from .self_improve import SelfImprover
+from .snapshots import SnapshotManager
+from .process_manager import ProcessManager
+from .skills import SkillManager
+from .telemetry import SessionTelemetry
+from .persistent_cache import PersistentToolCache, SemanticQueryCache
+from .tool_cache import CrossSessionToolCache
+from .quality_gate import inspect_markdown_quality, inspect_python_quality, polish_final_output
+from .slash_commands import execute_instant_slash_command, parse_slash_command
+from .ui_verifier import verify_ui_file
+from .tools import ToolRegistry, create_default_registry
+
+_READ_ONLY_TOOLS = frozenset({
+    "calculator", "read_workspace_file", "list_workspace_files", "web_search",
+    "browse_url", "deep_research", "youtube_get_transcript", "media_extract_video_info",
+})
+
+
+
+def classify_user_intent(text: str) -> Dict[str, Any]:
+    """Classifies user intent so the agent balances speed, depth, and tool selection."""
+    t = (text or "").strip().lower()
+    if any(k in t for k in ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "vimeo.com", "فيديو", "يوتيوب", "video", "audio", "transcribe")):
+        return {"intent": "research_and_media", "fast_path": False, "hint": "Extract/transcribe media accurately and summarize key points."}
+    if any(k in t for k in (".py", ".js", ".html", ".json", ".csv", ".pdf", "code", "build", "create", "write", "run", "app", "deploy", "backup", "sandbox", "كود", "ملف", "شغل", "انشئ", "أنشئ", "اصنع", "تطبيق", "موقع", "نسخ", "البيئة", "مساحة العمل", "مساحة التخزين", "المساحة المتاحة", "الموارد المتاحة", "linux", "docker", "systemd", "nginx", "server", "sql", "sqlite", "excel", "xlsx", "pptx", "slides", "email", "skill", "برمج", "خادم", "قاعدة", "أرسل", "ارسل", "ارسم", "صورة", "شعار", "انشر")):
+        return {"intent": "code_and_files", "fast_path": False, "hint": "Execute tools, verify modified files, and deliver concrete outputs."}
+    if any(k in t for k in ("http://", "https://", "search", "research", "analyze", "compare", "ابحث", "بحث", "حلل", "قارن")):
+        return {"intent": "research_and_media", "fast_path": False, "hint": "Synthesize multi-source findings with clear structure and citations."}
+    if t in ("ابدا", "ابدأ", "نفذ", "كمل", "استمر", "نعم", "علمي", "start", "go", "proceed", "do it", "continue", "yes"):
+        return {"intent": "action_followup", "fast_path": False, "hint": "Continue and execute the pending user task using tools immediately."}
+    if len(t) <= 120:
+        return {"intent": "casual_or_qa", "fast_path": True, "hint": "Respond directly, clearly, and concisely without unnecessary tool overhead."}
+    return {"intent": "general_task", "fast_path": False, "hint": "Understand the user's underlying goal and deliver a thorough, structured response."}
+
+
+def _is_fast_conversational_query(text: str) -> bool:
+    return bool(classify_user_intent(text).get("fast_path", False))
+
+
+def _dedupe_intro_text(text: str) -> str:
+    """Drops repeated or near-identical sentences from a streamed intro."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    sentences = [
+        part.strip()
+        for part in re.split(r"(?<=[.!?؟。])(?=\S)|\n+", raw)
+        if part.strip()
+    ]
+    if len(sentences) < 2:
+        return " ".join(raw.split())
+
+    def _normalize(value: str) -> str:
+        value = re.sub(r"[\u064B-\u0652\u0670]", "", value).lower()
+        return value.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"}))
+
+    def _tokens(value: str) -> set:
+        return set(re.findall(r"[\w\u0600-\u06FF]+", _normalize(value)))
+
+    kept: List[str] = []
+    kept_tokens: List[set] = []
+    for sentence in sentences:
+        tokens = _tokens(sentence)
+        duplicate = False
+        if tokens:
+            for previous in kept_tokens:
+                if previous and len(tokens & previous) / len(tokens | previous) >= 0.6:
+                    duplicate = True
+                    break
+        if not duplicate:
+            kept.append(sentence)
+            kept_tokens.append(tokens)
+    return " ".join(kept).strip()
+
+
+_QUOTA_EXHAUSTED_MARKERS = (
+    "daily_limit", "daily limit", "allowance is used up",
+    "quota exceeded", "insufficient_quota", "capacity_limit",
+)
+_QUOTA_COOLDOWN_SECONDS = 3600.0
+
+
+def _is_quota_exhausted_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _QUOTA_EXHAUSTED_MARKERS)
+
+
+def _provider_in_cooldown(provider: BaseLLMProvider) -> bool:
+    return time.monotonic() < float(getattr(provider, "_cooldown_until", 0.0) or 0.0)
+
+class LLMCircuitBreaker:
+    """Thread-safe circuit breaker for primary LLM provider with automatic half-open recovery."""
+
+    def __init__(self, failure_threshold: int = 4, recovery_timeout: float = 30.0) -> None:
+        self.failure_threshold = max(2, int(failure_threshold))
+        self.recovery_timeout = max(1.0, float(recovery_timeout))
+        self._failures = 0
+        self._opened_at: Optional[float] = None
+        self._lock = threading.Lock()
+
+    def is_open(self) -> bool:
+        with self._lock:
+            if self._opened_at is None:
+                return False
+            if (time.monotonic() - self._opened_at) >= self.recovery_timeout:
+                return False
+            return True
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._opened_at = None
+
+    def record_failure(self) -> bool:
+        with self._lock:
+            self._failures += 1
+            if self._failures >= self.failure_threshold:
+                self._opened_at = time.monotonic()
+                return True
+            return False
+
+
+def _is_transient_llm_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("429", "rate limit", "timeout", "timed out", "502", "503", "504", "temporarily unavailable", "connection reset"))
+
+
+def _is_service_unavailable_error(exc: Exception) -> bool:
+    code = getattr(exc, "status_code", None)
+    if code is None:
+        code = getattr(exc, "code", None)
+    if code in (502, 503, 504):
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "502", "503", "504",
+            "service unavailable", "service temporarily unavailable",
+            "bad gateway", "gateway timeout", "temporarily unavailable",
+        )
+    )
+
+
+def _is_request_timeout_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return isinstance(exc, TimeoutError) or any(
+        token in msg for token in ("timeout", "timed out", "read timed out")
+    )
+
+
+_JARVIS_FALLBACK_MODELS = ("gpt-6-astra", "gpt-6.3-astra")
+
+class GeneralAIAgent:
+    """Hermes-class general AI agent with closed learning loop, subagents, cron, MCP, Linux, and Chrome."""
+
+    def __init__(
+        self,
+        config: Optional[AgentConfig] = None,
+        llm: Optional[BaseLLMProvider] = None,
+        fallback_llm: Optional[BaseLLMProvider] = None,
+        tools: Optional[ToolRegistry] = None,
+        on_tool_call: Optional[Callable[[str, dict], None]] = None,
+        on_tool_result: Optional[Callable[[str, str], None]] = None,
+        execution_backend: Optional[ExecutionBackend] = None,
+        policy: Optional[ToolPolicy] = None,
+        model_router: Optional[ModelRouter] = None,
+        multi_router: Optional[MultiProviderRouter] = None,
+        _is_subagent: bool = False,
+        session_store: Optional[SessionStore] = None,
+        initial_session_id: str = "",
+    ) -> None:
+        self.config = config or AgentConfig()
+        self.config.ensure_directories()
+        self._is_subagent = _is_subagent
+        self._controls = {}
+        self._controls_lock = threading.Lock()
+
+        self.memory_store = MarkdownMemoryStore(self.config.memories_dir)
+        self.session_store = session_store or SessionStore(self.config.sessions_db_path)
+        self.session_id = initial_session_id or self.session_store.new_session(title="subagent" if _is_subagent else "interactive")
+        self.skill_manager = SkillManager(self.config.skills_dir)
+        self.cron_scheduler = CronScheduler(self.config.jobs_file)
+        self.automation_engine = EventAutomationEngine(self.config.data_dir / "automations.json")
+        app_prefix = f"/apps/{self.session_id}/" if self.config.conversation_isolated else "/apps/"
+        self.webapp_host = WebAppHostManager(self.config.workspace_dir, self.config.data_dir, route_prefix=app_prefix)
+        self.public_previews = PublicPreviewManager(self.config.workspace_dir, self.config.data_dir)
+        self.design_canvas = DesignCanvasManager(self.config.workspace_dir, self.config.data_dir)
+        self.design_importer = DesignToCodeImporter(self.config.workspace_dir, webapp_host=self.webapp_host, design_canvas=self.design_canvas)
+        self.desktop_daemon = DesktopDaemonBridge(self.config.data_dir)
+        self.browser_ext_bridge = BrowserExtensionBridge(self.config.data_dir)
+        self.connectors_hub = ConnectorsHub(self.config.data_dir)
+        self.project_memory = ProjectMemoryStore(self.config.data_dir)
+        self.mobile_builder = MobileAppBuilder(self.config.workspace_dir, self.config.data_dir, webapp_host=self.webapp_host)
+        self.billing_portal = BillingPortalManager(self.config.data_dir)
+        self.video_timeline = VideoTimelineManager(self.config.workspace_dir, self.config.data_dir)
+        game_prefix = f"/games/{self.session_id}/" if self.config.conversation_isolated else "/games/"
+        self.game_sandbox = GameSandboxManager(self.config.workspace_dir, self.config.data_dir, route_prefix=game_prefix)
+        self._in_automation = False
+        self.telemetry = SessionTelemetry(persistence_path=self.config.data_dir / f"usage_{self.session_id}.json")
+        self.subagent_runs: List[Dict[str, Any]] = []
+        self.on_progress_note: Optional[Callable[[str], None]] = None
+        self.on_intro_token: Optional[Callable[[str], None]] = None
+        self.on_stream_reset: Optional[Callable[[], None]] = None
+        self._turn_snapshot_id: Optional[str] = None
+        self._last_turn_snapshot_id: Optional[str] = None
+        self.last_cascade_report: Dict[str, Any] = {
+            "matched_skills": [],
+            "recalled_count": 0,
+            "knowledge_hits": 0,
+            "used_chars": 0,
+        }
+        if execution_backend is not None:
+            self.execution_backend = execution_backend
+        else:
+            auto_docker = (
+                self.config.auto_docker_sandbox
+                if self.config.auto_docker_sandbox is not None
+                else (self.config.provider != "mock")
+            )
+            self.execution_backend = resolve_execution_backend(
+                backend_type="auto" if auto_docker else "local",
+                workspace_dir=self.config.workspace_dir,
+                require_sandbox=self.config.require_sandbox,
+                auto_docker=auto_docker,
+            )
+        self.process_manager = ProcessManager(
+            self.config.workspace_dir,
+            command_builder=(self.execution_backend.build_argv
+                             if isinstance(self.execution_backend, LocalLinuxBackend) else None),
+        )
+        self.plugin_loader = PluginLoader(self.config.data_dir / "plugins")
+        self.event_bus = EventBus(self.config.data_dir / "traces", self.session_id)
+        if not _is_subagent:
+            self.event_bus.subscribe(self._on_event_for_automation)
+        self.planner = TaskPlanner(self.config.workspace_dir)
+        self.knowledge_base = KnowledgeBase(self.config.data_dir / "knowledge.db", self.config.workspace_dir)
+        self.critic = CriticVerifier(self.config.workspace_dir, self.planner)
+        self.policy = policy or ToolPolicy()
+        self.spill_manager = SpillManager(self.config.data_dir / "spills" / self.session_id)
+        self.snapshot_manager = SnapshotManager(self.config.workspace_dir, self.config.data_dir / "snapshots")
+        self.browser = ChromeBrowser(self.config.workspace_dir, data_dir=self.config.data_dir)
+        self.deep_search = ParallelDeepSearch(self.browser)
+        self.google_client = GoogleWorkspaceClient(self.config.data_dir)
+        self.trajectory_store = TrajectoryStore(self.config.data_dir)
+        self.llm_cache = LLMCache(self.config.data_dir / "llm_cache.db")
+        self.self_improver = None if _is_subagent else SelfImprover(Path(__file__).resolve().parent.parent, self.config.data_dir)
+        self.model_router: Optional[ModelRouter] = model_router
+        self.multi_router: Optional[MultiProviderRouter] = multi_router
+        self.conversation = ConversationMemory(max_messages=self.config.max_history_messages)
+        self._human_gate_event = threading.Event()
+        self._human_gate_note: str = ""
+
+        self.llm = llm or create_llm_provider(self.config)
+        self.fallback_llm = fallback_llm
+        if self.fallback_llm is None and self.config.fallback_provider:
+            fb_provider = self.config.fallback_provider
+            if fb_provider == self.config.provider:
+                fb_cfg = replace(
+                    self.config,
+                    provider=fb_provider,
+                    model=self.config.fallback_model or self.config.model,
+                )
+            else:
+                fb_cfg = AgentConfig(
+                    provider=fb_provider,
+                    model=self.config.fallback_model or self.config.model,
+                    api_key=self.config.api_key,
+                    workspace_dir=self.config.workspace_dir,
+                    data_dir=self.config.data_dir,
+                )
+            self.fallback_llm = create_llm_provider(fb_cfg)
+        self._prefer_fallback_until: float = 0.0
+        self._last_streamed_text: str = ""
+        self._fallback_candidates: List[BaseLLMProvider] = []
+        self._configure_fallback_candidates()
+
+        subagent_fn = None if _is_subagent else self._run_subagent
+        parallel_fn = None if _is_subagent else self._run_parallel_subagents
+        self.tools = tools or create_default_registry(
+            workspace_dir=self.config.workspace_dir,
+            memory_store=self.memory_store,
+            session_store=self.session_store,
+            skill_manager=self.skill_manager,
+            cron_scheduler=self.cron_scheduler,
+            automation_engine=self.automation_engine,
+            webapp_host=self.webapp_host,
+            public_previews=self.public_previews,
+            design_canvas=self.design_canvas,
+            design_importer=self.design_importer,
+            desktop_daemon=self.desktop_daemon,
+            browser_ext_bridge=self.browser_ext_bridge,
+            connectors_hub=self.connectors_hub,
+            project_memory=self.project_memory,
+            mobile_builder=self.mobile_builder,
+            billing_portal=self.billing_portal,
+            video_timeline=self.video_timeline,
+            game_sandbox=self.game_sandbox,
+            subagent_runner=subagent_fn,
+            process_manager=self.process_manager,
+            execution_backend=self.execution_backend,
+            planner=self.planner,
+            parallel_subagent_runner=parallel_fn,
+            knowledge_base=self.knowledge_base,
+            critic_verifier=self.critic,
+            policy=self.policy,
+            spill_manager=self.spill_manager,
+            snapshot_manager=self.snapshot_manager,
+            browser=self.browser,
+            deep_search=self.deep_search,
+            google_client=self.google_client,
+            self_improver=self.self_improver,
+            trajectory_store=self.trajectory_store,
+            human_gate_handler=None if _is_subagent else self.wait_for_human_takeover,
+            conversation_id=self.session_id,
+        )
+
+        self.on_tool_call = on_tool_call
+        self.on_tool_result = on_tool_result
+        self.llm_circuit_breaker = LLMCircuitBreaker()
+        self.fts_memory = FTS5MemoryIndex(self.config.data_dir / "fts_memory.db")
+        self.context_budget = ContextBudgetManager()
+        # Cache entries may contain query-specific external responses. Keep them
+        # inside this conversation's agent instance instead of sharing globally.
+        self.cross_session_tool_cache = CrossSessionToolCache()
+        self.persistent_tool_cache = PersistentToolCache(self.config.data_dir / "tool_cache.db")
+        self.semantic_cache = SemanticQueryCache(self.config.data_dir / "semantic_cache.db")
+        self._base_model = self.config.model
+        self._hooks: Dict[str, List[Callable[..., Any]]] = {
+            "before_llm": [],
+            "after_tool": [],
+            "transform_output": [],
+        }
+
+        self.plugin_loader.load_all(self.tools, self.register_hook)
+
+        # Prompt-caching invariant: freeze system prompt snapshot at session start
+        self._frozen_system_prompt = self._assemble_system_prompt()
+
+    def register_hook(self, event: str, fn: Callable[..., Any]) -> None:
+        if event in self._hooks:
+            self._hooks[event].append(fn)
+
+    def _load_profile_state(self) -> dict:
+        pfile = self.config.data_dir / "profile_state.json"
+        if pfile.is_file():
+            try:
+                return json.loads(pfile.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {}
+
+    def _assemble_system_prompt(self) -> str:
+        parts = [self.config.system_prompt]
+        pstate = self._load_profile_state()
+        mem_block = self.memory_store.format_for_prompt()
+        if mem_block:
+            parts.append(mem_block)
+
+                # Phase 7: Per-project custom instructions
+        proj_id = pstate.get("session_projects", {}).get(self.session_id)
+        if proj_id:
+            for pr in pstate.get("projects", []):
+                if pr.get("id") == proj_id and pr.get("instructions"):
+                    parts.append(f"<project_instructions name=\"{pr.get('name', 'Project')}\">\n{pr['instructions']}\n</project_instructions>")
+                    break
+
+        # Phase 1: Real Knowledge toggle & retrieval injection
+        k_cfg = pstate.get("knowledge", {})
+        if k_cfg.get("enabled", True):
+            k_lines = []
+            for item in k_cfg.get("items", []):
+                if item.get("enabled", True) and item.get("content"):
+                    k_lines.append(f"- {item.get('title', 'Note')}: {item.get('content')}")
+            active_q = getattr(self, "_active_user_input", "") or ""
+            if active_q and hasattr(self, "knowledge_base"):
+                try:
+                    hits = self.knowledge_base.search(active_q, limit=3)
+                    for h in hits:
+                        snippet = (h.get("content") or h.get("text") or h.get("snippet") or "").strip()
+                        if snippet:
+                            k_lines.append(f"- [{h.get('doc_path', 'kb')}]: {snippet[:300]}")
+                except Exception:
+                    pass
+            if k_lines:
+                parts.append("<knowledge_context>\n" + "\n".join(k_lines) + "\n</knowledge_context>")
+
+        # Deep Upgrade 1: Auto-Recall past session snippets & trajectory lessons
+        active_q = getattr(self, "_active_user_input", "") or ""
+        if active_q and not self._is_subagent:
+            rec_lines: List[str] = []
+            try:
+                recalled = self.session_store.recall_within_budget(
+                    active_q, max_chars=700, session_id=self.session_id
+                )
+                for sn in (recalled.get("items") or recalled.get("snippets") or [])[:2]:
+                    txt = str(sn.get("content") or "").strip()
+                    if txt:
+                        rec_lines.append(f"- [past session]: {txt[:240]}")
+            except Exception:
+                pass
+            try:
+                lessons = self.trajectory_store.retrieve_similar_lessons(active_q, limit=2)
+                for ls in lessons:
+                    sol = str(ls.get("solution") or ls.get("final_response") or "").strip()
+                    if sol:
+                        rec_lines.append(f"- [past lesson]: {sol[:220]}")
+            except Exception:
+                pass
+            if rec_lines:
+                parts.append("<auto_recalled_experience>\n" + "\n".join(rec_lines) + "\n</auto_recalled_experience>")
+
+        # Phase 1: Real Skills toggle filtering
+        s_states = pstate.get("skill_states", {})
+        disabled = {name for name, enabled in s_states.items() if enabled is False}
+        skills_block = self.skill_manager.format_compact_catalog(disabled_skills=disabled)
+        if skills_block:
+            parts.append(skills_block)
+
+        # Phase 3 (v70): Cascade Dynamic Context & Skill Loader
+        if active_q:
+            cascade_res = self.skill_manager.cascade_match_skills(
+                active_q,
+                disabled_skills=disabled,
+                max_skills=2,
+                max_chars=2400,
+            )
+            if cascade_res.get("context_block"):
+                parts.append(cascade_res["context_block"])
+            self.last_cascade_report = {
+                "query": active_q[:160],
+                "matched_skills": cascade_res.get("matched_skills", []),
+                "used_chars": cascade_res.get("used_chars", 0),
+                "knowledge_enabled": bool(k_cfg.get("enabled", True)),
+            }
+            if cascade_res.get("matched_skills") and hasattr(self, "event_bus"):
+                try:
+                    self.event_bus.emit(
+                        "cascade_loaded",
+                        skills=[m["name"] for m in cascade_res["matched_skills"]],
+                        used_chars=cascade_res.get("used_chars", 0),
+                    )
+                except Exception:
+                    pass
+        parts.append(
+            "Intent & Response Quality Standard: Always infer the user's true underlying intent and match their language/tone. "
+            "Lead directly with the answer in sentence 1 without robotic filler; use crisp structure "
+            "(bullets or Markdown comparison tables for multi-option trade-offs), concrete specifics, and cite verified URLs or file paths."
+        )
+        return "\n\n".join(parts)
+
+    def _build_turn_system_prompt(self, user_input: str) -> str:
+        base = self._frozen_system_prompt
+        q = (user_input or "").strip()
+        if not q:
+            return base
+        intent_info = classify_user_intent(q)
+        intent_block = f"<turn_intent type=\"{intent_info['intent']}\">{intent_info['hint']}</turn_intent>"
+        if intent_info["fast_path"]:
+            return base + "\n\n" + intent_block
+
+        pstate = self._load_profile_state()
+        s_states = pstate.get("skill_states", {})
+        disabled = {name for name, enabled in s_states.items() if enabled is False}
+        k_cfg = pstate.get("knowledge", {})
+
+        def _run_cascade() -> Dict[str, Any]:
+            return self.skill_manager.cascade_match_skills(
+                q, disabled_skills=disabled, max_skills=2, max_chars=2400
+            )
+
+        def _run_proj() -> str:
+            proj_id = pstate.get("session_projects", {}).get(self.session_id)
+            if proj_id:
+                return self.project_memory.format_for_prompt(proj_id, query=q) or ""
+            return ""
+
+        def _run_fts() -> str:
+            try:
+                fts_hits = self.fts_memory.search(user_input, limit=3)
+                if fts_hits:
+                    lines = [f"- {h['title']}: {h['content'][:220]}" for h in fts_hits]
+                    return "<fts5_memory_recall>\n" + "\n".join(lines) + "\n</fts5_memory_recall>"
+            except Exception:
+                pass
+            return ""
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_cas = pool.submit(_run_cascade)
+            f_prj = pool.submit(_run_proj)
+            f_fts = pool.submit(_run_fts)
+            cascade_res = f_cas.result()
+            pm_block = f_prj.result()
+            fts_block = f_fts.result()
+
+        self.last_cascade_report = {
+            "query": q[:160],
+            "matched_skills": cascade_res.get("matched_skills", []),
+            "used_chars": cascade_res.get("used_chars", 0),
+            "knowledge_enabled": bool(k_cfg.get("enabled", True)),
+        }
+        if cascade_res.get("matched_skills") and hasattr(self, "event_bus"):
+            try:
+                self.event_bus.emit(
+                    "cascade_loaded",
+                    skills=[m["name"] for m in cascade_res["matched_skills"]],
+                    used_chars=cascade_res.get("used_chars", 0),
+                )
+            except Exception:
+                pass
+
+        extra_blocks = [intent_block]
+        if cascade_res.get("context_block"):
+            extra_blocks.append(cascade_res["context_block"])
+        if pm_block:
+            extra_blocks.append(pm_block)
+        if fts_block:
+            extra_blocks.append(fts_block)
+        return base + "\n\n" + "\n\n".join(extra_blocks)
+
+    def _run_subagent(self, task: str) -> str:
+        child = GeneralAIAgent(
+            config=self.config,
+            llm=self.llm,
+            fallback_llm=self.fallback_llm,
+            _is_subagent=True,
+        )
+        run_id = f"sub_{len(self.subagent_runs) + 1}"
+        rec = {"id": run_id, "task": task[:160], "status": "running", "result_preview": ""}
+        self.subagent_runs.append(rec)
+        if hasattr(self, "event_bus"):
+            self.event_bus.emit({"type": "subagent_start", "id": run_id, "task": task[:160]})
+        try:
+            out = child._run_controlled(task, cancellation=current_control())
+            rec["status"] = "completed"
+            rec["result_preview"] = str(out)[:240]
+            if hasattr(self, "event_bus"):
+                self.event_bus.emit({"type": "subagent_done", "id": run_id, "status": "completed", "preview": rec["result_preview"]})
+            return out
+        except TurnCancelled:
+            rec["status"] = "stopped"
+            raise
+        except Exception as exc:
+            rec["status"] = "failed"
+            rec["result_preview"] = str(exc)[:200]
+            if hasattr(self, "event_bus"):
+                self.event_bus.emit({"type": "subagent_done", "id": run_id, "status": "failed"})
+            raise
+        finally:
+            child.shutdown()
+
+
+    def _run_parallel_subagents(self, tasks: List[str]) -> List[Dict[str, str]]:
+        self.event_bus.emit("parallel_swarm_started", count=len(tasks))
+        def _run_one(idx_task):
+            idx, t = idx_task
+            out = self._run_subagent(t)
+            return {"task_index": idx, "task": t, "output": out}
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(tasks)))) as pool:
+            futures = [pool.submit(contextvars.copy_context().run, _run_one, item) for item in enumerate(tasks)]
+            results = [future.result() for future in futures]
+        self.event_bus.emit("parallel_swarm_completed", count=len(results))
+        return results
+
+    def save_checkpoint(self, name: str = "") -> Path:
+        ckpt_dir = self.config.data_dir / "checkpoints"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"{name or self.session_id}.json"
+        path = ckpt_dir / fname
+        payload = {
+            "session_id": self.session_id,
+            "frozen_system_prompt": self._frozen_system_prompt,
+            "messages": [m.to_dict() for m in self.conversation.get_messages()],
+            "plan": self.planner.get_plan(),
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.event_bus.emit("checkpoint_saved", path=str(path))
+        return path
+
+    def load_checkpoint(self, checkpoint_path: Path) -> None:
+        payload = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
+        self.session_id = payload["session_id"]
+        self._frozen_system_prompt = payload["frozen_system_prompt"]
+        self.conversation.clear()
+        for m in payload.get("messages", []):
+            self.conversation.add(
+                Message(
+                    role=m["role"],
+                    content=m.get("content", ""),
+                    tool_calls=m.get("tool_calls"),
+                    tool_call_id=m.get("tool_call_id"),
+                    name=m.get("name"),
+                )
+            )
+        if "plan" in payload and isinstance(payload["plan"], dict) and payload["plan"].get("steps"):
+            self.planner._save(payload["plan"])
+        self.event_bus.emit("checkpoint_loaded", session_id=self.session_id)
+
+    def resume_latest_checkpoint(self) -> bool:
+        """Restores the most recent auto-saved checkpoint if available."""
+        latest = self.config.data_dir / "checkpoints" / "latest.json"
+        if not latest.is_file():
+            return False
+        self.load_checkpoint(latest)
+        return True
+
+    def resume_task(self, instruction: str = "أكمل المهمة من حيث توقفت.") -> str:
+        """Resumes the latest checkpointed task and continues execution."""
+        if not self.resume_latest_checkpoint():
+            return "لا توجد نقطة حفظ سابقة لاستئنافها."
+        return self.run(instruction)
+
+    def compress_context(self, keep_last: int = 4, use_llm: bool = True) -> str:
+        """Compresses older conversation turns via LLM summarization (with deterministic fallback)."""
+        msgs = self.conversation.get_messages()
+        if len(msgs) <= keep_last:
+            return "المحادثة قصيرة بالفعل ولا تحتاج إلى ضغط."
+        older = msgs[:-keep_last]
+        bullets = [f"- ({m.role}): {m.content[:200]}" for m in older if m.content]
+        summary = "\n".join(bullets[-12:])
+        if use_llm:
+            prev_model = self.config.model
+            if self.model_router is not None:
+                self.config.model = self.model_router.select_for_phase("", phase="compress")
+            try:
+                transcript = "\n".join(bullets[-20:])
+                resp = self.llm.generate(
+                    messages=[Message(role="user", content=f"لخص نقاط الحوار التالية بإيجاز شديد مع حفظ الحقائق والأرقام:\n{transcript}")],
+                    system_prompt="أنت ملخص محادثات دقيق وموجز.",
+                    tools=ToolRegistry(),
+                )
+                if resp.content and resp.content.strip():
+                    summary = resp.content.strip()
+            except Exception:
+                pass
+            finally:
+                self.config.model = prev_model
+        self.conversation.replace_with_summary(summary, keep_last=keep_last)
+        return f"تم ضغط {len(older)} رسالة سابقة مع الإبقاء على آخر {keep_last} رسائل."
+
+    def _configure_fallback_candidates(self) -> None:
+        """Builds the ordered fallback providers: explicit fallback plus alternate models."""
+        candidates: List[BaseLLMProvider] = []
+        if self.fallback_llm is not None and self.fallback_llm is not self.llm:
+            candidates.append(self.fallback_llm)
+        models: List[str] = list(self.config.fallback_models or [])
+        base_lower = (self.config.base_url or "").lower()
+        if not models and "jarvisai.to" in base_lower:
+            models = list(_JARVIS_FALLBACK_MODELS)
+        current_model = (self.config.model or "").strip()
+        seen = {current_model}
+        for model_name in models:
+            name = (model_name or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            try:
+                alt_cfg = replace(self.config, model=name)
+                if "jarvisai.to" in base_lower:
+                    alt_cfg.api_mode = "responses"
+                provider = create_llm_provider(alt_cfg)
+            except Exception:
+                continue
+            if all(provider is not existing for existing in candidates):
+                candidates.append(provider)
+        self._fallback_candidates = candidates
+
+    def refresh_fallback_candidates(self) -> None:
+        """Rebuilds alternate-model providers after the primary model/provider changes."""
+        self._configure_fallback_candidates()
+
+    def _generate_with_fallback(
+        self,
+        system_prompt: str,
+        stream: bool = False,
+        on_token: Optional[Callable[[str], None]] = None,
+        context_messages: Optional[List[Message]] = None,
+        tool_registry: Optional[ToolRegistry] = None,
+    ):
+        check_cancelled()
+        raw_msgs = self.conversation.get_messages() if context_messages is None else context_messages
+        budget_res = self.context_budget.enforce_budget(system_prompt, raw_msgs)
+        msgs = budget_res["messages"]
+        if budget_res["trimmed_count"] > 0:
+            self.event_bus.emit("context_budget_trimmed", trimmed=budget_res["trimmed_count"], used_tokens=budget_res["used_tokens"])
+        for hook in self._hooks["before_llm"]:
+            hook(msgs, system_prompt)
+        in_chars = len(system_prompt) + sum(len(m.content or "") for m in msgs)
+        t0 = time.perf_counter()
+        used_fallback = False
+        schema_tools = getattr(self, "_active_tool_schemas", self.tools) if tool_registry is None else tool_registry
+        # Omit the default platform catalog when concrete tool schemas are sent.
+        # Custom instructions, memory, task context and operating rules stay intact.
+        if getattr(self.config, "compact_tool_catalog", True) and schema_tools.list_tools():
+            default_prompt = AgentConfig.__dataclass_fields__["system_prompt"].default
+            catalog = default_prompt.split("إمكانياتك وأدواتك الكاملة في منصة Ethos:\n", 1)[1].split("قواعد التشغيل الصارمة:\n", 1)[0]
+            before = len(system_prompt)
+            system_prompt = system_prompt.replace("إمكانياتك وأدواتك الكاملة في منصة Ethos:\n" + catalog,
+                                                  "الأدوات المتاحة لهذه المهمة موصوفة في تعريفات الأدوات المرفقة.\n", 1)
+            if len(system_prompt) != before:
+                self.event_bus.emit("prompt_catalog_compacted", removed_chars=before - len(system_prompt))
+        in_chars = len(system_prompt) + sum(len(m.content or "") for m in msgs)
+        cache_key = ""
+        is_fresh_qa = (
+            bool(self.config.enable_cache)
+            and context_messages is None
+            and len(msgs) == 1
+            and msgs[0].role == "user"
+            and classify_user_intent(msgs[0].content or "").get("intent") == "casual_or_qa"
+        )
+        if self.config.enable_cache and not stream and context_messages is None:
+            from .llm import LLMResponse, ToolCall
+            cache_key = self.llm_cache.make_key(
+                self.config.model,
+                system_prompt,
+                [m.to_dict() for m in msgs],
+            )
+            cached = self.llm_cache.get(cache_key)
+            if cached is not None:
+                self.event_bus.emit("llm_cache_hit", model=self.config.model)
+                tcs = [ToolCall(id=tc["id"], name=tc["name"], arguments=tc["arguments"]) for tc in cached.get("tool_calls", [])]
+                return LLMResponse(content=cached.get("content", ""), tool_calls=tcs)
+        if is_fresh_qa:
+            from .llm import LLMResponse
+            sem_hit = self.semantic_cache.get(msgs[0].content or "", model=self.config.model)
+            if sem_hit is not None:
+                cached_reply, sim_score = sem_hit
+                self.event_bus.emit("semantic_cache_hit", similarity=sim_score, model=self.config.model)
+                if stream and on_token is not None:
+                    on_token(cached_reply)
+                    self._last_streamed_text = cached_reply
+                return LLMResponse(content=cached_reply, tool_calls=[])
+        streamed_parts: List[str] = []
+        preparing_seen = False
+
+        def _emit_token(tok: str) -> None:
+            check_cancelled()
+            if not tok:
+                return
+            streamed_parts.append(tok)
+            if on_token is not None:
+                on_token(tok)
+
+        token_cb = _emit_token if (stream and on_token is not None) else on_token
+        self._last_streamed_text = ""
+        candidates: List[BaseLLMProvider] = [
+            p for p in getattr(self, "_fallback_candidates", []) if p is not self.llm
+        ]
+        if self.fallback_llm is not None and self.fallback_llm is not self.llm:
+            if all(self.fallback_llm is not p for p in candidates):
+                candidates.insert(0, self.fallback_llm)
+        candidates = [p for p in candidates if not _provider_in_cooldown(p)]
+        prefer_fallback = time.monotonic() < getattr(self, "_prefer_fallback_until", 0.0) and bool(candidates)
+        providers: List[BaseLLMProvider] = []
+        if self.llm_circuit_breaker.is_open() and candidates:
+            self.event_bus.emit("llm_circuit_open", model=self.config.model)
+            providers = list(candidates)
+        elif prefer_fallback:
+            providers = list(candidates) + [self.llm]
+        else:
+            providers = [self.llm] + list(candidates)
+
+        resp = None
+        last_exc: Optional[Exception] = None
+        first_exc: Optional[Exception] = None
+        primary_exc: Optional[Exception] = None
+        final_exc: Optional[Exception] = None
+        max_attempts = 2 if stream else 3
+        for provider in providers:
+            is_primary = provider is self.llm
+            provider_exc: Optional[Exception] = None
+            for attempt in range(max_attempts):
+                check_cancelled()
+                if attempt > 0 and (streamed_parts or preparing_seen):
+                    streamed_parts.clear()
+                    preparing_seen = False
+                    if self.on_stream_reset:
+                        self.on_stream_reset()
+                try:
+                    from .latency import observe_llm
+                    phase = "intro" if context_messages is not None and "[execution_intro]" in system_prompt else "execute"
+                    attempt_t0 = time.perf_counter()
+                    def observe_provider(event_type, payload):
+                        nonlocal preparing_seen
+                        if event_type == "tool_preparing":
+                            preparing_seen = True
+                        self.event_bus.emit(event_type, phase=phase, attempt=attempt + 1, **payload)
+                    self.event_bus.emit("llm_request_started", phase=phase, attempt=attempt + 1,
+                                        input_chars=in_chars, schema_chars=len(json.dumps(schema_tools.to_openai_schemas(), ensure_ascii=False)))
+                    with observe_llm(observe_provider):
+                        if stream:
+                            resp = provider.stream_generate(
+                                messages=msgs, system_prompt=system_prompt, tools=schema_tools, on_token=token_cb
+                            )
+                        else:
+                            resp = provider.generate(messages=msgs, system_prompt=system_prompt, tools=schema_tools)
+                    check_cancelled()
+                    self.event_bus.emit("llm_request_completed", phase=phase, attempt=attempt + 1,
+                                        elapsed_ms=round((time.perf_counter() - attempt_t0) * 1000, 2))
+                    provider_exc = None
+                    break
+                except Exception as exc_try:
+                    self.event_bus.emit("llm_request_failed", phase=phase, attempt=attempt + 1,
+                                        elapsed_ms=round((time.perf_counter() - attempt_t0) * 1000, 2),
+                                        error_type=type(exc_try).__name__)
+                    last_exc = exc_try
+                    provider_exc = exc_try
+                    if (
+                        attempt < max_attempts - 1
+                        and _is_transient_llm_error(exc_try)
+                        and not _is_service_unavailable_error(exc_try)
+                        and not _is_request_timeout_error(exc_try)
+                    ):
+                        self.event_bus.emit("llm_retry", attempt=attempt + 1, error=str(exc_try)[:200])
+                        time.sleep(min(0.4, 0.05 * (2 ** attempt)))
+                        continue
+                    break
+            if provider_exc is not None:
+                if first_exc is None:
+                    first_exc = provider_exc
+                if is_primary:
+                    primary_exc = provider_exc
+                if _is_quota_exhausted_error(provider_exc):
+                    try:
+                        provider._cooldown_until = time.monotonic() + _QUOTA_COOLDOWN_SECONDS
+                    except Exception:
+                        pass
+                    self.event_bus.emit(
+                        "llm_provider_cooldown",
+                        model=getattr(getattr(provider, "config", None), "model", self.config.model),
+                        seconds=int(_QUOTA_COOLDOWN_SECONDS),
+                    )
+                if (streamed_parts or preparing_seen) and any(p is not provider for p in providers[providers.index(provider) + 1:]):
+                    streamed_parts.clear()
+                    preparing_seen = False
+                    if self.on_stream_reset:
+                        self.on_stream_reset()
+            if provider_exc is None and resp is not None:
+                if is_primary:
+                    self.llm_circuit_breaker.record_success()
+                    self._prefer_fallback_until = 0.0
+                else:
+                    used_fallback = True
+                    used_model_name = getattr(getattr(provider, "config", None), "model", self.config.model)
+                    if any(p is self.llm for p in providers):
+                        self._prefer_fallback_until = time.monotonic() + 90.0
+                        self.llm_circuit_breaker.record_failure()
+                    self.event_bus.emit(
+                        "llm_fallback",
+                        model=self.config.model,
+                        fallback_model=used_model_name,
+                        error=str(last_exc)[:200] if last_exc is not None else "",
+                    )
+                break
+            final_exc = provider_exc
+            if is_primary:
+                self.llm_circuit_breaker.record_failure()
+        if resp is None:
+            err = primary_exc or first_exc or final_exc or last_exc or RuntimeError("All LLM providers failed.")
+            self.event_bus.emit(
+                "llm_error", model=self.config.model, error_type=type(err).__name__,
+                error=str(err)[:500],
+            )
+            raise err
+        self._last_streamed_text = "".join(streamed_parts)
+        if is_fresh_qa and not getattr(resp, "tool_calls", None) and (resp.content or "").strip():
+            self.semantic_cache.put(msgs[0].content or "", resp.content, model=self.config.model)
+        if not stream and cache_key:
+            self.llm_cache.put(
+                cache_key,
+                self.config.model,
+                {
+                    "content": resp.content or "",
+                    "tool_calls": [{"id": t.id, "name": t.name, "arguments": t.arguments} for t in (resp.tool_calls or [])],
+                },
+            )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.telemetry.record_llm(
+            elapsed_ms=elapsed_ms,
+            input_chars=in_chars,
+            output_chars=len(resp.content or ""),
+            used_fallback=used_fallback,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+            model=self.config.model,
+        )
+        return resp
+
+    def _generate_execution_intro(self, task: str) -> str:
+        """Ask the model for a task-specific introduction before enabling execution."""
+        prompt = (
+            "[execution_intro]\n"
+            "اكتب تمهيداً موجزاً من جملة أو جملتين بلغة المستخدم قبل تنفيذ طلبه. "
+            "اذكر المطلوب المحدد وما ستنفذه وتتحقق منه، بصيغة المستقبل. "
+            "لا تكتب تمهيداً عاماً مثل سأبدأ تنفيذ طلبك، ولا تدّعِ أنك فحصت أو أنجزت شيئاً. "
+            "لا تنفذ المهمة الآن ولا تعط إجابة نهائية أو كوداً أو عناوين أو قوائم. "
+            "أعد نص التمهيد فقط؛ التنفيذ الفعلي يأتي بعده."
+        )
+        previous_reset = self.on_stream_reset
+        self.on_stream_reset = lambda: self.event_bus.emit("intro_reset")
+        try:
+            for attempt in range(2):
+                response = self._generate_with_fallback(
+                    prompt, stream=True, on_token=self.on_intro_token,
+                    context_messages=[Message(role="user", content=task)],
+                    tool_registry=ToolRegistry(),
+                )
+                if (response.content or "").strip() and not response.tool_calls:
+                    break
+                self.event_bus.emit("intro_reset")
+                if attempt == 0:
+                    prompt += "\nالرد السابق لم يكن تمهيدًا صالحًا. اكتب جملة تمهيدية للمهمة فقط دون استدعاء أدوات."
+        finally:
+            self.on_stream_reset = previous_reset
+        intro = _dedupe_intro_text((response.content or "").strip())
+        if not intro or response.tool_calls:
+            raise RuntimeError("The model did not provide an execution introduction. Please try again.")
+        self._turn_ui["intro"].append(intro)
+        self._turn_ui.setdefault("timeline", []).append({"type": "intro", "text": intro})
+        self.event_bus.emit("execution_intro", text=intro)
+        if self.on_progress_note and not self.on_intro_token:
+            self.on_progress_note(intro)
+        return intro
+
+    def rollback_last_turn(self) -> Dict[str, Any]:
+        """Rolls back workspace files to the automatic snapshot taken before the last edit turn."""
+        if not self._last_turn_snapshot_id:
+            return {"ok": False, "error": "No snapshot recorded for the last turn."}
+        return self.snapshot_manager.rollback(self._last_turn_snapshot_id)
+
+    def _distill_turn_memory(self, final_text: str) -> None:
+        if self._is_subagent:
+            return
+        modified = getattr(self, "_turn_modified_files", None) or []
+        try:
+            pstate = self._load_profile_state()
+            proj_id = pstate.get("session_projects", {}).get(self.session_id)
+            if proj_id:
+                u_in = getattr(self, "_active_user_input", "") or ""
+                self.project_memory.distill_turn(
+                    project_id=proj_id,
+                    user_input=u_in,
+                    final_text=final_text,
+                    modified_files=modified,
+                )
+        except Exception:
+            pass
+        if not modified:
+            return
+        try:
+            unique_files = sorted({Path(p).name for p in modified if p})[:5]
+            note = f"Workspace files updated ({', '.join(unique_files)})"
+            existing = self.memory_store.read_entries("memory")
+            if note not in existing:
+                self.memory_store.add("memory", note)
+        except Exception:
+            pass
+        try:
+            u_in = getattr(self, "_active_user_input", "").strip()
+            if u_in and final_text and len(final_text) > 15:
+                self.fts_memory.index_document(
+                    doc_id=f"turn_{self.session_id}_{int(time.time()*1000)}",
+                    namespace="turns",
+                    title=u_in[:120],
+                    content=final_text[:1000],
+                )
+        except Exception:
+            pass
+
+    def verify_turn_modified_files(self) -> List[str]:
+        """Verifies syntax & integrity of files created/edited during the current turn."""
+        issues: List[str] = []
+        ws = self.config.workspace_dir.resolve()
+        for rel in list(dict.fromkeys(getattr(self, "_turn_modified_files", []) or [])):
+            try:
+                p = (ws / rel).resolve()
+                if not p.is_relative_to(ws) or not p.is_file():
+                    issues.append(f"{rel}: file missing after write")
+                    continue
+                if p.stat().st_size == 0:
+                    issues.append(f"{rel}: file is empty")
+                    continue
+                suf = p.suffix.lower()
+                if suf == ".py":
+                    for qi in inspect_python_quality(p):
+                        issues.append(f"{rel}: {qi}")
+                elif suf == ".md":
+                    for mi in inspect_markdown_quality(p):
+                        issues.append(f"{rel}: {mi}")
+                elif suf == ".json":
+                    json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                elif suf in (".html", ".htm", ".css", ".js"):
+                    ui_res = verify_ui_file(p)
+                    if not ui_res.get("ok", True):
+                        for ue in ui_res.get("errors", []):
+                            issues.append(f"{rel}: {ue}")
+            except SyntaxError as exc:
+                issues.append(f"{rel}: Python SyntaxError line {exc.lineno}: {exc.msg}")
+            except Exception as exc:
+                issues.append(f"{rel}: {str(exc)[:180]}")
+        return issues
+
+    def _finalize_reply(self, raw_content: str) -> str:
+        check_cancelled()
+        ui = getattr(self, "_turn_ui", None)
+        if ui is not None:
+            delivered = {a["file"].get("path") for a in ui["artifacts"] if "file" in a}
+            for path in dict.fromkeys(getattr(self, "_turn_modified_files", [])):
+                if path in delivered:
+                    continue
+                try:
+                    info = json.loads(self.tools.execute("deliver_file", {"path": path}))
+                    if info.get("download_url"):
+                        ui["artifacts"].append({"file": info})
+                        if self.on_tool_result:
+                            self.on_tool_result("deliver_file", json.dumps(info, ensure_ascii=False))
+                except (ValueError, AttributeError):
+                    pass
+        final_text = polish_final_output(raw_content or "تم إكمال المهمة.")
+        if self.policy.redact_output_secrets:
+            final_text = redact_secrets(final_text)
+        for hook in self._hooks["transform_output"]:
+            transformed = hook(final_text)
+            if isinstance(transformed, str):
+                final_text = transformed
+        assistant_msg = Message(role="assistant", content=final_text)
+        self.conversation.add(assistant_msg)
+        self.session_store.log_message(self.session_id, assistant_msg)
+        self.session_store.save_presentation(self.session_id, assistant_msg.timestamp, getattr(self, "_turn_ui", {}))
+        if not self._is_subagent:
+            msgs = self.conversation.get_messages()
+            first_user = getattr(self, "_active_user_input", "") or next((m.content for m in msgs if m.role == "user"), "")
+            self.trajectory_store.record_run(
+                user_input=first_user,
+                final_response=final_text,
+                messages=msgs,
+                reflections=self.critic.reflection_history,
+            )
+        if hasattr(self, "_active_turn_t0") and self._active_turn_t0 is not None:
+            self.telemetry.record_turn((time.perf_counter() - self._active_turn_t0) * 1000.0)
+            self._active_turn_t0 = None
+        # The reply, presentation and trajectory are already durable here, so a
+        # cancellation during title generation cannot lose a finished answer.
+        self._update_session_title(final_text)
+        self.event_bus.emit("turn_completed", length=len(final_text), reply=final_text)
+        self._distill_turn_memory(final_text)
+        return final_text
+
+    def _update_session_title(self, final_text: str) -> None:
+        """Ask the model for a short conversation title after each completed turn."""
+        if self._is_subagent:
+            return
+        try:
+            meta = self.session_store.get_session_meta(self.session_id)
+            if meta.get("title_source") == "user":
+                return
+            check_cancelled()
+            # Text-only transcript: keeps provider message ordering valid (no
+            # orphaned tool calls) and limits the title request cost.
+            recent = [
+                Message(role=m.role, content=m.content)
+                for m in self.conversation.get_messages()
+                if m.role in ("user", "assistant") and str(m.content or "").strip()
+            ][-12:]
+            title_prompt = (
+                "[session_title]\n"
+                "اقترح عنواناً قصيراً ومعبّراً لهذه المحادثة بعد فهم نية المستخدم من الرسائل والنتيجة. "
+                "العنوان من 2 إلى 7 كلمات، بلا علامات اقتباس، بلا نقطة في النهاية، وبلا كلمات عامة مثل "
+                "محادثة أو interactive. أخرج العنوان فقط. إذا تغيّر هدف المحادثة لاحقاً، اختر عنواناً أدق."
+            )
+            # An auxiliary title request must never touch a provider whose
+            # circuit is open; otherwise it would add load while bypassing the
+            # breaker's protection. It also must not mutate breaker state.
+            candidates: List[BaseLLMProvider] = [
+                p for p in getattr(self, "_fallback_candidates", [])
+                if p is not self.llm and not _provider_in_cooldown(p)
+            ]
+            if (
+                self.fallback_llm is not None
+                and self.fallback_llm is not self.llm
+                and not _provider_in_cooldown(self.fallback_llm)
+                and all(self.fallback_llm is not p for p in candidates)
+            ):
+                candidates.insert(0, self.fallback_llm)
+            if self.llm_circuit_breaker.is_open() and candidates:
+                title_providers = list(candidates)
+            elif time.monotonic() < getattr(self, "_prefer_fallback_until", 0.0) and candidates:
+                title_providers = list(candidates) + [self.llm]
+            else:
+                title_providers = [self.llm] + list(candidates)
+            title_response = None
+            title_error: Optional[Exception] = None
+            title_t0 = time.perf_counter()
+            title_in_chars = len(title_prompt) + sum(len(m.content or "") for m in recent)
+            used_fallback_title = False
+            for provider in title_providers:
+                try:
+                    title_response = provider.generate(
+                        messages=recent,
+                        system_prompt=title_prompt,
+                        tools=ToolRegistry(),
+                    )
+                    title_error = None
+                    used_fallback_title = provider is not self.llm
+                    break
+                except TurnCancelled:
+                    raise
+                except Exception as exc:
+                    title_error = exc
+                    if _is_quota_exhausted_error(exc):
+                        try:
+                            provider._cooldown_until = time.monotonic() + _QUOTA_COOLDOWN_SECONDS
+                        except Exception:
+                            pass
+            if title_error is not None and title_response is None:
+                raise title_error
+            if title_response is None:
+                raise ValueError("title request returned no response")
+            self.telemetry.record_llm(
+                elapsed_ms=(time.perf_counter() - title_t0) * 1000.0,
+                input_chars=title_in_chars,
+                output_chars=len(title_response.content or ""),
+                used_fallback=used_fallback_title,
+                input_tokens=title_response.input_tokens,
+                output_tokens=title_response.output_tokens,
+                model=self.config.model,
+            )
+            if title_response.tool_calls:
+                raise ValueError("title response attempted a tool call")
+            candidate = self._clean_session_title(title_response.content)
+            if not candidate:
+                raise ValueError("empty title response")
+            old_title = str(meta.get("title") or "").strip()
+            updated = self.session_store.set_agent_title(self.session_id, candidate)
+            if updated.get("title") != old_title:
+                self.event_bus.emit("session_title_updated", title=updated.get("title", ""))
+        except TurnCancelled:
+            raise
+        except Exception as exc:
+            # A title request must never turn a completed user task into a failure.
+            self.event_bus.emit("session_title_failed", error_type=type(exc).__name__)
+            self.session_store.title_session_from_first_message(
+                self.session_id, getattr(self, "_active_user_input", "")
+            )
+
+    @staticmethod
+    def _clean_session_title(raw: str) -> str:
+        value = " ".join(str(raw or "").replace("\n", " ").split()).strip()
+        if value.startswith("```") and value.endswith("```"):
+            value = value.strip("`").strip()
+        if value.startswith("{") and value.endswith("}"):
+            try:
+                parsed = json.loads(value)
+                value = str(parsed.get("title", ""))
+            except (ValueError, TypeError):
+                value = ""
+        value = re.sub(r"^(?:العنوان|title)\s*[:：-]\s*", "", value, flags=re.I).strip()
+        value = value.strip("\"'«»“”")
+        value = re.sub(r"[.!؟。]+$", "", value).strip()
+        value = value.replace("<", " ").replace(">", " ").strip()
+        value = " ".join(value.split())
+        if not value or len(value) > 120:
+            return ""
+        if value.lower() in {"interactive", "conversation", "chat", "محادثة", "محادثة جديدة"}:
+            return ""
+        return value
+
+    def _execute_tool_calls(
+        self,
+        response,
+        recent_signatures: List[str],
+        calls_used: int,
+    ) -> int:
+        serialized_calls = [
+            {
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.name,
+                    "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                },
+            }
+            for tc in response.tool_calls
+        ]
+        self.conversation.add(
+            Message(role="assistant", content=response.content, tool_calls=serialized_calls)
+        )
+
+        # Pre-flight budget & loop checks in deterministic order
+        plan_items = []
+        if not self._is_subagent and self._turn_snapshot_id is None:
+            if any(tc.name in ("write_workspace_file", "write_file", "edit_file") for tc in response.tool_calls):
+                try:
+                    snap = self.snapshot_manager.create(label=f"auto_{self.session_id}")
+                    sid = snap.get("snapshot_id") or snap.get("id")
+                    if sid:
+                        self._turn_snapshot_id = str(sid)
+                        self._last_turn_snapshot_id = str(sid)
+                except Exception:
+                    pass
+        for tc in response.tool_calls:
+            sig = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+            recent_signatures.append(sig)
+            if self.policy.max_calls_per_turn is not None and calls_used >= self.policy.max_calls_per_turn:
+                self.event_bus.emit("budget_exceeded", tool=tc.name, max_calls=self.policy.max_calls_per_turn)
+                plan_items.append((tc, json.dumps(
+                    {"error": f"Tool call budget exceeded ({self.policy.max_calls_per_turn} calls per turn). Answer now."},
+                    ensure_ascii=False,
+                )))
+            elif recent_signatures.count(sig) >= 3:
+                self.event_bus.emit("loop_detected", signature=sig)
+                plan_items.append((tc, json.dumps(
+                    {"error": "Loop detected (doom-loop guard): same tool and arguments repeated 3+ times. Switch strategy or answer now."},
+                    ensure_ascii=False,
+                )))
+            else:
+                calls_used += 1
+                plan_items.append((tc, None))
+
+        memo = getattr(self, "_turn_tool_memo", None)
+        if memo is None:
+            memo = {}
+            self._turn_tool_memo = memo
+        definitions = {definition.name: definition for definition in self.tools.list_tools()}
+
+        def _notify_call(tc, runnable):
+            if hasattr(self, "_turn_ui"):
+                step = {"name": tc.name, "arguments": tc.arguments,
+                        "explanation": str(tc.arguments.get("explanation", "")), "call_id": tc.id, "state": "running"}
+                self._turn_ui["steps"].append(step)
+                self._turn_ui.setdefault("timeline", []).append({"type": "tool_step", "step": step})
+            if self.on_tool_call:
+                self._ui_call_id = tc.id
+                try:
+                    self.on_tool_call(tc.name, tc.arguments)
+                finally:
+                    self._ui_call_id = ""
+            if runnable:
+                self.event_bus.emit("tool_call", tool=tc.name, arguments=tc.arguments)
+
+        def _record_result(tc, preset, result_str):
+            check_cancelled()
+            state = "completed"
+            try:
+                result_data = json.loads(result_str)
+                if isinstance(result_data, dict) and (result_data.get("error") or result_data.get("passed") is False or result_data.get("ok") is False or result_data.get("returncode", 0) != 0):
+                    state = "failed"
+            except (ValueError, TypeError):
+                pass
+            for step in getattr(self, "_turn_ui", {}).get("steps", []):
+                if step.get("call_id") == tc.id:
+                    step["state"] = state
+            if preset is None:
+                self.event_bus.emit("tool_result", tool=tc.name, preview=result_str[:200])
+            is_err = '"error"' in result_str[:60]
+            if not is_err and hasattr(self, "_turn_ui"):
+                try:
+                    artifact = json.loads(result_str)
+                    if tc.name == "deliver_file" and artifact.get("download_url"):
+                        self._turn_ui["artifacts"].append({"file": artifact})
+                    elif tc.name in ("webapp_publish", "public_preview_start") and (artifact.get("entry_url") or artifact.get("public_url")):
+                        self._turn_ui["artifacts"].append({"site": artifact})
+                except (ValueError, AttributeError):
+                    pass
+            self.telemetry.record_tool(tc.name, is_error=is_err)
+            if not is_err and tc.name in ("write_workspace_file", "write_file", "edit_file") and isinstance(tc.arguments, dict):
+                fpath = tc.arguments.get("path") or tc.arguments.get("filename")
+                if fpath and hasattr(self, "_turn_modified_files"):
+                    self._turn_modified_files.append(str(fpath))
+            for hook in self._hooks["after_tool"]:
+                hook(tc.name, result_str)
+            if self.on_tool_result:
+                self._ui_call_id = tc.id
+                self._ui_tool_state = state
+                try:
+                    self.on_tool_result(tc.name, result_str)
+                finally:
+                    self._ui_call_id = ""
+                    self._ui_tool_state = ""
+            vision_images: List[Dict[str, str]] = []
+            try:
+                parsed_res = json.loads(result_str)
+                if isinstance(parsed_res, dict) and "__vision_image__" in parsed_res:
+                    vi = parsed_res.pop("__vision_image__")
+                    if isinstance(vi, dict) and vi.get("data"):
+                        vision_images.append(
+                            {
+                                "mime_type": vi.get("mime_type", "image/png"),
+                                "data": vi["data"],
+                                "path": vi.get("path", ""),
+                            }
+                        )
+                    result_str = json.dumps(parsed_res, ensure_ascii=False)
+            except Exception:
+                pass
+            pruned_tool_str = prune_tool_output(tc.name, result_str)
+            self.conversation.add(
+                Message(role="tool", content=pruned_tool_str, tool_call_id=tc.id, name=tc.name)
+            )
+            if vision_images:
+                img_path = vision_images[0].get("path", "screenshot.png")
+                self.event_bus.emit("vision_image_attached", tool=tc.name, path=img_path)
+                self.conversation.add(
+                    Message(
+                        role="user",
+                        content=f"[لقطة شاشة بصرية من المتصفح ({img_path}) — حلل ما تراه في الصورة]",
+                        images=vision_images,
+                    )
+                )
+
+        def _is_read_only(tc):
+            definition = definitions.get(tc.name)
+            return tc.name in _READ_ONLY_TOOLS or bool(definition and definition.read_only)
+
+        def _cached_read(tc):
+            signature = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+            if signature in memo:
+                self.event_bus.emit("tool_memo_hit", tool=tc.name)
+                return signature, memo[signature]
+            value = self.cross_session_tool_cache.get(tc.name, tc.arguments)
+            if value is not None:
+                self.event_bus.emit("conversation_tool_cache_hit", tool=tc.name)
+            else:
+                value = self.persistent_tool_cache.get(tc.name, tc.arguments)
+                if value is not None:
+                    self.event_bus.emit("persistent_tool_cache_hit", tool=tc.name)
+                    self.cross_session_tool_cache.put(tc.name, tc.arguments, value)
+            return signature, value
+
+        # Keep response order around mutations. Only contiguous, explicitly
+        # read-only calls may run in parallel; subsequent groups wait for them.
+        index = 0
+        while index < len(plan_items):
+            check_cancelled()
+            tc, preset = plan_items[index]
+            if preset is not None:
+                _notify_call(tc, False)
+                _record_result(tc, preset, preset)
+                index += 1
+                continue
+            if not _is_read_only(tc):
+                memo.clear()
+                _notify_call(tc, True)
+                result = self._execute_timed_tool(tc)
+                _record_result(tc, None, result)
+                index += 1
+                continue
+
+            end = index
+            while end < len(plan_items):
+                candidate, candidate_preset = plan_items[end]
+                if candidate_preset is not None or not _is_read_only(candidate):
+                    break
+                end += 1
+            read_group = plan_items[index:end]
+            pending = []
+            resolved = {}
+            shared_by_signature = {}
+            for group_tc, _ in read_group:
+                _notify_call(group_tc, True)
+                signature, cached = _cached_read(group_tc)
+                if cached is not None:
+                    resolved[group_tc.id] = cached
+                elif signature in shared_by_signature:
+                    pass
+                else:
+                    shared_by_signature[signature] = group_tc.id
+                    pending.append((group_tc, signature))
+            if len(pending) > 1:
+                with ThreadPoolExecutor(max_workers=min(6, len(pending))) as pool:
+                    futures = {}
+                    for group_tc, signature in pending:
+                        context = contextvars.copy_context()
+                        future = pool.submit(context.run, self._execute_timed_tool, group_tc)
+                        futures[future] = (group_tc, signature)
+                    for future, (group_tc, signature) in futures.items():
+                        check_cancelled()
+                        resolved[group_tc.id] = future.result()
+                        shared_by_signature[signature] = group_tc.id
+            elif pending:
+                group_tc, signature = pending[0]
+                resolved[group_tc.id] = self._execute_timed_tool(group_tc)
+                shared_by_signature[signature] = group_tc.id
+
+            for group_tc, _ in read_group:
+                signature = f"{group_tc.name}:{json.dumps(group_tc.arguments, sort_keys=True, ensure_ascii=False)}"
+                owner_id = shared_by_signature.get(signature, group_tc.id)
+                result = resolved.get(group_tc.id, resolved.get(owner_id, ""))
+                if '"error"' not in result[:60]:
+                    memo[signature] = result
+                    self.cross_session_tool_cache.put(group_tc.name, group_tc.arguments, result)
+                    self.persistent_tool_cache.put(group_tc.name, group_tc.arguments, result)
+                _record_result(group_tc, None, result)
+            index = end
+        return calls_used
+
+    def _execute_timed_tool(self, call) -> str:
+        started = time.perf_counter()
+        try:
+            return self.tools.execute(call.name, call.arguments)
+        finally:
+            self.event_bus.emit("tool_execution_timing", tool=call.name, call_id=call.id,
+                                elapsed_ms=round((time.perf_counter() - started) * 1000, 2))
+
+    def _synthesize_on_limit(self, stream: bool = False, on_token: Optional[Callable[[str], None]] = None) -> str:
+        """Attempts one tool-free synthesis turn when max_iterations is reached."""
+        self.conversation.add(
+            Message(
+                role="user",
+                content="تم الوصول إلى الحد الأقصى لخطوات الأدوات. لخّص ما أنجزته وقدّم أفضل إجابة نهائية ممكنة الآن بدون استدعاء أدوات.",
+            )
+        )
+        try:
+            msgs = self.conversation.get_messages()
+            empty_tools = ToolRegistry()
+            if stream:
+                resp = self.llm.stream_generate(
+                    messages=msgs, system_prompt=self._frozen_system_prompt, tools=empty_tools, on_token=on_token
+                )
+            else:
+                resp = self.llm.generate(
+                    messages=msgs, system_prompt=self._frozen_system_prompt, tools=empty_tools
+                )
+            if resp.content and resp.content.strip():
+                return self._finalize_reply(resp.content)
+        except Exception:
+            pass
+        fallback = "تم الوصول إلى الحد الأقصى لخطوات التفكير دون إجابة نهائية."
+        self.conversation.add(Message(role="assistant", content=fallback))
+        return fallback
+
+    def _prefetch_explicit_targets(self, user_input: str) -> None:
+        if _is_fast_conversational_query(user_input):
+            return
+        if self.config.provider == "mock" and not getattr(self.config, "enable_prefetch", False):
+            return
+        candidates = re.findall(r"[\w./-]+\.(?:py|json|md|txt|html|css|js|yaml|yml)", user_input or "")
+        ws = self.config.workspace_dir.resolve()
+        valid_paths: List[Path] = []
+        for raw in candidates:
+            try:
+                p = (ws / raw).resolve()
+                if p.is_relative_to(ws) and p.is_file() and p.stat().st_size <= 128_000:
+                    valid_paths.append(p)
+            except Exception:
+                continue
+            if len(valid_paths) >= 2:
+                break
+        if not valid_paths or not hasattr(self, "_turn_tool_memo"):
+            return
+
+        def _read_one(p: Path) -> tuple[str, str]:
+            rel = str(p.relative_to(ws))
+            sig = f"read_workspace_file:{json.dumps({'path': rel}, sort_keys=True, ensure_ascii=False)}"
+            return sig, json.dumps({"path": rel, "content": p.read_text(encoding="utf-8", errors="replace")}, ensure_ascii=False)
+
+        with ThreadPoolExecutor(max_workers=min(2, len(valid_paths))) as pool:
+            for sig, payload in pool.map(_read_one, valid_paths):
+                self._turn_tool_memo[sig] = payload
+        self.event_bus.emit("predictive_prefetch", count=len(valid_paths))
+
+    def _run_loop(
+        self,
+        user_input: str,
+        stream: bool = False,
+        on_token: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        slash_mode = ""
+        slash = parse_slash_command(user_input)
+        if slash is not None:
+            cmd = slash["command"]
+            arg = slash["arg"]
+            if cmd in ("/help", "/stats", "/verify"):
+                instant_out = execute_instant_slash_command(self, cmd, arg)
+                if instant_out is not None:
+                    self._active_user_input = user_input
+                    u_msg = Message(role="user", content=user_input)
+                    self.conversation.add(u_msg)
+                    self.session_store.log_message(self.session_id, u_msg)
+                    self.event_bus.emit("slash_command_executed", command=cmd)
+                    if stream and on_token is not None:
+                        on_token(instant_out)
+                    return self._finalize_reply(instant_out)
+            elif cmd in ("/fast", "/deep") and arg:
+                slash_mode = cmd[1:]
+                user_input = arg
+                self.event_bus.emit("slash_mode_override", mode=slash_mode)
+
+        intent_info = classify_user_intent(user_input)
+        effective_task_for_tools = user_input
+        prior_msgs = self.conversation.get_messages()
+        if prior_msgs and intent_info.get("intent") == "action_followup":
+            recent_users = [m.content for m in prior_msgs if m.role == "user" and (m.content or "").strip()][-3:]
+            for prev_u in reversed(recent_users):
+                prev_cls = classify_user_intent(prev_u)
+                if prev_cls.get("intent") in ("code_and_files", "research_and_media"):
+                    intent_info = dict(prev_cls)
+                    effective_task_for_tools = f"{prev_u}\n{user_input}"
+                    break
+        tiered_fast = getattr(self.config, "fast_model", None) or os.getenv("ETHOS_FAST_MODEL", "").strip()
+        tiered_strong = getattr(self.config, "strong_model", None) or os.getenv("ETHOS_STRONG_MODEL", "").strip()
+        if self.model_router is not None:
+            self.config.model = self.model_router.select_model(user_input)
+        elif tiered_fast or tiered_strong:
+            intent_cat = intent_info.get("intent", "general")
+            if (slash_mode == "fast" or (slash_mode != "deep" and intent_cat == "casual_or_qa")) and tiered_fast:
+                self.config.model = tiered_fast
+                self.event_bus.emit("tiered_model_selected", tier="fast", intent=intent_cat, model=self.config.model)
+            elif (slash_mode == "deep" or intent_cat in ("code_and_files", "research_and_media")) and tiered_strong:
+                self.config.model = tiered_strong
+                self.event_bus.emit("tiered_model_selected", tier="strong", intent=intent_cat, model=self.config.model)
+            else:
+                self.config.model = self._base_model
+
+        user_msg = Message(role="user", content=user_input)
+        self._active_user_input = user_input
+        turn_system_prompt = self._build_turn_system_prompt(user_input)
+        self.conversation.add(user_msg)
+        self.session_store.log_message(self.session_id, user_msg)
+
+        msgs = self.conversation.get_messages()
+        total_chars = sum(len(m.content or "") for m in msgs)
+        if len(msgs) >= self.config.auto_compress_threshold or total_chars >= self.config.max_context_chars:
+            self.compress_context(keep_last=6)
+
+        recent_signatures: List[str] = []
+        self._turn_modified_files: List[str] = []
+        self._turn_ui = {"intro": [], "steps": [], "artifacts": [], "timeline": []}
+        self._turn_tool_memo: Dict[str, str] = {}
+        calls_used = 0
+        reflection_rounds = 0
+        verify_retries = 0
+        action_nudge_retries = 0
+        consecutive_tool_errors = 0
+        reflection_enabled = (
+            False if slash_mode == "fast"
+            else (True if slash_mode == "deep" and self.config.provider != "mock" else (
+                self.config.enable_reflection
+                if self.config.enable_reflection is not None
+                else (self.config.provider != "mock" and not self._is_subagent and not _is_fast_conversational_query(user_input))
+            ))
+        )
+        self._active_turn_t0 = time.perf_counter()
+        self._turn_snapshot_id = None
+        self.event_bus.emit("turn_started", user_input=user_input[:200], stream=stream, model=self.config.model)
+        if intent_info.get("intent") in ("code_and_files", "research_and_media", "action_followup"):
+            intro = self._generate_execution_intro(effective_task_for_tools)
+            turn_system_prompt += (
+                "\n[التمهيد الذي كتبته وعُرض للمستخدم بالفعل]: " + intro +
+                "\nابدأ التنفيذ بالأدوات الآن. لا تكرر التمهيد، واجعل ردك النهائي يشرح النتيجة الفعلية."
+            )
+        self._prefetch_explicit_targets(user_input)
+        self._active_tool_schemas = self.tools.scoped_for_task(effective_task_for_tools)
+        self.event_bus.emit(
+            "tool_schema_scoped", count=len(self._active_tool_schemas.list_tools()),
+            names=[t.name for t in self._active_tool_schemas.list_tools()],
+        )
+        iteration = 0
+        while self.config.max_iterations is None or iteration < self.config.max_iterations:
+            check_cancelled()
+            if self.model_router is not None:
+                self.config.model = self.model_router.select_for_phase(user_input, phase="execute", iteration=iteration)
+            if iteration > 0:
+                cur_msgs = self.conversation.get_messages()
+                cur_chars = sum(len(m.content or "") for m in cur_msgs)
+                if len(cur_msgs) >= self.config.auto_compress_threshold or cur_chars >= self.config.max_context_chars:
+                    self.compress_context(keep_last=6, use_llm=False)
+                    self.event_bus.emit("context_auto_compacted", kept=6)
+            self.event_bus.emit("llm_response_started")
+            response = self._generate_with_fallback(
+                turn_system_prompt, stream=stream, on_token=on_token
+            )
+            if not response.tool_calls:
+                resp_txt_clean = (response.content or "").strip()
+                has_budget_nudge = (self.config.max_iterations is None) or (iteration < self.config.max_iterations - 1)
+                if action_nudge_retries < 1 and has_budget_nudge and not resp_txt_clean:
+                    action_nudge_retries += 1
+                    self.event_bus.emit("action_nudge", reason="empty_response")
+                    self.conversation.add(Message(
+                        role="user",
+                        content="لم تُقدّم إجابة أو تنفّذ أي أداة. نفّذ المهمة المطلوبة الآن باستخدام الأدوات المناسبة أو قدّم رداً واضحاً ومباشراً.",
+                    ))
+                    iteration += 1
+                    continue
+                if (
+                    action_nudge_retries < 1
+                    and has_budget_nudge
+                    and calls_used == 0
+                    and intent_info.get("intent") == "code_and_files"
+                    and any(p in resp_txt_clean for p in ("سأبدأ", "سأقوم", "خطة سريعة", "خطة التنفيذ", "بإنشاء الملفات", "I will create", "I'll build"))
+                ):
+                    action_nudge_retries += 1
+                    self.event_bus.emit("action_nudge", reason="plan_without_tools")
+                    self.conversation.add(Message(role="assistant", content=resp_txt_clean))
+                    self.conversation.add(Message(
+                        role="user",
+                        content="لا تكتفِ بكتابة خطة نصية — نفّذ الخطوات فعلياً الآن واستخدم أدوات كتابة الملفات (write_workspace_file / webapp_publish) لإنشاء المشروع وتسليمه.",
+                    ))
+                    iteration += 1
+                    continue
+                if reflection_enabled and reflection_rounds < self.config.max_reflection_rounds:
+                    reflection_rounds += 1
+                    self.event_bus.emit("reflection_started", round=reflection_rounds)
+                    if self.model_router is not None:
+                        self.config.model = self.model_router.select_for_phase(user_input, phase="reflect", iteration=iteration)
+                    auto_verify = None
+                    if self._turn_modified_files:
+                        auto_verify = self.critic.verify(
+                            expected_files=list(dict.fromkeys(self._turn_modified_files)),
+                            run_tests=True,
+                            backend=self.execution_backend,
+                        )
+                    req_verify = self.critic.verify_requirements(user_input, response.content or "")
+                    if not req_verify.get("passed", True):
+                        if auto_verify is None:
+                            auto_verify = {"passed": False, "issues": list(req_verify["issues"])}
+                        else:
+                            auto_verify["passed"] = False
+                            auto_verify.setdefault("issues", []).extend(req_verify["issues"])
+                    reflection = self.critic.reflect_on_response(
+                        llm=self.llm,
+                        user_input=user_input,
+                        draft_response=response.content or "",
+                        tool_registry_empty=ToolRegistry(),
+                        recent_messages=self.conversation.get_messages(),
+                        verify_result=auto_verify,
+                    )
+                    self.event_bus.emit(
+                        "reflection_completed",
+                        round=reflection_rounds,
+                        passed=reflection["passed"],
+                        action=reflection["action"],
+                        critique=reflection["critique"][:200],
+                    )
+                    has_budget = (self.config.max_iterations is None) or (iteration < self.config.max_iterations - 1)
+                    if reflection["action"] == "continue_tools" and has_budget:
+                        self.conversation.add(Message(role="assistant", content=response.content or ""))
+                        critique_note = reflection["critique"] or "المسودة تحتاج إلى تحقق أو خطوات إضافية."
+                        next_inst = reflection["next_instruction"] or "استخدم الأدوات المتاحة لإكمال النقص والتحقق من النتيجة."
+                        self.conversation.add(
+                            Message(
+                                role="user",
+                                content=f"[تأمل ومراجعة ذاتية / Self-Reflection]: {critique_note}\nالتوجيه: {next_inst}",
+                            )
+                        )
+                        iteration += 1
+                        continue
+                    if reflection["action"] == "revise" and reflection["improved_response"]:
+                        return self._finalize_reply(reflection["improved_response"])
+                if self._turn_modified_files:
+                    v_issues = self.verify_turn_modified_files()
+                    if v_issues and verify_retries < 1:
+                        verify_retries += 1
+                        self.event_bus.emit("output_verification_failed", issues=v_issues)
+                        self.conversation.add(Message(role="assistant", content=response.content or ""))
+                        self.conversation.add(Message(
+                            role="user",
+                            content="[Output Verifier Gate] Fix these file issues before replying:\n- " + "\n- ".join(v_issues),
+                        ))
+                        iteration += 1
+                        continue
+                    if not v_issues:
+                        self.event_bus.emit("output_verification_passed", files=list(self._turn_modified_files))
+                return self._finalize_reply(response.content)
+            if not self._turn_ui["intro"] and not (response.content or "").strip():
+                # Even a short question can require execution (for example,
+                # querying the current time). Do not start tools without an intro.
+                self._generate_execution_intro(effective_task_for_tools)
+            if (response.content or "").strip():
+                note_txt = response.content.strip()
+                if note_txt not in self._turn_ui["intro"]:
+                    self._turn_ui["intro"].append(note_txt)
+                self._turn_ui["timeline"].append({"type": "progress_note", "text": note_txt})
+                self.event_bus.emit("progress_note", text=note_txt)
+                if self.on_progress_note:
+                    self.on_progress_note(note_txt)
+            prev_errs = int(self.telemetry.tool_errors)
+            calls_used = self._execute_tool_calls(response, recent_signatures, calls_used)
+            if int(self.telemetry.tool_errors) > prev_errs:
+                consecutive_tool_errors += 1
+                if consecutive_tool_errors >= 2:
+                    self.event_bus.emit("dynamic_replan_triggered", consecutive_errors=consecutive_tool_errors)
+                    self.conversation.add(Message(
+                        role="user",
+                        content="[Dynamic Re-Planner] Multiple consecutive tool errors occurred. Stop repeating the failing step, formulate an alternative plan, and proceed with a different approach.",
+                    ))
+                    consecutive_tool_errors = 0
+            else:
+                consecutive_tool_errors = 0
+            if self.config.auto_checkpoint and not self._is_subagent:
+                self.save_checkpoint(name="latest")
+            iteration += 1
+
+        return self._synthesize_on_limit(stream=stream, on_token=on_token)
+
+    def create_turn_control(self, request_id: str = "") -> TurnControl:
+        control = TurnControl(request_id or uuid.uuid4().hex)
+        with self._controls_lock:
+            if control.request_id in self._controls:
+                raise ValueError("Request ID is already active")
+            self._controls[control.request_id] = control
+        return control
+
+    def release_turn_control(self, control):
+        with self._controls_lock:
+            if self._controls.get(control.request_id) is control:
+                self._controls.pop(control.request_id)
+
+    def cancel_turn(self, request_id):
+        with self._controls_lock:
+            control = self._controls.get(request_id)
+        if control is None:
+            return False
+        control.cancel()
+        return True
+
+    def _run_controlled(self, user_input, stream=False, on_token=None, cancellation=None):
+        control = cancellation or self.create_turn_control()
+        started = False
+        try:
+            with cancellation_scope(control):
+                started = True
+                self._turn_ui = {"intro": [], "steps": [], "artifacts": [], "timeline": []}
+                return self._run_loop(user_input, stream=stream, on_token=on_token)
+        except TurnCancelled:
+            if not started:
+                raise
+            # Preserve completed work and close outstanding tool protocol records.
+            messages = self.conversation.get_messages()
+            answered = {m.tool_call_id for m in messages if m.role == "tool"}
+            for message in messages:
+                for call in message.tool_calls or []:
+                    if call.get("id") not in answered:
+                        self.conversation.add(Message(role="tool", tool_call_id=call["id"],
+                                                      name=call.get("function", {}).get("name", ""),
+                                                      content='{"cancelled": true}'))
+            self._turn_ui["outcome"] = "stopped"
+            for step in self._turn_ui["steps"]:
+                if step.get("state") == "running":
+                    step["state"] = "stopped"
+            stopped = Message(role="assistant", content="تم إيقاف المهمة.")
+            self.conversation.add(stopped)
+            self.session_store.log_message(self.session_id, stopped)
+            self.session_store.save_presentation(self.session_id, stopped.timestamp, self._turn_ui)
+            self.event_bus.emit("turn_cancelled", request_id=control.request_id)
+            raise
+        finally:
+            self.release_turn_control(control)
+
+    def run(self, user_input: str) -> str:
+        """Processes a user request through the ReAct tool-calling loop."""
+        return self._run_controlled(user_input, stream=False)
+
+    def run_stream(
+        self,
+        user_input: str,
+        on_token: Optional[Callable[[str], None]] = None,
+        cancellation: Optional[TurnControl] = None,
+    ) -> str:
+        """Runs the agent loop and streams final response tokens via on_token."""
+        return self._run_controlled(user_input, stream=True, on_token=on_token, cancellation=cancellation)
+
+
+    def run_multi_agent_pipeline(self, goal: str, roles: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Executes a goal through typed isolated role handoffs (Researcher -> Coder -> Reviewer)."""
+        def _role_runner(role: str, prompt: str) -> str:
+            return self._run_subagent(prompt)
+        orch = MultiAgentOrchestrator(subagent_runner=_role_runner)
+        res = orch.run_pipeline(goal=goal, roles=roles)
+        self.event_bus.emit("multi_agent_handoff_completed", roles=res["roles_executed"])
+        return res
+
+    def run_structured(self, prompt: str, required_keys: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Runs the agent and parses/validates a structured JSON object with 1-retry repair."""
+        keys_hint = f" (المفاتيح المطلوبة: {required_keys})" if required_keys else ""
+        raw = self.run(f"{prompt}\nأجب بصيغة JSON صالحة فقط{keys_hint}.")
+        for attempt in range(2):
+            cleaned = raw.strip()
+            if cleaned.startswith("```"):
+                cleaned = cleaned.strip("`").strip()
+                if cleaned.lower().startswith("json"):
+                    cleaned = cleaned[4:].strip()
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, dict) and all(k in parsed for k in (required_keys or [])):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+            if attempt == 0:
+                raw = self.run(f"المخرج السابق لم يكن JSON صالحاً بالمفاتيح المطلوبة {required_keys}. أعد الإخراج بصيغة JSON فقط.")
+        return {"raw": raw, "error": "Failed to produce valid structured JSON"}
+
+    def run_due_cron_jobs(self) -> List[Dict[str, Any]]:
+        """Executes any scheduled cron jobs that are due."""
+        return self.cron_scheduler.run_due_jobs(
+            lambda prompt: GeneralAIAgent(
+                config=self.config,
+                llm=self.llm,
+                fallback_llm=self.fallback_llm,
+                _is_subagent=True,
+            ).run(prompt)
+        )
+
+    def reset_conversation(self) -> None:
+        self.conversation.clear()
+        self.session_id = self.session_store.new_session(title="interactive")
+        self._frozen_system_prompt = self._assemble_system_prompt()
+
+
+    def wait_for_human_takeover(self, reason: str, url: str = "", timeout: float = 300.0) -> Dict[str, Any]:
+        """Pauses execution until the user resolves a login/CAPTCHA/confirmation via /api/sessions/continue."""
+        self._human_gate_event.clear()
+        self._human_gate_note = ""
+        self.event_bus.emit("human_takeover_requested", reason=reason, url=url)
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        resumed = False
+        while time.monotonic() < deadline:
+            check_cancelled()
+            if self._human_gate_event.wait(timeout=min(0.1, max(0, deadline - time.monotonic()))):
+                resumed = True
+                break
+        self.event_bus.emit("human_takeover_resolved", resumed=resumed, note=self._human_gate_note)
+        return {"resumed": resumed, "note": self._human_gate_note, "reason": reason}
+
+    def resolve_human_takeover(self, note: str = "") -> None:
+        """Signals a waiting agent turn to continue after human intervention."""
+        self._human_gate_note = (note or "").strip()
+        self._human_gate_event.set()
+
+    def shutdown(self) -> None:
+        self.public_previews.shutdown()
+        self.process_manager.shutdown_all()
+        self.browser.close()
+
+    def list_tool_names(self) -> List[str]:
+        return [t.name for t in self.tools.list_tools()]
+
+    def _on_event_for_automation(self, evt: Any) -> None:
+        ev_type = getattr(evt, "event_type", "")
+        if not ev_type or ev_type.startswith("automation_") or self._in_automation:
+            return
+        self._in_automation = True
+        try:
+            self.automation_engine.trigger_event(
+                ev_type,
+                getattr(evt, "payload", {}),
+                self._run_subagent,
+            )
+        finally:
+            self._in_automation = False
+
+    def fire_automation_event(self, event_type: str, payload: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """Triggers matching Event-Driven Automation rules in isolated subagents."""
+        self.event_bus.emit("automation_event_fired", target_event=event_type, payload=payload or {})
+        self._in_automation = True
+        try:
+            executed = self.automation_engine.trigger_event(
+                event_type,
+                payload or {},
+                self._run_subagent,
+            )
+        finally:
+            self._in_automation = False
+        self.event_bus.emit("automation_event_completed", target_event=event_type, count=len(executed))
+        return executed

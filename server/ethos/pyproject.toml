@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "general-ai-agent"
+version = "2.0.0"
+description = "Original Hermes-class General AI Agent with Linux, Chrome, MCP, Streaming, Subagents, Cron, and Telegram Gateway."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+browser = ["playwright>=1.48.0"]
+
+[project.scripts]
+general-agent = "main:main"
