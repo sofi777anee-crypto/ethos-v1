@@ -108,6 +108,7 @@ data class EthosUiState(
     val evalData: JsonObject? = null,
     val walletData: JsonObject? = null,
     val browserData: JsonObject? = null,
+    val knowledgeSearchResults: List<JsonObject> = emptyList(),
     val cronJobs: List<JsonObject> = emptyList(),
     val projects: List<JsonObject> = emptyList(),
     val files: List<WorkspaceFile> = emptyList(),
@@ -1584,6 +1585,28 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         saveProfilePatch(patch, "Knowledge added")
     }
 
+    fun editKnowledgeItem(index: Int, title: String, content: String) {
+        if (content.trim().isBlank()) {
+            showToast("Content is required")
+            return
+        }
+        val knowledge = _uiState.value.profileState?.obj("knowledge")
+        val items = (knowledge?.arr("items") ?: JsonArray(emptyList())).mapIndexed { i, element ->
+            if (i == index && element is JsonObject) {
+                JsonObject(element.toMutableMap().apply {
+                    put("title", JsonPrimitive(title.trim().ifBlank { "Note" }))
+                    put("content", JsonPrimitive(content.trim()))
+                })
+            } else element
+        }
+        saveProfilePatch(buildJsonObject {
+            put("knowledge", buildJsonObject {
+                put("enabled", knowledge?.bool("enabled") ?: true)
+                put("items", JsonArray(items))
+            })
+        }, "Knowledge updated")
+    }
+
     fun deleteKnowledgeItem(index: Int) {
         val knowledge = _uiState.value.profileState?.obj("knowledge")
         val items = (knowledge?.arr("items") ?: JsonArray(emptyList()))
@@ -1625,6 +1648,20 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 put("knowledge", buildJsonObject { put("enabled", enabled) })
             },
         )
+    }
+
+    fun searchKnowledge(query: String) {
+        if (query.trim().isBlank()) {
+            _uiState.update { it.copy(knowledgeSearchResults = emptyList()) }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val data = api.searchKnowledge(query.trim())
+                val results = data.arr("results")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                _uiState.update { it.copy(knowledgeSearchResults = results) }
+            } catch (e: Exception) { showToast(e.message ?: "Could not search knowledge") }
+        }
     }
 
     fun addWorkflowEmail(alias: String, instruction: String) {

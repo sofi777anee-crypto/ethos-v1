@@ -26,6 +26,7 @@ from pathlib import Path
 import socket
 import threading
 import time
+import uuid
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterable, Optional
@@ -216,6 +217,48 @@ def _save_profile_state(data_dir: Path, state: dict) -> None:
     pfile = data_dir / "profile_state.json"
     pfile.parent.mkdir(parents=True, exist_ok=True)
     pfile.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _sync_profile_knowledge(agent_obj: GeneralAIAgent, state: dict, old_items: Optional[list] = None) -> None:
+    """Normalize profile knowledge IDs and atomically rebuild its dedicated search namespace."""
+    knowledge = state.setdefault("knowledge", {"enabled": True, "items": []})
+    if not isinstance(knowledge, dict):
+        knowledge = {"enabled": True, "items": []}
+        state["knowledge"] = knowledge
+    raw_items = knowledge.get("items", [])
+    if not isinstance(raw_items, list):
+        raw_items = []
+    knowledge["items"] = raw_items
+    existing_items = list(old_items or []) + list(raw_items)
+    legacy_paths = set()
+    for item in existing_items:
+        if isinstance(item, dict):
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(item.get("title") or "Note")).strip("_") or "note"
+            legacy_paths.add(f"knowledge/{slug}.md")
+
+    normalized_items = []
+    documents = {}
+    used_ids = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "Note").strip() or "Note"
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        raw_id = str(item.get("id") or "")
+        item_id = raw_id if re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", raw_id) else uuid.uuid4().hex
+        if item_id in used_ids:
+            item_id = uuid.uuid4().hex
+        used_ids.add(item_id)
+        normalized = {**item, "id": item_id, "title": title, "content": content}
+        normalized_items.append(normalized)
+        if knowledge.get("enabled", True) and item.get("enabled", True):
+            documents[f"profile_knowledge/{item_id}.md"] = f"# {title}\n\n{content}"
+    knowledge["items"] = normalized_items
+    for legacy_path in legacy_paths:
+        agent_obj.knowledge_base.index_text(legacy_path, "")
+    agent_obj.knowledge_base.replace_namespace("profile_knowledge", documents)
 
 
 def create_http_server(
@@ -1010,6 +1053,22 @@ def create_http_server(
             if self.path == "/api/profile/state":
                 with target_lock:
                     pstate = _profile_state_for(target_agent, user_id)
+                    knowledge = pstate.get("knowledge") or {}
+                    items = knowledge.get("items", []) if isinstance(knowledge, dict) else []
+                    if not isinstance(items, list):
+                        items = []
+                    needs_migration = (
+                        not isinstance(knowledge, dict)
+                        or not isinstance(knowledge.get("items", []), list)
+                        or any(not isinstance(item, dict) or not item.get("id") for item in items)
+                    )
+                    if needs_migration:
+                        try:
+                            _sync_profile_knowledge(target_agent, pstate)
+                            _save_profile_state(target_agent.config.data_dir, pstate)
+                        except Exception as exc:
+                            self._send_json(500, {"error": f"Could not migrate knowledge: {_safe_err(exc)}"})
+                            return
                 safe_state = json.loads(json.dumps(pstate))
                 ea = safe_state.get("email_agent", {})
                 if "password" in ea:
@@ -1020,6 +1079,53 @@ def create_http_server(
                 with target_lock:
                     mem = target_agent.memory_store.format_for_prompt()
                 self._send_json(200, {"memory": mem})
+                return
+            if urllib.parse.urlparse(self.path).path == "/api/knowledge/search":
+                params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                query = str((params.get("q") or [""])[0]).strip()
+                if not query:
+                    self._send_json(400, {"error": "q is required"})
+                    return
+                with target_lock:
+                    pstate = _profile_state_for(target_agent, user_id)
+                    knowledge = pstate.get("knowledge") or {}
+                    items = knowledge.get("items", []) if isinstance(knowledge, dict) else []
+                    if not isinstance(items, list):
+                        items = []
+                    needs_migration = (
+                        not isinstance(knowledge, dict)
+                        or not isinstance(knowledge.get("items", []), list)
+                        or any(not isinstance(item, dict) or not item.get("id") for item in items)
+                    )
+                    if needs_migration:
+                        try:
+                            _sync_profile_knowledge(target_agent, pstate)
+                            _save_profile_state(target_agent.config.data_dir, pstate)
+                            knowledge = pstate.get("knowledge") or {}
+                            items = knowledge.get("items", []) if isinstance(knowledge, dict) else []
+                        except Exception as exc:
+                            self._send_json(500, {"error": f"Could not migrate knowledge: {_safe_err(exc)}"})
+                            return
+                    active = {
+                        str(item.get("id")): item
+                        for item in items
+                        if isinstance(item, dict) and item.get("id") and item.get("enabled", True)
+                    } if knowledge.get("enabled", True) else {}
+                    hits = target_agent.knowledge_base.search(
+                        query, limit=10, path_prefix="profile_knowledge/"
+                    ) if active else []
+                results = []
+                for hit in hits:
+                    item_id = str(hit.get("doc_path", "")).removeprefix("profile_knowledge/").removesuffix(".md")
+                    item = active.get(item_id)
+                    if item:
+                        results.append({
+                            "id": item_id,
+                            "title": item.get("title", "Note"),
+                            "snippet": hit.get("snippet") or str(item.get("content", ""))[:260],
+                            "score": hit.get("score", 0),
+                        })
+                self._send_json(200, {"query": query, "results": results})
                 return
             if self.path == "/api/cron":
                 with target_lock:
@@ -2481,6 +2587,8 @@ def create_http_server(
             if self.path == "/api/profile/state":
                 with target_lock:
                     pstate = _profile_state_for(target_agent, user_id)
+                    previous_items = (pstate.get("knowledge") or {}).get("items", [])
+                    previous_knowledge_items = list(previous_items) if isinstance(previous_items, list) else []
                     for section in (
                         "knowledge", "mail_ethos", "cloud_browser", "integrations",
                         "email_agent", "phone_agent", "my_computer", "wallet",
@@ -2493,15 +2601,10 @@ def create_http_server(
                                 pstate[section] = body[section]
                     if "knowledge" in body and hasattr(target_agent, "knowledge_base"):
                         try:
-                            for item in pstate["knowledge"].get("items", []):
-                                if item.get("enabled", True) and item.get("content"):
-                                    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(item.get("title", "note"))).strip("_") or "note"
-                                    target_agent.knowledge_base.index_text(
-                                        f"knowledge/{slug}.md",
-                                        item.get("content", ""),
-                                    )
-                        except Exception:
-                            pass
+                            _sync_profile_knowledge(target_agent, pstate, previous_knowledge_items)
+                        except Exception as exc:
+                            self._send_json(500, {"error": f"Could not synchronize knowledge index: {_safe_err(exc)}"})
+                            return
                     _save_profile_state(target_agent.config.data_dir, pstate)
                 self._send_json(200, pstate)
                 return

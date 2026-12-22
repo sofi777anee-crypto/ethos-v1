@@ -119,9 +119,11 @@ fun ProfileScreen(
     onAddVoice: (String) -> Unit,
     onRemoveVoice: (Int) -> Unit,
     onAddKnowledge: (String, String) -> Unit,
+    onEditKnowledge: (Int, String, String) -> Unit,
     onDeleteKnowledge: (Int) -> Unit,
     onToggleKnowledge: (Boolean) -> Unit,
     onToggleKnowledgeItem: (Int, Boolean) -> Unit,
+    onSearchKnowledge: (String) -> Unit,
     onTriggerMail: (String, String) -> Unit,
     onAddWorkflow: (String, String) -> Unit,
     onRemoveWorkflow: (Int) -> Unit,
@@ -150,6 +152,7 @@ fun ProfileScreen(
     var editName by remember { mutableStateOf(false) }
     var editEmail by remember { mutableStateOf(false) }
     var addKnowledge by remember { mutableStateOf(false) }
+    var editKnowledgeIndex by remember { mutableStateOf<Int?>(null) }
     var addVoice by remember { mutableStateOf(false) }
     var addWorkflow by remember { mutableStateOf(false) }
     var addSender by remember { mutableStateOf(false) }
@@ -302,9 +305,11 @@ fun ProfileScreen(
                 onAddVoice = { addVoice = true },
                 onRemoveVoice = onRemoveVoice,
                 onAddKnowledge = { addKnowledge = true },
+                onEditKnowledge = { editKnowledgeIndex = it },
                 onDeleteKnowledge = onDeleteKnowledge,
                 onToggleKnowledge = onToggleKnowledge,
                 onToggleKnowledgeItem = onToggleKnowledgeItem,
+                onSearchKnowledge = onSearchKnowledge,
                 onAddWorkflow = { addWorkflow = true },
                 onRemoveWorkflow = onRemoveWorkflow,
                 onAddSender = { addSender = true },
@@ -377,6 +382,16 @@ fun ProfileScreen(
     if (addKnowledge) TwoFieldDialog("Add Knowledge", "Title", "Knowledge content", onDismiss = { addKnowledge = false }) { title, content ->
         addKnowledge = false; onAddKnowledge(title, content)
     }
+    editKnowledgeIndex?.let { index ->
+        val item = state.profileState?.obj("knowledge")?.arr("items")?.getOrNull(index) as? JsonObject
+        if (item != null) TwoFieldDialog(
+            "Edit Knowledge", "Title", "Knowledge content",
+            initialFirst = item.str("title"), initialSecond = item.str("content"),
+            onDismiss = { editKnowledgeIndex = null },
+        ) { title, content ->
+            editKnowledgeIndex = null; onEditKnowledge(index, title, content)
+        }
+    }
     if (addWorkflow) TwoFieldDialog("Add Workflow Email", "Alias (e.g. reports@example.com)", "Instruction", onDismiss = { addWorkflow = false }) { alias, instruction ->
         addWorkflow = false; onAddWorkflow(alias, instruction)
     }
@@ -423,9 +438,11 @@ private fun ColumnScope.ProfileSubpage(
     onAddVoice: () -> Unit,
     onRemoveVoice: (Int) -> Unit,
     onAddKnowledge: () -> Unit,
+    onEditKnowledge: (Int) -> Unit,
     onDeleteKnowledge: (Int) -> Unit,
     onToggleKnowledge: (Boolean) -> Unit,
     onToggleKnowledgeItem: (Int, Boolean) -> Unit,
+    onSearchKnowledge: (String) -> Unit,
     onAddWorkflow: () -> Unit,
     onRemoveWorkflow: (Int) -> Unit,
     onAddSender: () -> Unit,
@@ -534,6 +551,8 @@ private fun ColumnScope.ProfileSubpage(
                 }
             }
             "knowledge" -> {
+                var knowledgeQuery by remember { mutableStateOf("") }
+                var knowledgeSearched by remember { mutableStateOf(false) }
                 CardGroup {
                     ToggleRow("Use knowledge", knowledge?.bool("enabled") != false, onToggleKnowledge)
                 }
@@ -553,8 +572,21 @@ private fun ColumnScope.ProfileSubpage(
                                 Text(item.str("content"), color = colors.muted, fontSize = 13.sp)
                             }
                             Checkbox(checked = item.bool("enabled"), onCheckedChange = { onToggleKnowledgeItem(index, it) })
+                            Text(ethosUiText("Edit"), color = colors.blue, modifier = Modifier.clickable { onEditKnowledge(index) }.padding(8.dp))
                             Text(ethosUiText("×"), color = colors.danger, modifier = Modifier.clickable { onDeleteKnowledge(index) }.padding(8.dp))
                         }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                SectionTitle(ethosUiText("Search knowledge"))
+                EthosTextField(knowledgeQuery, { knowledgeQuery = it }, "Search saved knowledge")
+                Spacer(Modifier.height(8.dp))
+                SmallAction(ethosUiText("Search")) { knowledgeSearched = knowledgeQuery.isNotBlank(); onSearchKnowledge(knowledgeQuery) }
+                if (knowledgeSearched && state.knowledgeSearchResults.isEmpty()) EmptyMessage(ethosUiText("No matching knowledge found"))
+                state.knowledgeSearchResults.forEach { result ->
+                    CardGroup(modifier = Modifier.padding(top = 8.dp), contentPadding = PaddingValues(12.dp)) {
+                        Text(result.str("title"), color = colors.text, fontWeight = FontWeight.SemiBold)
+                        Text(result.str("snippet"), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
                 SmallAction(ethosUiText("+ Add now"), onAddKnowledge)
@@ -976,12 +1008,14 @@ private fun TwoFieldDialog(
     title: String,
     firstPlaceholder: String,
     secondPlaceholder: String,
+    initialFirst: String = "",
+    initialSecond: String = "",
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
-    var first by remember(title) { mutableStateOf("") }
-    var second by remember(title) { mutableStateOf("") }
+    var first by remember(title) { mutableStateOf(initialFirst) }
+    var second by remember(title) { mutableStateOf(initialSecond) }
     Dialog(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
             Text(ethosUiText(title), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)

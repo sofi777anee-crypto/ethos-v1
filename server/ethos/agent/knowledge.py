@@ -68,6 +68,44 @@ class KnowledgeBase:
             conn.commit()
         return len(chunks)
 
+    def replace_namespace(self, namespace: str, documents: Dict[str, str]) -> Dict[str, int]:
+        """Atomically replace all indexed documents under a managed path prefix."""
+        prefix = namespace.rstrip("/") + "/"
+        chunk_size, overlap = 800, 120
+        step = chunk_size - overlap
+        prepared: List[tuple[str, List[str]]] = []
+        for raw_path, raw_text in documents.items():
+            path = str(raw_path).replace("\\", "/").lstrip("/")
+            text = str(raw_text or "")
+            if not path.startswith(prefix) or not text.strip():
+                continue
+            pieces: List[str] = []
+            for start in range(0, len(text), step):
+                piece = text[start : start + chunk_size]
+                if piece.strip():
+                    pieces.append(piece)
+                if start + chunk_size >= len(text):
+                    break
+            prepared.append((path, pieces))
+
+        chunks_count = 0
+        with self._connect() as conn:
+            existing = [row[0] for row in conn.execute(
+                "SELECT DISTINCT doc_path FROM kb_chunks WHERE substr(doc_path, 1, ?) = ?",
+                (len(prefix), prefix),
+            ).fetchall()]
+            for old_path in existing:
+                conn.execute("DELETE FROM kb_chunks WHERE doc_path = ?", (old_path,))
+            for path, pieces in prepared:
+                for idx, piece in enumerate(pieces):
+                    conn.execute(
+                        "INSERT INTO kb_chunks (doc_path, chunk_index, content) VALUES (?, ?, ?)",
+                        (path, str(idx), piece),
+                    )
+                chunks_count += len(pieces)
+            conn.commit()
+        return {"documents_indexed": len(prepared), "chunks_indexed": chunks_count}
+
     def index_workspace(self, subdir: str = ".") -> Dict[str, int]:
         target = (self.workspace_dir / subdir).resolve()
         if not target.is_relative_to(self.workspace_dir) or not target.exists():
@@ -83,11 +121,13 @@ class KnowledgeBase:
                     files_count += 1
         return {"files_indexed": files_count, "chunks_indexed": chunks_count}
 
-    def search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    def search(self, query: str, limit: int = 5, path_prefix: str = "") -> List[Dict[str, Any]]:
         q = query.strip()
         if not q:
             return []
         results: List[Dict[str, Any]] = []
+        path_clause = " AND substr(doc_path, 1, ?) = ?" if path_prefix else ""
+        path_params = (len(path_prefix), path_prefix) if path_prefix else ()
         with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             try:
@@ -98,10 +138,11 @@ class KnowledgeBase:
                            bm25(kb_chunks) AS score
                     FROM kb_chunks
                     WHERE kb_chunks MATCH ?
+                    """ + path_clause + """
                     ORDER BY score
                     LIMIT ?
                     """,
-                    (q, limit),
+                    (q, *path_params, limit),
                 ).fetchall()
                 results = [dict(r) for r in rows]
             except sqlite3.OperationalError:
@@ -109,7 +150,10 @@ class KnowledgeBase:
 
             if not results:
                 q_vec = Counter(_tokenize(q))
-                all_rows = conn.execute("SELECT doc_path, chunk_index, content FROM kb_chunks").fetchall()
+                all_rows = conn.execute(
+                    "SELECT doc_path, chunk_index, content FROM kb_chunks WHERE 1=1" + path_clause,
+                    path_params,
+                ).fetchall()
                 scored: List[tuple[float, Dict[str, Any]]] = []
                 for r in all_rows:
                     sim = _cosine(q_vec, Counter(_tokenize(r["content"])))

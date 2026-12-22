@@ -419,14 +419,41 @@ class GeneralAIAgent:
         k_cfg = pstate.get("knowledge", {})
         if k_cfg.get("enabled", True):
             k_lines = []
-            for item in k_cfg.get("items", []):
-                if item.get("enabled", True) and item.get("content"):
-                    k_lines.append(f"- {item.get('title', 'Note')}: {item.get('content')}")
             active_q = getattr(self, "_active_user_input", "") or ""
+            enabled_items = [
+                item for item in k_cfg.get("items", [])
+                if isinstance(item, dict) and item.get("enabled", True) and str(item.get("content") or "").strip()
+            ]
+            if active_q:
+                query_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", active_q.lower()))
+                ranked_items = []
+                for item in enabled_items:
+                    item_text = f"{item.get('title', 'Note')} {item.get('content', '')}".lower()
+                    item_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", item_text))
+                    overlap = len(query_tokens & item_tokens)
+                    ranked_items.append((overlap, item))
+                ranked_items.sort(key=lambda pair: pair[0], reverse=True)
+                relevant = [item for score, item in ranked_items if score > 0][:5]
+                if not relevant:
+                    relevant = enabled_items[-3:]
+            else:
+                relevant = enabled_items[-3:]
+            used_chars = 0
+            for item in relevant:
+                title = str(item.get("title") or "Note")
+                content = str(item.get("content") or "")
+                remaining = max(0, 3600 - used_chars)
+                if remaining <= 0:
+                    break
+                content = content[:remaining]
+                k_lines.append(f"- {title}: {content}")
+                used_chars += len(title) + len(content)
             if active_q and hasattr(self, "knowledge_base"):
                 try:
                     hits = self.knowledge_base.search(active_q, limit=3)
                     for h in hits:
+                        if str(h.get("doc_path", "")).startswith("profile_knowledge/"):
+                            continue
                         snippet = (h.get("content") or h.get("text") or h.get("snippet") or "").strip()
                         if snippet:
                             k_lines.append(f"- [{h.get('doc_path', 'kb')}]: {snippet[:300]}")

@@ -154,6 +154,11 @@ class EthosApi(
         executeJson("GET", "/api/profile/state")
     }
 
+    suspend fun searchKnowledge(query: String): JsonObject = withContext(Dispatchers.IO) {
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        executeJson("GET", "/api/knowledge/search?q=$encoded")
+    }
+
     suspend fun updateProfileState(patch: JsonObject): JsonObject = withContext(Dispatchers.IO) {
         executeJson("POST", "/api/profile/state", patch)
     }

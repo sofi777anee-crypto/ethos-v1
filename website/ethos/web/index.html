@@ -4375,6 +4375,9 @@
       "Scheduled task updated": "تم تحديث المهمة المجدولة", "Scheduled task deleted": "تم حذف المهمة المجدولة",
       "Scheduled task enabled": "تم تفعيل المهمة المجدولة", "Scheduled task paused": "تم إيقاف المهمة المجدولة مؤقتًا",
       "View result": "عرض النتيجة",
+      "Search knowledge": "البحث في المعرفة", "Search saved knowledge": "البحث في المعرفة المحفوظة",
+      "No matching knowledge found": "لم يتم العثور على معرفة مطابقة", "Knowledge updated": "تم تحديث المعرفة",
+      "Edit Knowledge": "تعديل المعرفة",
       "Daily": "يوميًا", "Hourly": "كل ساعة", "Weekly": "أسبوعيًا",
       "Archive": "أرشفة", "Back": "رجوع", "Budget limit": "حد الميزانية", "Cancel": "إلغاء",
       "Change Password": "تغيير كلمة المرور", "Clear all cookies": "مسح جميع ملفات تعريف الارتباط",
@@ -4692,6 +4695,7 @@
             <strong style="font-size:15px;">${escapeHtml(it.title)}</strong>
             <div style="display:flex;align-items:center;gap:8px;">
               <label class="ios-switch"><input type="checkbox" ${it.enabled !== false ? 'checked' : ''} onchange="toggleKnowledgeItem(${idx}, this.checked)"><span class="ios-slider"></span></label>
+              <button class="icon-btn" onclick="openEditKnowledgeModal(${idx})" title="Edit">✎</button>
               <button class="icon-btn" onclick="deleteKnowledgeItem(${idx})" title="Delete">✕</button>
             </div>
           </div>
@@ -4699,11 +4703,16 @@
         </div>
       `).join('');
       bodyEl.innerHTML = `
-        <div class="card-group" style="padding:14px 16px;margin-bottom:14px;">
+         <div class="card-group" style="padding:14px 16px;margin-bottom:14px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
             <strong style="font-size:16px;">Use knowledge</strong>
             <label class="ios-switch"><input type="checkbox" ${k.enabled !== false ? 'checked' : ''} onchange="saveProfileState({knowledge:{enabled:this.checked}})"><span class="ios-slider"></span></label>
-          </div>
+         </div>
+         <div class="card-group" style="padding:14px 16px;margin-bottom:14px;">
+           <strong style="font-size:15px;">Search knowledge</strong>
+           <div style="display:flex;gap:8px;margin-top:10px;"><input id="kn-search" class="modal-input" style="margin:0;flex:1;" placeholder="Search saved knowledge"><button class="pill-btn-dark" style="width:auto;padding:9px 16px;" onclick="searchKnowledge()">Search</button></div>
+           <div id="kn-search-results" style="margin-top:10px;"></div>
+         </div>
           <div style="font-size:13.5px;color:#6b7280;margin-top:6px;line-height:1.45;">
             Apply relevant knowledge in your tasks. When this is off, Ethos will not read or use any knowledge.
           </div>
@@ -5048,6 +5057,35 @@
       if (!(await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items } }))) return;
       closeModal(); renderSubPage('knowledge'); showToast('Knowledge added');
     });
+  }
+
+  function openEditKnowledgeModal(idx) {
+    const item = (profileState.knowledge.items || [])[idx];
+    if (!item) return;
+    openModal('Edit Knowledge', `
+      <input id="kn-title" class="modal-input" placeholder="Title" value="${escapeHtml(item.title || '')}">
+      <textarea id="kn-content" class="modal-input" rows="4" placeholder="Knowledge content">${escapeHtml(item.content || '')}</textarea>
+    `, 'Save', async () => {
+      const title = document.getElementById('kn-title').value.trim() || 'Note';
+      const content = document.getElementById('kn-content').value.trim();
+      if (!content) return;
+      const items = (profileState.knowledge.items || []).slice();
+      items[idx] = { ...items[idx], title, content };
+      if (!(await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items } }))) return;
+      closeModal(); renderSubPage('knowledge'); showToast('Knowledge updated');
+    });
+  }
+
+  async function searchKnowledge() {
+    const query = document.getElementById('kn-search')?.value.trim() || '';
+    const resultsEl = document.getElementById('kn-search-results');
+    if (!query || !resultsEl) return;
+    try {
+      const response = await fetch(`/api/knowledge/search?q=${encodeURIComponent(query)}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not search knowledge');
+      resultsEl.innerHTML = (data.results || []).length ? data.results.map(result => `<div style="padding:8px 0;border-top:1px solid var(--border);"><strong>${escapeHtml(result.title || 'Note')}</strong><div style="font-size:12px;color:var(--muted);margin-top:3px;">${escapeHtml(result.snippet || '')}</div></div>`).join('') : '<div style="font-size:13px;color:var(--muted);">No matching knowledge found</div>';
+    } catch (error) { showToast(error.message); }
   }
 
   async function toggleKnowledgeItem(idx, enabled) {
