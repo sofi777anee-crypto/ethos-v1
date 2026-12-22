@@ -593,6 +593,38 @@ class GeneralAIAgent:
             extra_blocks.append(pm_block)
         if fts_block:
             extra_blocks.append(fts_block)
+
+        # Re-read profile knowledge for every turn. The base prompt is frozen for
+        # cache stability, but knowledge can be added or edited while the session
+        # is already open. Inject only relevant enabled entries into this turn.
+        if k_cfg.get("enabled", True):
+            enabled_items = [
+                item for item in k_cfg.get("items", [])
+                if isinstance(item, dict) and item.get("enabled", True)
+                and str(item.get("content") or "").strip()
+            ]
+            query_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", q.lower()))
+            ranked = []
+            for item in enabled_items:
+                text = f"{item.get('title', 'Note')} {item.get('content', '')}"
+                tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", text.lower()))
+                ranked.append((len(query_tokens & tokens), item))
+            ranked.sort(key=lambda pair: pair[0], reverse=True)
+            relevant = [item for score, item in ranked if score > 0][:5] or enabled_items[-3:]
+            lines = []
+            used = 0
+            for item in relevant:
+                title = str(item.get("title") or "Note")
+                content = str(item.get("content") or "")
+                remaining = 3600 - used
+                if remaining <= 0:
+                    break
+                content = content[:remaining]
+                lines.append(f"- {title}: {content}")
+                used += len(title) + len(content)
+            if lines:
+                extra_blocks.append("<knowledge_context>\n" + "\n".join(lines) + "\n</knowledge_context>")
+
         return base + "\n\n" + "\n\n".join(extra_blocks)
 
     def _run_subagent(self, task: str) -> str:
