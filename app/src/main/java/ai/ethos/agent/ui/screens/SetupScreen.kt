@@ -242,7 +242,7 @@ fun SetupScreen(
 
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "v0.5.0 · Native Jetpack Compose client",
+                text = "v0.5.2 · Native Jetpack Compose client",
                 color = colors.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

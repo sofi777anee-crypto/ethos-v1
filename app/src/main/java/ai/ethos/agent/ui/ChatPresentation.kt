@@ -20,6 +20,9 @@ data class ChatMessage(
     val outcome: String = "completed",
     val status: String = "",
     val timestamp: String = "",
+    val startedAtMs: Long = 0L,
+    val finishedAtMs: Long = 0L,
+    val durationMs: Long = 0L,
 )
 
 data class ChatExecutionStep(
@@ -74,10 +77,71 @@ fun friendlyStepLabel(tool: String, args: JsonObject): String {
     return if (detail.isNullOrBlank()) label else "$label: ${detail.take(100)}"
 }
 
+fun executionStepDescription(value: JsonObject, tool: String, args: JsonObject): String {
+    val explanation = value.str("explanation").ifBlank { args.str("explanation") }.trim()
+    val looksInternal = explanation.isBlank() || explanation.equals(tool, ignoreCase = true) ||
+        explanation.contains("```") || explanation.contains("\n") ||
+        explanation.matches(Regex("(?i)^(run|python|bash|sh|cd|npm|gradle|git)\\s+.*"))
+    if (!looksInternal) return explanation.replace(Regex("\\s+"), " ").take(150)
+    return friendlyStepLabel(tool, args)
+}
+
+fun executionSummary(steps: List<ChatExecutionStep>, arabic: Boolean): String {
+    val counts = steps.groupingBy { stepCategory(it.tool) }.eachCount()
+    val parts = if (arabic) listOfNotNull(
+        counts["edited"]?.takeIf { it > 0 }?.let { "تم تعديل $it ${if (it == 1) "ملف" else "ملفات"}" },
+        counts["read"]?.takeIf { it > 0 }?.let { "تمت قراءة $it ${if (it == 1) "ملف" else "ملفات"}" },
+        counts["web"]?.takeIf { it > 0 }?.let { "بحث في الويب ($it)" },
+        counts["ops"]?.takeIf { it > 0 }?.let { "${it} خطوات أخرى" },
+    ) else listOfNotNull(
+        counts["edited"]?.takeIf { it > 0 }?.let { "Edited $it ${if (it == 1) "file" else "files"}" },
+        counts["read"]?.takeIf { it > 0 }?.let { "Read $it ${if (it == 1) "file" else "files"}" },
+        counts["web"]?.takeIf { it > 0 }?.let { "Web search ($it)" },
+        counts["ops"]?.takeIf { it > 0 }?.let { "${it} more ${if (it == 1) "step" else "steps"}" },
+    )
+    return parts.joinToString(" · ")
+}
+
+fun localizedStepDescription(step: ChatExecutionStep, arabic: Boolean): String {
+    if (!arabic) return step.label
+    val labels = mapOf(
+        "write_workspace_file" to "كتابة ملف", "edit_workspace_file" to "تعديل ملف",
+        "read_workspace_file" to "قراءة ملف", "run_linux_command" to "تشغيل أمر",
+        "run_python_code" to "تشغيل Python", "webapp_publish" to "نشر المعاينة",
+        "verify_work" to "التحقق من العمل", "deliver_file" to "تجهيز الملف",
+        "web_search" to "البحث في الويب", "browse_url" to "تصفح صفحة",
+        "browser_open" to "فتح صفحة",
+    )
+    if (step.label != friendlyStepLabel(step.tool, step.arguments)) return step.label
+    val detail = listOf("path", "url", "query").firstNotNullOfOrNull { step.arguments.str(it).takeIf(String::isNotBlank) }
+    val label = labels[step.tool] ?: "تنفيذ خطوة"
+    return if (detail.isNullOrBlank()) label else "$label: ${detail.take(100)}"
+}
+
+fun formatExecutionDuration(elapsedMs: Long, arabic: Boolean): String {
+    val totalSeconds = (elapsedMs.coerceAtLeast(0L) / 1000L)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (arabic) {
+        when {
+            hours > 0 -> "عمل لمدة $hours س و$minutes د و$seconds ث"
+            minutes > 0 -> "عمل لمدة $minutes د و$seconds ث"
+            else -> "عمل لمدة $seconds ث"
+        }
+    } else {
+        when {
+            hours > 0 -> "Worked for ${hours}h ${minutes}m ${seconds}s"
+            minutes > 0 -> "Worked for ${minutes}m ${seconds}s"
+            else -> "Worked for ${seconds}s"
+        }
+    }
+}
+
 fun stepFromJson(value: JsonObject, defaultState: String = "completed"): ChatExecutionStep {
     val tool = value.str("name").ifBlank { value.str("tool").ifBlank { "tool" } }
     val args = value.obj("arguments") ?: JsonObject(emptyMap())
-    val label = friendlyStepLabel(tool, args).ifBlank { value.str("explanation").ifBlank { args.str("explanation") } }
+    val label = executionStepDescription(value, tool, args)
     return ChatExecutionStep(value.str("call_id").ifBlank { UUID.randomUUID().toString() }, tool, label,
         value.str("state").ifBlank { defaultState }, value.str("preview"), args)
 }
@@ -134,6 +198,7 @@ fun parseChatHistory(history: JsonObject): List<ChatMessage> = history.arr("mess
         id = "history-$index-${item.str("timestamp")}", role = item.str("role").ifBlank { "assistant" },
         content = item.str("content"), timeline = events, artifacts = artifacts,
         outcome = ui?.str("outcome").orEmpty().ifBlank { "completed" }, timestamp = item.str("timestamp"),
+        durationMs = ui?.get("duration_ms")?.let { (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull() } ?: 0L,
     )
 }
 
@@ -146,6 +211,7 @@ fun finishChatMessage(message: ChatMessage, outcome: String, content: String): C
             entry.copy(step = step.copy(state = if (outcome == "completed") "unconfirmed" else outcome))
         } else entry
     }
+    val finishedAt = message.finishedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
     return message.copy(
         content = content,
         draft = "",
@@ -153,6 +219,9 @@ fun finishChatMessage(message: ChatMessage, outcome: String, content: String): C
         outcome = outcome,
         status = outcome,
         streaming = false,
+        finishedAtMs = finishedAt,
+        durationMs = message.durationMs.takeIf { it > 0L }
+            ?: if (message.startedAtMs > 0L) (finishedAt - message.startedAtMs).coerceAtLeast(0L) else 0L,
     )
 }
 

@@ -1076,6 +1076,8 @@ class GeneralAIAgent:
         assistant_msg = Message(role="assistant", content=final_text)
         self.conversation.add(assistant_msg)
         self.session_store.log_message(self.session_id, assistant_msg)
+        if ui is not None and getattr(self, "_active_turn_t0", 0):
+            ui["duration_ms"] = max(0, round((time.perf_counter() - self._active_turn_t0) * 1000))
         self.session_store.save_presentation(self.session_id, assistant_msg.timestamp, getattr(self, "_turn_ui", {}))
         if not self._is_subagent:
             msgs = self.conversation.get_messages()
@@ -1785,6 +1787,8 @@ class GeneralAIAgent:
                                                       name=call.get("function", {}).get("name", ""),
                                                       content='{"cancelled": true}'))
             self._turn_ui["outcome"] = "stopped"
+            if getattr(self, "_active_turn_t0", 0):
+                self._turn_ui["duration_ms"] = max(0, round((time.perf_counter() - self._active_turn_t0) * 1000))
             for step in self._turn_ui["steps"]:
                 if step.get("state") == "running":
                     step["state"] = "stopped"

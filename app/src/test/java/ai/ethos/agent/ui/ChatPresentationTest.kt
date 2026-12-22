@@ -38,7 +38,7 @@ class ChatPresentationTest {
         val history = json.parseToJsonElement("""{
             "messages":[
               {"role":"user","content":"Build it"},
-              {"role":"assistant","content":"Done","timestamp":"t1","ui":{
+              {"role":"assistant","content":"Done","timestamp":"t1","ui":{"duration_ms":784000,
                 "timeline":[{"type":"intro","text":"I will create the page."},{"type":"tool_step","step":{"name":"write_workspace_file","call_id":"w1","arguments":{"path":"index.html"},"state":"running"}}],
                 "steps":[{"name":"write_workspace_file","call_id":"w1","arguments":{"path":"index.html"},"state":"completed"}],
                 "artifacts":[{"file":{"path":"index.html","file_name":"index.html"}}]
@@ -52,6 +52,7 @@ class ChatPresentationTest {
         assertEquals(listOf("intro", "step"), assistant.timeline.map { it.type })
         assertEquals("completed", assistant.timeline.last().step?.state)
         assertEquals(1, assistant.artifacts.size)
+        assertEquals(784_000L, assistant.durationMs)
     }
 
     @Test
@@ -108,5 +109,39 @@ class ChatPresentationTest {
         assertEquals("1.00 KB", formatArtifactSize(1024))
         assertEquals("1.00 MB", formatArtifactSize(1024L * 1024))
         assertEquals("1.00 GB", formatArtifactSize(1024L * 1024 * 1024))
+    }
+
+    @Test
+    fun executionSummaryAndStepDescriptionsMatchTheCompactActivityStyle() {
+        val steps = listOf(
+            ChatExecutionStep("1", "write_workspace_file", "", arguments = json.parseToJsonElement("""{"path":"index.html"}""").jsonObject),
+            ChatExecutionStep("2", "read_workspace_file", "", arguments = json.parseToJsonElement("""{"path":"README.md"}""").jsonObject),
+            ChatExecutionStep("3", "web_search", "", arguments = JsonObject(emptyMap())),
+        )
+        val natural = stepFromJson(json.parseToJsonElement("""{"name":"write_workspace_file","explanation":"تسجيل متطلب أولوية مزود الردود الخارجي قبل مراجعة مسار التنفيذ"}""").jsonObject)
+        val raw = stepFromJson(json.parseToJsonElement("""{"name":"run_linux_command","explanation":"python -m unittest tests.test_server"}""").jsonObject)
+
+        assertEquals("Edited 1 file · Read 1 file · Web search (1)", executionSummary(steps, arabic = false))
+        assertEquals("تم تعديل 1 ملف · تمت قراءة 1 ملف · بحث في الويب (1)", executionSummary(steps, arabic = true))
+        assertEquals("تسجيل متطلب أولوية مزود الردود الخارجي قبل مراجعة مسار التنفيذ", natural.label)
+        assertEquals("تشغيل أمر", localizedStepDescription(raw, arabic = true))
+        assertEquals("Run command", raw.label)
+        assertEquals("Worked for 13m 4s", formatExecutionDuration(784_000, arabic = false))
+        assertEquals("عمل لمدة 13 د و4 ث", formatExecutionDuration(784_000, arabic = true))
+    }
+
+    @Test
+    fun failedAndCompletedTurnsCloseAnyStepStillMarkedRunning() {
+        val running = ChatMessage(
+            id = "assistant-1", role = "assistant", content = "", streaming = true,
+            timeline = listOf(ChatTimelineEntry("step-1", "step", step = ChatExecutionStep("call-1", "run_linux_command", "Run command", "running"))),
+        )
+        val failed = reduceChatEvent(running, json.parseToJsonElement("""{"error":"provider unavailable"}""").jsonObject)
+        val completed = reduceChatEvent(running, json.parseToJsonElement("""{"done":true,"reply":"Finished"}""").jsonObject)
+
+        assertEquals("failed", failed.outcome)
+        assertEquals("failed", failed.timeline.single().step?.state)
+        assertEquals("completed", completed.outcome)
+        assertEquals("unconfirmed", completed.timeline.single().step?.state)
     }
 }

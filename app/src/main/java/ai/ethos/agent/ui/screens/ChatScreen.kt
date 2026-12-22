@@ -52,8 +52,12 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
@@ -74,6 +78,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +102,9 @@ import ai.ethos.agent.ui.ChatMessage
 import ai.ethos.agent.ui.ChatExecutionStep
 import ai.ethos.agent.ui.EthosUiState
 import ai.ethos.agent.ui.chatDisplayGroups
-import ai.ethos.agent.ui.stepCategory
+import ai.ethos.agent.ui.executionSummary
+import ai.ethos.agent.ui.formatExecutionDuration
+import ai.ethos.agent.ui.localizedStepDescription
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import ai.ethos.agent.data.bool
@@ -112,6 +119,7 @@ import java.util.Locale
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChatScreen(
@@ -567,8 +575,19 @@ private fun MessageBubble(
     onSpeak: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
-    var expandedStepGroups by remember(message.id) { mutableStateOf(emptySet<Int>()) }
+    val groups = chatDisplayGroups(message.timeline)
+    var expandedStepGroups by remember(message.id) {
+        mutableStateOf(groups.mapIndexedNotNull { index, group -> index.takeIf { group.firstOrNull()?.type == "step" } }.toSet())
+    }
+    LaunchedEffect(message.id, groups.size, message.streaming) {
+        if (message.streaming) {
+            expandedStepGroups = expandedStepGroups + groups.mapIndexedNotNull { index, group ->
+                index.takeIf { group.firstOrNull()?.type == "step" }
+            }
+        }
+    }
     var selectedRating by remember(message.id) { mutableStateOf(0) }
+    val arabic = state.language == "العربية" || state.language == "Arabic" || state.language == "ar"
     if (message.role == "user") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -601,27 +620,30 @@ private fun MessageBubble(
                     ThinkingStatus(message.status.ifBlank { state.statusText.ifBlank { "Thinking" } }, colors)
                 }
             }
-            val groups = chatDisplayGroups(message.timeline)
+            var durationShown = false
             groups.forEachIndexed { groupIndex, group ->
                 if (group.firstOrNull()?.type == "step") {
                     val steps = group.mapNotNull { it.step }
-                    val counts = steps.groupingBy { stepCategory(it.tool) }.eachCount()
-                    val title = listOfNotNull(
-                        counts["edited"]?.takeIf { it > 0 }?.let { "File edits ($it)" },
-                        counts["read"]?.takeIf { it > 0 }?.let { "File reads ($it)" },
-                        counts["web"]?.takeIf { it > 0 }?.let { "Search & browse ($it)" },
-                        counts["ops"]?.takeIf { it > 0 }?.let { "Tools ($it)" },
-                    ).joinToString(" · ")
                     val expanded = groupIndex in expandedStepGroups
+                    if (!durationShown && (message.startedAtMs > 0L || message.durationMs > 0L)) {
+                        ExecutionDurationLine(message, arabic, colors)
+                        durationShown = true
+                    }
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 7.dp).clip(RoundedCornerShape(11.dp))
-                            .background(colors.inputBg).clickable {
-                                expandedStepGroups = if (expanded) expandedStepGroups - groupIndex else expandedStepGroups + groupIndex
-                            }.padding(horizontal = 10.dp, vertical = 9.dp),
+                        Modifier.fillMaxWidth().padding(top = 7.dp).clickable {
+                            expandedStepGroups = if (expanded) expandedStepGroups - groupIndex else expandedStepGroups + groupIndex
+                        }.padding(vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(title.ifBlank { "Execution steps" }, color = colors.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text("${steps.size}  ${if (expanded) "⌃" else "⌄"}", color = colors.muted, fontSize = 10.sp)
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.muted, modifier = Modifier.size(21.dp))
+                        Text(
+                            executionSummary(steps, arabic).ifBlank { if (arabic) "خطوات التنفيذ" else "Execution steps" },
+                            color = colors.muted,
+                            fontSize = 14.5.sp,
+                            lineHeight = 21.sp,
+                            textAlign = if (arabic) TextAlign.End else TextAlign.Start,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                     if (expanded) steps.forEach { step -> ExecutionStepRow(step, colors) { onOpenComputer(message.timeline, it) } }
                 } else group.forEach { entry -> when (entry.type) {
@@ -742,19 +764,64 @@ private fun FooterIcon(
 }
 
 @Composable
+private fun ExecutionDurationLine(message: ChatMessage, arabic: Boolean, colors: ai.ethos.agent.ui.theme.EthosColors) {
+    var now by remember(message.id, message.streaming, message.finishedAtMs) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(message.id, message.streaming, message.finishedAtMs) {
+        if (message.streaming) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(1000)
+            }
+        } else if (message.finishedAtMs > 0L) {
+            now = message.finishedAtMs
+        }
+    }
+    val elapsed = when {
+        message.durationMs > 0L -> message.durationMs
+        message.startedAtMs > 0L && message.streaming -> now - message.startedAtMs
+        message.startedAtMs > 0L && message.finishedAtMs > 0L -> message.finishedAtMs - message.startedAtMs
+        else -> 0L
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.muted, modifier = Modifier.size(21.dp))
+        Text(formatExecutionDuration(elapsed, arabic), color = colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp)
+    }
+}
+
+@Composable
 private fun ExecutionStepRow(step: ChatExecutionStep, colors: ai.ethos.agent.ui.theme.EthosColors, onOpenComputer: (String?) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 8.dp, top = 3.dp).clip(RoundedCornerShape(9.dp))
-            .background(colors.surface).clickable { onOpenComputer(step.callId) }.padding(horizontal = 9.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(top = 7.dp).clickable { onOpenComputer(step.callId) },
         verticalAlignment = Alignment.Top,
     ) {
-        Text(stepGlyph(step.state), color = if (step.state == "failed") colors.danger else colors.blue, fontSize = 12.sp, modifier = Modifier.width(19.dp))
-        Column(Modifier.weight(1f)) {
-            Text(step.label, color = colors.text, fontSize = 12.sp, lineHeight = 17.sp)
-            if (step.preview.isNotBlank()) Text(step.preview, color = colors.muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 3, modifier = Modifier.padding(top = 3.dp))
+        Box(
+            Modifier.size(23.dp).clip(RoundedCornerShape(6.dp)).border(1.dp, colors.border, RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(stepIcon(step.tool), contentDescription = null, tint = if (step.state == "failed") colors.danger else colors.muted, modifier = Modifier.size(15.dp))
         }
-        Text("›", color = colors.muted, fontSize = 16.sp)
+        Text(
+            localizedStepDescription(step, LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl),
+            color = colors.muted,
+            fontSize = 14.5.sp,
+            lineHeight = 21.sp,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            textAlign = TextAlign.Start,
+            modifier = Modifier.weight(1f).padding(start = 9.dp),
+        )
     }
+}
+
+private fun stepIcon(tool: String): androidx.compose.ui.graphics.vector.ImageVector = when {
+    listOf("write", "edit", "patch").any { it in tool } -> Icons.Default.Edit
+    listOf("read", "file", "parse").any { it in tool } -> Icons.Default.Description
+    listOf("search", "browse", "crawl").any { it in tool } -> Icons.Default.Search
+    listOf("run", "python", "linux", "command").any { it in tool } -> Icons.Default.Build
+    else -> Icons.Default.Computer
 }
 
 @Composable

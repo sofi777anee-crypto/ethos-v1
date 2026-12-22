@@ -958,12 +958,13 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         activeRequestId = requestId
         val userId = "user-${UUID.randomUUID()}"
         val assistantId = "assistant-$requestId"
+        val startedAtMs = System.currentTimeMillis()
 
         _uiState.update { state ->
             state.copy(
                 chatMessages = state.chatMessages + listOf(
                     ChatMessage(userId, "user", message),
-                    ChatMessage(assistantId, "assistant", "", streaming = true),
+                    ChatMessage(assistantId, "assistant", "", streaming = true, startedAtMs = startedAtMs),
                 ),
                 composerDraft = "",
                 queuedMessages = state.queuedMessages,
@@ -987,9 +988,10 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         s.copy(
                             chatMessages = s.chatMessages.map {
                                 if (it.id == assistantId && it.streaming) {
-                                    it.copy(
-                                        content = it.content.ifBlank { "The server closed the response stream before sending a reply. Check the provider API key and server logs, then try again." },
-                                        streaming = false,
+                                    finishChatMessage(
+                                        it,
+                                        "failed",
+                                        it.content.ifBlank { "The server closed the response stream before sending a reply. Check the provider API key and server logs, then try again." },
                                     )
                                 } else it
                             },
@@ -1029,10 +1031,10 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         s.copy(
                             chatMessages = s.chatMessages.map {
                                 if (it.id == assistantId) {
-                                    it.copy(
-                                        content = if (it.content.isBlank()) "Request failed: ${e.message ?: "Unknown error"}" else it.content,
-                                        streaming = false,
-                                        draft = "",
+                                    finishChatMessage(
+                                        it,
+                                        "failed",
+                                        if (it.content.isBlank()) "Request failed: ${e.message ?: "Unknown error"}" else it.content,
                                     )
                                 } else it
                             },
