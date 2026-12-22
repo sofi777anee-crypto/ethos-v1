@@ -2,6 +2,7 @@ package ai.ethos.agent.ui
 
 import ai.ethos.agent.ui.screens.formatArtifactSize
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
