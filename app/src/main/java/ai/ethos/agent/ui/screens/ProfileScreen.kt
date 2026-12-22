@@ -1104,6 +1104,7 @@ private fun SmallActionInline(text: String, onClick: () -> Unit) {
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp))
 }
 
+@Composable
 private fun scheduleSummary(job: JsonObject): String {
     val recurrence = job.str("recurrence").ifBlank { "interval" }
     val time = job.str("time").ifBlank { "—" }
