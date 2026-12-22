@@ -2077,6 +2077,18 @@
         host.appendChild(row);
       });
     }
+    function processNextComposerMessage() {
+      if (_isWorking || _activeAbort) return;
+      const next = _pendingSteerMessage
+        ? `[توجيه مباشر من المستخدم أثناء تنفيذ المهمة السابقة]: ${_pendingSteerMessage}\n\nتابع المهمة السابقة مع أخذ هذا التوجيه في الحسبان، وحافظ على العمل المنجز ثم تحقّق من النتيجة.`
+        : _queuedComposerMessages.shift();
+      if (!next) return;
+      _pendingSteerMessage = "";
+      renderQueuedComposerMessages();
+      input.value = next;
+      updateComposerAction();
+      queueMicrotask(submitPrompt);
+    }
     document.getElementById("send-choice-cancel").addEventListener("click", () => closeSendChoice(true));
     sendChoiceBackdrop.addEventListener("click", (event) => { if (event.target === sendChoiceBackdrop) closeSendChoice(true); });
     document.getElementById("send-choice-queue").addEventListener("click", () => {
@@ -2087,12 +2099,14 @@
       input.value = "";
       input.style.height = "auto";
       updateComposerAction();
+      processNextComposerMessage();
     });
     document.getElementById("send-choice-steer").addEventListener("click", () => {
       _pendingSteerMessage = _pendingComposerChoice.trim();
       _pendingComposerChoice = "";
       closeSendChoice();
-      stopActiveRequest();
+      if (_isWorking && _activeAbort) stopActiveRequest();
+      else processNextComposerMessage();
     });
     sendBtn.addEventListener("click", () => {
       if (sendBtn.dataset.action === "stop") { stopActiveRequest(); return; }
@@ -2953,16 +2967,7 @@
         }
         block.querySelector(".agent-thinking").hidden = true;
         _activeAbort = null;
-        if (_pendingSteerMessage || _queuedComposerMessages.length) {
-          const next = _pendingSteerMessage
-            ? `[توجيه مباشر من المستخدم أثناء تنفيذ المهمة السابقة]: ${_pendingSteerMessage}\n\nتابع المهمة السابقة مع أخذ هذا التوجيه في الحسبان، وحافظ على العمل المنجز ثم تحقّق من النتيجة.`
-            : _queuedComposerMessages.shift();
-          _pendingSteerMessage = "";
-          renderQueuedComposerMessages();
-          input.value = next;
-          updateComposerAction();
-          queueMicrotask(submitPrompt);
-        }
+        processNextComposerMessage();
       }
       renderSuggestions();
     }

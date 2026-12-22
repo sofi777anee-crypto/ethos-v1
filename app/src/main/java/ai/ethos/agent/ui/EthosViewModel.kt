@@ -940,8 +940,12 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun steerCurrentRun(text: String) {
         val instruction = text.trim()
+        if (instruction.isBlank()) return
         val requestId = activeRequestId
-        if (instruction.isBlank() || requestId == null || !_uiState.value.isStreaming) return
+        if (requestId == null || !_uiState.value.isStreaming) {
+            sendMessage(instruction)
+            return
+        }
         pendingSteerMessage = "[توجيه مباشر من المستخدم أثناء تنفيذ المهمة السابقة]: $instruction\n\nتابع المهمة السابقة مع أخذ هذا التوجيه في الحسبان. حافظ على العمل المنجز، وعدّل الخطوات التالية حسب الحاجة، ثم تحقّق من النتيجة."
         stopStreaming()
     }
