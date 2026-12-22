@@ -129,6 +129,8 @@ class ChatPresentationTest {
         assertEquals("Run command", raw.label)
         assertEquals("Worked for 13m 4s", formatExecutionDuration(784_000, arabic = false))
         assertEquals("عمل لمدة 13 د و4 ث", formatExecutionDuration(784_000, arabic = true))
+        assertEquals("Working for 4s", formatExecutionDuration(4_000, arabic = false, working = true))
+        assertEquals("يعمل منذ 4 ث", formatExecutionDuration(4_000, arabic = true, working = true))
     }
 
     @Test

@@ -615,27 +615,21 @@ private fun MessageBubble(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                 )
-                if (message.streaming) {
-                    Spacer(Modifier.width(8.dp))
-                    ThinkingStatus(message.status.ifBlank { state.statusText.ifBlank { "Thinking" } }, colors)
-                }
             }
-            var durationShown = false
+            val hasSteps = groups.any { it.firstOrNull()?.type == "step" }
+            if (hasSteps && (message.startedAtMs > 0L || message.durationMs > 0L || message.streaming)) {
+                ExecutionDurationLine(message, arabic, colors)
+            }
             groups.forEachIndexed { groupIndex, group ->
                 if (group.firstOrNull()?.type == "step") {
                     val steps = group.mapNotNull { it.step }
                     val expanded = groupIndex in expandedStepGroups
-                    if (!durationShown && (message.startedAtMs > 0L || message.durationMs > 0L)) {
-                        ExecutionDurationLine(message, arabic, colors)
-                        durationShown = true
-                    }
                     Row(
                         Modifier.fillMaxWidth().padding(top = 7.dp).clickable {
                             expandedStepGroups = if (expanded) expandedStepGroups - groupIndex else expandedStepGroups + groupIndex
                         }.padding(vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.muted, modifier = Modifier.size(21.dp))
                         Text(
                             executionSummary(steps, arabic).ifBlank { if (arabic) "خطوات التنفيذ" else "Execution steps" },
                             color = colors.muted,
@@ -644,6 +638,7 @@ private fun MessageBubble(
                             textAlign = if (arabic) TextAlign.End else TextAlign.Start,
                             modifier = Modifier.weight(1f),
                         )
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.muted, modifier = Modifier.size(21.dp))
                     }
                     if (expanded) steps.forEach { step -> ExecutionStepRow(step, colors) { onOpenComputer(message.timeline, it) } }
                 } else group.forEach { entry -> when (entry.type) {
@@ -674,13 +669,10 @@ private fun MessageBubble(
             }
             if (message.draft.isNotBlank() && message.streaming) {
                 Text(message.draft, color = colors.text, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 7.dp))
-            } else if (message.content.isBlank() && message.timeline.isEmpty() && message.streaming) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = state.statusText.ifBlank { "Thinking…" },
-                    color = colors.muted,
-                    fontSize = 14.sp,
-                )
+            }
+            if (message.streaming) {
+                Spacer(Modifier.height(8.dp))
+                ThinkingStatus(message.status.ifBlank { state.statusText.ifBlank { "Thinking" } }, colors)
             }
             message.artifacts.forEach { artifact -> ChatArtifactCard(artifact = artifact, state = state, onStopPreview = onStopPreview) }
             if (!message.streaming && message.content.isNotBlank()) {
@@ -778,17 +770,18 @@ private fun ExecutionDurationLine(message: ChatMessage, arabic: Boolean, colors:
     }
     val elapsed = when {
         message.durationMs > 0L -> message.durationMs
-        message.startedAtMs > 0L && message.streaming -> now - message.startedAtMs
-        message.startedAtMs > 0L && message.finishedAtMs > 0L -> message.finishedAtMs - message.startedAtMs
+        message.startedAtMs > 0L && message.streaming -> (now - message.startedAtMs).coerceAtLeast(0L)
+        message.startedAtMs > 0L && message.finishedAtMs > 0L -> (message.finishedAtMs - message.startedAtMs).coerceAtLeast(0L)
         else -> 0L
     }
-    Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.muted, modifier = Modifier.size(21.dp))
-        Text(formatExecutionDuration(elapsed, arabic), color = colors.muted, fontSize = 14.5.sp, lineHeight = 21.sp)
-    }
+    Text(
+        text = formatExecutionDuration(elapsed, arabic, working = message.streaming && message.durationMs <= 0L),
+        color = colors.muted,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        textAlign = if (arabic) TextAlign.End else TextAlign.Start,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
 }
 
 @Composable

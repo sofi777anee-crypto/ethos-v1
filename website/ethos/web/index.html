@@ -97,6 +97,8 @@
     .msg-agent { display: flex; flex-direction: column; gap: 10px; }
     .agent-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; color: var(--text); }
     .agent-badge { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid #d4d4d8; border-radius: 6px; padding: 1px 7px; background: #fafafa; }
+    .agent-duration { font-size: 15.5px; line-height: 1.75; color: var(--muted); }
+    .agent-duration[hidden] { display: none; }
     .agent-body { font-size: 15.5px; line-height: 1.75; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
     .agent-body p { margin: 0 0 12px; }
     .agent-body > :last-child { margin-bottom: 0; }
@@ -1946,9 +1948,65 @@
       if (bar) bar.classList.add("visible");
     }
 
-    function chatUIText(key) {
-      const isAr = (document.documentElement.lang || "").toLowerCase().startsWith("ar") ||
+    function _chatIsArabic() {
+      return (document.documentElement.lang || "").toLowerCase().startsWith("ar") ||
         (typeof localStorage !== "undefined" && (localStorage.getItem("ethos_lang") || "").toLowerCase() === "arabic");
+    }
+
+    function formatExecutionDuration(elapsedMs, working) {
+      const total = Math.max(0, Math.floor((Number(elapsedMs) || 0) / 1000));
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      const seconds = total % 60;
+      if (_chatIsArabic()) {
+        const prefix = working ? "يعمل منذ" : "عمل لمدة";
+        if (hours > 0) return `${prefix} ${hours} س و${minutes} د و${seconds} ث`;
+        if (minutes > 0) return `${prefix} ${minutes} د و${seconds} ث`;
+        return `${prefix} ${seconds} ث`;
+      }
+      const prefix = working ? "Working for" : "Worked for";
+      if (hours > 0) return `${prefix} ${hours}h ${minutes}m ${seconds}s`;
+      if (minutes > 0) return `${prefix} ${minutes}m ${seconds}s`;
+      return `${prefix} ${seconds}s`;
+    }
+
+    function setAgentDuration(block, elapsedMs, working) {
+      const el = block?.querySelector(".agent-duration");
+      if (!el) return;
+      const ms = Math.max(0, Number(elapsedMs) || 0);
+      el.dataset.elapsedMs = String(ms);
+      el.dataset.working = working ? "true" : "false";
+      el.textContent = formatExecutionDuration(ms, !!working);
+      el.hidden = false;
+    }
+
+    function startAgentDuration(block) {
+      if (!block || block._durationTimer) return;
+      if (!block.querySelector(".step-row-item")) return;
+      if (!block._startedAt) block._startedAt = Date.now();
+      const tick = () => {
+        if (block.dataset.state !== "working") return;
+        setAgentDuration(block, Date.now() - block._startedAt, true);
+      };
+      tick();
+      block._durationTimer = setInterval(tick, 500);
+    }
+
+    function stopAgentDuration(block, outcome) {
+      if (!block) return;
+      if (block._durationTimer) { clearInterval(block._durationTimer); block._durationTimer = null; }
+      if (!block.querySelector(".step-row-item")) return;
+      const saved = Number(block.dataset.durationMs);
+      const hasSaved = Number.isFinite(saved) && saved > 0;
+      if (!hasSaved && !block._startedAt) return;
+      const elapsed = hasSaved ? saved : Math.max(0, Date.now() - block._startedAt);
+      setAgentDuration(block, elapsed, false);
+      const el = block.querySelector(".agent-duration");
+      if (el) el.dataset.working = "false";
+    }
+
+    function chatUIText(key) {
+      const isAr = _chatIsArabic();
       const labels = {
         activeTask: ["المهمة الحالية", "Active Task"],
         thinking: ["جارٍ التفكير", "Thinking"],
@@ -2159,13 +2217,25 @@
 
     function _humanStepLabel(toolName, args, explanation) {
       const a = args || {};
-      const labels = {
+      const tool = String(toolName || "tool");
+      const exp = String(explanation || a.explanation || "").trim();
+      const looksInternal = !exp || exp.toLowerCase() === tool.toLowerCase() ||
+        exp.includes("```") || exp.includes("\n") ||
+        /^(run|python|bash|sh|cd|npm|gradle|git)\s+.*/i.test(exp);
+      if (!looksInternal) return exp.replace(/\s+/g, " ").slice(0, 150);
+      const ar = _chatIsArabic();
+      const labels = ar ? {
+        write_workspace_file: "كتابة ملف", edit_workspace_file: "تعديل ملف", read_workspace_file: "قراءة ملف",
+        run_linux_command: "تشغيل أمر", run_python_code: "تشغيل Python", webapp_publish: "نشر المعاينة",
+        verify_work: "التحقق من العمل", deliver_file: "تجهيز الملف", web_search: "البحث في الويب",
+        browse_url: "تصفح صفحة", browser_open: "فتح صفحة", tool: "تنفيذ خطوة",
+      } : {
         write_workspace_file: "Write file", edit_workspace_file: "Edit file", read_workspace_file: "Read file",
         run_linux_command: "Run command", run_python_code: "Run Python", webapp_publish: "Publish preview",
         verify_work: "Verify work", deliver_file: "Prepare file", web_search: "Search the web",
         browse_url: "Browse page", browser_open: "Open page", tool: "Use tool",
       };
-      const label = labels[toolName] || String(toolName || "Tool").replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+      const label = labels[tool] || (ar ? "تنفيذ خطوة" : tool.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()));
       const detail = a.path || a.url || a.query;
       return detail ? `${label}: ${String(detail).slice(0, 100)}` : label;
     }
@@ -2271,6 +2341,7 @@
     }
 
     function finishAgentBlock(block, outcome) {
+      stopAgentDuration(block, outcome);
       block.querySelectorAll(".step-row-item").forEach(row => {
         if (row.dataset.state === "preparing" || row.dataset.state === "running") {
           _setStepRowState(row, outcome === "completed" ? "unconfirmed" : outcome);
@@ -2301,7 +2372,10 @@
     }
 
     function _stepStatusText(state) {
-      return ({preparing: "قيد الإعداد", running: "قيد التنفيذ", completed: "اكتملت", failed: "تعذرت", stopped: "متوقفة", unconfirmed: "لم تصل النتيجة"})[state] || "";
+      const labels = _chatIsArabic()
+        ? {preparing: "قيد الإعداد", running: "قيد التنفيذ", completed: "اكتملت", failed: "تعذرت", stopped: "متوقفة", unconfirmed: "لم تصل النتيجة"}
+        : {preparing: "Preparing", running: "Running", completed: "Done", failed: "Failed", stopped: "Stopped", unconfirmed: "Unconfirmed"};
+      return labels[state] || "";
     }
 
     function _setStepRowState(row, state) {
@@ -2502,12 +2576,13 @@
       const rd = parseInt(grp.dataset.read || "0", 10);
       const wb = parseInt(grp.dataset.web || "0", 10);
       const op = parseInt(grp.dataset.ops || "0", 10);
+      const ar = _chatIsArabic();
       const parts = [];
-      if (ed) parts.push(`تعديل ملفات (${ed})`);
-      if (rd) parts.push(`قراءة ملفات (${rd})`);
-      if (wb) parts.push(`بحث وتصفح (${wb})`);
-      if (op) parts.push(`أدوات (${op})`);
-      hdr.innerHTML = `<span>${parts.join(" · ") || "Working steps"}</span><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg>`;
+      if (ed) parts.push(ar ? `تم تعديل ${ed} ${ed === 1 ? "ملف" : "ملفات"}` : `Edited ${ed} ${ed === 1 ? "file" : "files"}`);
+      if (rd) parts.push(ar ? `تمت قراءة ${rd} ${rd === 1 ? "ملف" : "ملفات"}` : `Read ${rd} ${rd === 1 ? "file" : "files"}`);
+      if (wb) parts.push(ar ? `بحث في الويب (${wb})` : `Web search (${wb})`);
+      if (op) parts.push(ar ? `${op} خطوات أخرى` : `${op} more ${op === 1 ? "step" : "steps"}`);
+      hdr.innerHTML = `<span>${parts.join(" · ") || (ar ? "خطوات التنفيذ" : "Execution steps")}</span><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"></path></svg>`;
     }
 
     function _findStepRow(chipsEl, toolName, callId) {
@@ -2539,6 +2614,8 @@
       row.dataset.category = newCategory;
       row.dataset.toolName = String(toolName || row.dataset.toolName || "tool");
       if (callId) row.dataset.callId = String(callId);
+      row._args = args || {};
+      row._explanation = explanation || "";
       row.querySelector(".step-row-text").textContent = _humanStepLabel(toolName, args, explanation);
       row.querySelector(".step-row-ico").innerHTML = _stepIconSvg(toolName);
       _setStepRowState(row, state || "running");
@@ -2588,6 +2665,8 @@
         }
       };
       row.innerHTML = `<span class="step-row-ico">${_stepIconSvg(toolName)}</span><span class="step-row-text"></span><span class="step-row-status"></span>`;
+      row._args = args || {};
+      row._explanation = explanation || "";
       row.querySelector(".step-row-text").textContent = _humanStepLabel(toolName, args, explanation);
       _setStepRowState(row, state);
       rowsBox.appendChild(row);
@@ -2604,10 +2683,11 @@
           <span>Ethos</span>
           <span class="agent-badge">Lite</span>
         </div>
+        <div class="agent-duration" hidden></div>
         <div class="agent-intro"></div>
         <div class="step-chips"></div>
-        <div class="agent-thinking" hidden role="status"><span class="thinking-inline"><span class="ai-orb"></span><span class="working-glow">${chatUIText("thinking")}</span></span></div>
         <div class="agent-body"></div>
+        <div class="agent-thinking" hidden role="status"><span class="thinking-inline"><span class="ai-orb"></span><span class="working-glow">${chatUIText("thinking")}</span></span></div>
         <div class="agent-artifacts"></div>
         <div class="msg-footer-row" hidden>
           <div class="msg-actions">
@@ -2730,6 +2810,7 @@
               const b = createAgentBlock(lastU);
               renderResponseMarkdown(b.querySelector(".agent-body"), m.content);
               const ui = m.ui || {};
+              if (ui.duration_ms) b.dataset.durationMs = String(ui.duration_ms);
               if (Array.isArray(ui.timeline)) {
                 for (const event of ui.timeline) {
                   if (event.type === "intro") updateExecutionIntro(b, event.text);
@@ -2792,6 +2873,7 @@
 
       appendUserBubble(text);
       const block = createAgentBlock(text);
+      block._startedAt = Date.now();
       const bodyEl = block.querySelector(".agent-body");
       const chipsEl = block.querySelector(".step-chips");
       renderInlineThinking(bodyEl);
@@ -2882,6 +2964,7 @@
               const row = _findStepRow(chipsEl, ev.tool_step.name, callId) ||
                 addGroupedStepRow(chipsEl, ev.tool_step.name, ev.tool_step.arguments || {}, ev.tool_step.explanation, undefined, callId, "running");
               updateStepRow(row, ev.tool_step.name, ev.tool_step.arguments || {}, ev.tool_step.explanation, "running", callId);
+              startAgentDuration(block);
               const tIdx = _computerTimeline.length;
               pushComputerStep({
                 tool: ev.tool_step.name,
@@ -3955,6 +4038,18 @@
       document.querySelectorAll(".msg-agent").forEach(block => {
         const thinking = block.querySelector(".working-glow");
         if (thinking) thinking.textContent = chatUIText("thinking");
+        const durationEl = block.querySelector(".agent-duration");
+        if (durationEl && !durationEl.hidden) {
+          durationEl.textContent = formatExecutionDuration(Number(durationEl.dataset.elapsedMs) || 0, durationEl.dataset.working === "true");
+        }
+        block.querySelectorAll(".step-group").forEach(grp => _updateStepGroupHeader(grp));
+        block.querySelectorAll(".step-row-item").forEach(row => {
+          if (row._args !== undefined) {
+            row.querySelector(".step-row-text").textContent = _humanStepLabel(row.dataset.toolName, row._args, row._explanation || "");
+          }
+          const statusEl = row.querySelector(".step-row-status");
+          if (statusEl) statusEl.textContent = _stepStatusText(row.dataset.state || "");
+        });
         const done = block.querySelector(".task-done-bar");
         if (done) {
           const key = done.dataset.outcome === "failed" ? "failed" : done.dataset.outcome === "stopped" ? "stopped" : "completed";

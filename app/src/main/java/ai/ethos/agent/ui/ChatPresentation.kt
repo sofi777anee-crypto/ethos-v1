@@ -118,22 +118,28 @@ fun localizedStepDescription(step: ChatExecutionStep, arabic: Boolean): String {
     return if (detail.isNullOrBlank()) label else "$label: ${detail.take(100)}"
 }
 
-fun formatExecutionDuration(elapsedMs: Long, arabic: Boolean): String {
+fun formatExecutionDuration(elapsedMs: Long, arabic: Boolean, working: Boolean = false): String {
     val totalSeconds = (elapsedMs.coerceAtLeast(0L) / 1000L)
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
+    val prefix = when {
+        arabic && working -> "يعمل منذ"
+        arabic -> "عمل لمدة"
+        working -> "Working for"
+        else -> "Worked for"
+    }
     return if (arabic) {
         when {
-            hours > 0 -> "عمل لمدة $hours س و$minutes د و$seconds ث"
-            minutes > 0 -> "عمل لمدة $minutes د و$seconds ث"
-            else -> "عمل لمدة $seconds ث"
+            hours > 0 -> "$prefix $hours س و$minutes د و$seconds ث"
+            minutes > 0 -> "$prefix $minutes د و$seconds ث"
+            else -> "$prefix $seconds ث"
         }
     } else {
         when {
-            hours > 0 -> "Worked for ${hours}h ${minutes}m ${seconds}s"
-            minutes > 0 -> "Worked for ${minutes}m ${seconds}s"
-            else -> "Worked for ${seconds}s"
+            hours > 0 -> "$prefix ${hours}h ${minutes}m ${seconds}s"
+            minutes > 0 -> "$prefix ${minutes}m ${seconds}s"
+            else -> "$prefix ${seconds}s"
         }
     }
 }
