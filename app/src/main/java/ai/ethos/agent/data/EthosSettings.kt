@@ -5,6 +5,24 @@ import android.content.Context
 class EthosSettings(context: Context) {
     private val prefs = context.getSharedPreferences("ethos_settings", Context.MODE_PRIVATE)
 
+    init {
+        // Older builds stored the selected value without an explicitness flag.
+        // A stored value was always a deliberate choice or an adopted server
+        // value, so migrate it to explicit once instead of guessing from the
+        // value itself (which lost explicit "light"/"English" selections).
+        val editor = prefs.edit()
+        var migrated = false
+        if (prefs.contains("language") && !prefs.contains("language_explicit")) {
+            editor.putBoolean("language_explicit", true)
+            migrated = true
+        }
+        if (prefs.contains("appearance") && !prefs.contains("appearance_explicit")) {
+            editor.putBoolean("appearance_explicit", true)
+            migrated = true
+        }
+        if (migrated) editor.commit()
+    }
+
     var serverMode: String
         get() = prefs.getString("server_mode", "remote") ?: "remote"
         set(value) = prefs.edit().putString("server_mode", value).apply()
@@ -49,7 +67,7 @@ class EthosSettings(context: Context) {
         get() = if (prefs.contains("language_explicit")) {
             prefs.getBoolean("language_explicit", false)
         } else {
-            language != "English"
+            prefs.contains("language")
         }
         set(value) = prefs.edit().putBoolean("language_explicit", value).apply()
 
@@ -65,7 +83,7 @@ class EthosSettings(context: Context) {
         get() = if (prefs.contains("appearance_explicit")) {
             prefs.getBoolean("appearance_explicit", false)
         } else {
-            appearance != "light"
+            prefs.contains("appearance")
         }
         set(value) = prefs.edit().putBoolean("appearance_explicit", value).apply()
 

@@ -1,10 +1,12 @@
 package ai.ethos.agent.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -15,6 +17,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+
+fun resolveEthosDark(appearance: String, systemDark: Boolean): Boolean = when (appearance) {
+    "dark" -> true
+    "light" -> false
+    else -> systemDark
+}
+
+fun resolveEthosBackground(appearance: String, systemDark: Boolean): Color =
+    if (resolveEthosDark(appearance, systemDark)) EthosDarkColors.bg else EthosLightColors.bg
 
 data class EthosColors(
     val bg: Color,
@@ -377,11 +388,7 @@ fun EthosTheme(
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
-    val dark = when (appearance) {
-        "dark" -> true
-        "light" -> false
-        else -> systemDark
-    }
+    val dark = resolveEthosDark(appearance, systemDark)
     val colors = if (dark) EthosDarkColors else EthosLightColors
     val rtl = language == "العربية" || language == "Arabic" || language == "ar"
 
@@ -431,6 +438,11 @@ fun EthosTheme(
     )
 
     val direction = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    // Custom ripple color avoids bright Material default ripples flashing over
+    // dark surfaces and keeps pressed states subtle in both appearances.
+    val indication = ripple(
+        color = if (dark) colors.text.copy(alpha = 0.10f) else colors.darkButton.copy(alpha = 0.10f),
+    )
     CompositionLocalProvider(
         LocalEthosColors provides colors,
         LocalEthosLanguage provides language,
@@ -439,7 +451,10 @@ fun EthosTheme(
         MaterialTheme(
             colorScheme = materialColors,
             typography = typography,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(LocalIndication provides indication) {
+                content()
+            }
+        }
     }
 }

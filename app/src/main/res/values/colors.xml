@@ -1,4 +1,6 @@
 <resources>
     <color name="ethos_bg">#F5F5F5</color>
+    <color name="ethos_bg_light">#F5F5F5</color>
+    <color name="ethos_bg_dark">#111113</color>
     <color name="ethos_ic_launcher_background">#FFFFFF</color>
 </resources>

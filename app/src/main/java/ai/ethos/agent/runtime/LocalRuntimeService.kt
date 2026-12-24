@@ -69,6 +69,7 @@ class LocalRuntimeService : Service() {
     private var operation: kotlinx.coroutines.Job? = null
     @Volatile private var stopRequested = false
     private lateinit var rootfs: File
+    private lateinit var dataRoot: File
     private lateinit var runtimeLibs: File
     private lateinit var prootTemp: File
     private lateinit var prootLoader: File
@@ -102,11 +103,16 @@ class LocalRuntimeService : Service() {
     private suspend fun prepareAndStart() {
         try {
             rootfs = File(filesDir, "local-runtime/ubuntu")
+            dataRoot = File(filesDir, "local-runtime/ethos-data").apply { mkdirs() }
             runtimeLibs = File(filesDir, "local-runtime/libs").apply { mkdirs() }
             prootTemp = File(filesDir, "local-runtime/proot-tmp").apply { mkdirs() }
             prootLoader = File(applicationInfo.nativeLibraryDir, "libloader.so")
             File(filesDir, "local-runtime/setup-trace.log").writeText("")
             trace("prepareAndStart version=${BuildConfig.VERSION_NAME} sdk=${Build.VERSION.SDK_INT}")
+            val migratedFiles = RuntimeDataMigration.migrate(File(rootfs, "opt/ethos"), dataRoot)
+            if (migratedFiles > 0) {
+                trace("migrated $migratedFiles legacy data files to ${dataRoot.absolutePath}")
+            }
             installRuntimeLibraries()
             if (!isUbuntuRuntimeReady()) {
                 trace("Ubuntu runtime layout missing or outdated; extracting fresh copy")
@@ -145,6 +151,7 @@ class LocalRuntimeService : Service() {
                 "/usr/bin/python3", "main.py",
                 "--serve", "--host", "127.0.0.1", "--port", LOCAL_PORT.toString(),
                 "--backend", "local", "--profile", "mobile",
+                "--data-root", GUEST_DATA_ROOT,
             )
             serverProcess = ProcessBuilder(command)
                 .directory(File(rootfs, "opt/ethos"))
@@ -415,6 +422,9 @@ class LocalRuntimeService : Service() {
             runCatching { Os.chmod(directory.absolutePath, 0x3FF) }
         }
         File(rootfs, "root").mkdirs()
+        // PRoot bind mounts need the guest-side mount point to exist so the
+        // durable data root can be mounted at /opt/ethos-data.
+        File(rootfs, "opt/ethos-data").mkdirs()
     }
 
     private fun prootCommand(workingDirectory: String = "/root"): List<String> {
@@ -426,6 +436,7 @@ class LocalRuntimeService : Service() {
             "-0", "-l", "-r", rootfs.absolutePath,
             "-b", "/dev", "-b", "/proc", "-b", "/sys",
             "-b", "${runtimeLibs.absolutePath}:${runtimeLibs.absolutePath}",
+            "-b", "${dataRoot.absolutePath}:$GUEST_DATA_ROOT",
             "-w", workingDirectory,
         )
     }
@@ -499,6 +510,13 @@ class LocalRuntimeService : Service() {
                 appendLine("filesDir=$filesDir")
                 appendLine("cacheDir=$cacheDir")
                 appendLine("nativeLibraryDir=${applicationInfo.nativeLibraryDir}")
+                if (::dataRoot.isInitialized) {
+                    val dataFiles = dataRoot.walkTopDown().filter { it.isFile }.take(80).map { it.relativeTo(dataRoot).path }.toList()
+                    appendLine("dataRoot=${dataRoot.absolutePath} exists=${dataRoot.isDirectory} files=${dataFiles.size}")
+                    dataFiles.take(20).forEach { appendLine("  data/$it") }
+                } else {
+                    appendLine("dataRoot=(not initialized)")
+                }
                 appendLine("rootfs checks:")
                 appendLine(rootChecks)
                 appendLine("runtime environment:")
@@ -642,9 +660,10 @@ class LocalRuntimeService : Service() {
         private const val TAG = "EthosLocal"
         private const val RUNTIME_MARKER = ".ethos-runtime-layout"
         private const val RUNTIME_LAYOUT_VERSION = "3"
+        private const val GUEST_DATA_ROOT = "/opt/ethos-data"
         private const val CHANNEL_ID = "ethos_local_runtime"
         private const val NOTIFICATION_ID = 2408
-        private const val SERVER_SOURCE_VERSION = "local-runtime-split-sources-2026-12-22"
+        private const val SERVER_SOURCE_VERSION = "local-runtime-data-root-2026-12-24"
         private const val UBUNTU_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         private const val UBUNTU_URL = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz"
         private const val UBUNTU_SHA256 = "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2"

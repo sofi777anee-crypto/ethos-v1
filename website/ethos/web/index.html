@@ -10,6 +10,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ethos</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('ethos_theme') || 'system';
+        var dark = saved === 'dark' || (saved === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (dark) document.documentElement.classList.add('dark');
+        document.documentElement.style.background = dark ? '#111113' : '#f5f5f5';
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      } catch (_) {}
+    })();
+  </script>
   <style>
     :root {
       --bg: #f5f5f5;
@@ -23,7 +34,12 @@
       --shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
       --menu-shadow: 0 12px 36px rgba(0, 0, 0, 0.12);
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html {
+      background: var(--bg);
+      -webkit-tap-highlight-color: transparent;
+    }
+    html.dark { --bg: #111113; background: #111113; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Arial, sans-serif;
@@ -4556,6 +4572,8 @@
     function applyWebsiteAppearance(mode) {
       const resolved = mode === "dark" || (mode === "system" && Boolean(_systemColorScheme?.matches));
       document.body.classList.toggle("dark", resolved);
+      document.documentElement.classList.toggle("dark", resolved);
+      document.documentElement.style.background = resolved ? "#111113" : "#f5f5f5";
       document.documentElement.style.colorScheme = resolved ? "dark" : "light";
       const meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.content = resolved ? "#111113" : "#f5f5f5";
@@ -4582,15 +4600,26 @@
       const flag = localStorage.getItem("ethos_theme_explicit");
       if (flag === "1") return true;
       if (flag === "0") return false;
-      const stored = localStorage.getItem("ethos_theme");
-      return stored !== null && stored !== "light";
+      // Older builds stored the chosen value without a flag. Any stored value
+      // was a deliberate local choice, even when it was "light".
+      return localStorage.getItem("ethos_theme") !== null;
     }
     function _isLanguageExplicit() {
       const flag = localStorage.getItem("ethos_lang_explicit");
       if (flag === "1") return true;
       if (flag === "0") return false;
-      return _localLangIsArabic();
+      // Same legacy migration for language: stored "English" is explicit too.
+      return localStorage.getItem("ethos_lang") !== null;
     }
+    function _migrateLegacyPreferenceFlags() {
+      if (localStorage.getItem("ethos_theme") !== null && localStorage.getItem("ethos_theme_explicit") === null) {
+        localStorage.setItem("ethos_theme_explicit", "1");
+      }
+      if (localStorage.getItem("ethos_lang") !== null && localStorage.getItem("ethos_lang_explicit") === null) {
+        localStorage.setItem("ethos_lang_explicit", "1");
+      }
+    }
+    _migrateLegacyPreferenceFlags();
     function toggleAppearance(mode) {
       const theme = ["dark", "light", "system"].includes(mode) ? mode : "system";
       localStorage.setItem("ethos_theme", theme);
@@ -4607,9 +4636,9 @@
     applyWebsiteAppearance(_savedTheme);
     if (_systemColorScheme) {
       const onSystemThemeChange = () => {
-        const explicit = localStorage.getItem("ethos_theme_explicit") === "1";
+        const explicit = _isThemeExplicit();
         let server = "";
-        if (!explicit) {
+        if (!explicit && _profileStateLoaded) {
           try { server = profileState?.preferences?.appearance || ""; } catch (_) {}
         }
         const mode = explicit ? _readLocalTheme()
@@ -4630,11 +4659,17 @@
       `;
       modalBackdrop.classList.add("open");
     }
-    function saveProfileName() {
+    async function saveProfileName() {
       const v = document.getElementById("m-prof-name").value.trim();
-      if (v) { _profileName = v; localStorage.setItem("ethos_profile_name", v); syncProfileNameUI(); }
+      if (!v) return;
+      _profileName = v;
+      localStorage.setItem("ethos_profile_name", v);
+      profileState.preferences = profileState.preferences || {};
+      profileState.preferences.name = v;
+      syncProfileNameUI();
       closeModal();
-      showToast("Profile updated");
+      const saved = await saveProfileState({ preferences: { name: v } });
+      showToast(saved ? "Profile updated" : "Saved on this device; server sync failed");
     }
     async function openKnowledgeModal() {
       const res = await fetch("/api/memory");
@@ -4930,10 +4965,12 @@
     my_computer: { local_devices: [], cloud_computers: [] },
     wallet: { payments: [], billing: [] },
     voice_dictionary: [],
-    preferences: { language: 'English', appearance: 'light', name: '', email: '', user_id: '', avatar_color: '#0d7c66' },
+    preferences: { language: '', appearance: '', name: '', email: '', user_id: '', avatar_color: '#0d7c66' },
     skill_states: {},
     custom_skills: []
   };
+  let _profileStateLoaded = false;
+  let _profileLoadSeq = 0;
   let activeSubPage = '';
   let mailTab = 'settings';
   let skillFilter = 'All';
@@ -4953,24 +4990,28 @@
 
   async function loadProfileState() {
     if (!["account", "local_open"].includes(window.ethosSessionState)) return false;
+    const seq = ++_profileLoadSeq;
     try {
       const res = await fetch('/api/profile/state');
       if (!res.ok) {
-        showToast(_webTx('Could not load profile settings'));
+        if (seq === _profileLoadSeq) showToast(_webTx('Could not load profile settings'));
         return false;
       }
       const data = await res.json();
+      if (seq !== _profileLoadSeq) return false;
       profileState = Object.assign({}, profileState, data);
+      _profileStateLoaded = true;
       applyProfilePreferencesUI();
       return true;
     } catch (_) {
-      showToast(_webTx('Could not load profile settings'));
+      if (seq === _profileLoadSeq) showToast(_webTx('Could not load profile settings'));
       return false;
     }
   }
 
   async function saveProfileState(patch) {
     if (!["account", "local_open"].includes(window.ethosSessionState)) return false;
+    const seq = ++_profileLoadSeq;
     try {
       const res = await fetch('/api/profile/state', {
         method: 'POST',
@@ -4987,7 +5028,13 @@
         return false;
       }
       const data = await res.json();
+      if (seq !== _profileLoadSeq) return true;
+      const nextPrefs = (data && typeof data.preferences === 'object' && data.preferences) ? Object.assign({}, data.preferences) : {};
+      if (_isThemeExplicit()) nextPrefs.appearance = _currentLocalThemeValue();
+      if (_isLanguageExplicit()) nextPrefs.language = _currentLocalLanguageValue();
       profileState = Object.assign({}, profileState, data);
+      profileState.preferences = Object.assign({}, profileState.preferences || {}, nextPrefs);
+      _profileStateLoaded = true;
       applyProfilePreferencesUI();
       return true;
     } catch (_) {
@@ -5013,7 +5060,7 @@
     // server copy, so background profile refreshes cannot flip the theme.
     const storedTheme = _readLocalTheme();
     const themeExplicit = _isThemeExplicit();
-    const serverTheme = ['system', 'light', 'dark'].includes(prefs.appearance) ? prefs.appearance : '';
+    const serverTheme = _profileStateLoaded && ['system', 'light', 'dark'].includes(prefs.appearance) ? prefs.appearance : '';
     let mode = storedTheme;
     if (themeExplicit) {
       mode = storedTheme;
@@ -5033,7 +5080,9 @@
     // Language uses the same local-first policy.
     const localArabic = _localLangIsArabic();
     const langExplicit = _isLanguageExplicit();
-    const serverLanguage = prefs.language ? (_normalizeLangTag(prefs.language) === 'ar' ? 'العربية' : 'English') : '';
+    const serverLanguage = _profileStateLoaded && prefs.language
+      ? (_normalizeLangTag(prefs.language) === 'ar' ? 'العربية' : 'English')
+      : '';
     let selectedLanguage;
     if (langExplicit) {
       selectedLanguage = localArabic ? 'العربية' : 'English';
@@ -5085,8 +5134,11 @@
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
       if (data && typeof data === 'object') {
+        const mergedPrefs = Object.assign({}, profileState.preferences || {}, (data.preferences && typeof data.preferences === 'object') ? data.preferences : {});
         profileState = Object.assign({}, profileState, data);
-        profileState.preferences = profileState.preferences || {};
+        profileState.preferences = mergedPrefs;
+        if (_isThemeExplicit()) profileState.preferences.appearance = _currentLocalThemeValue();
+        if (_isLanguageExplicit()) profileState.preferences.language = _currentLocalLanguageValue();
       }
       if (patch.language !== undefined && _currentLocalLanguageValue() === patch.language) {
         localStorage.removeItem('ethos_lang_pending');
@@ -5132,8 +5184,9 @@
     });
     _translateWebsiteUi();
     const saved = await saveProfileState({ preferences: { appearance: value } });
-    if (saved) localStorage.removeItem('ethos_theme_pending');
-    else _queuePreferenceSync(1500);
+    if (saved && _currentLocalThemeValue() === value) localStorage.removeItem('ethos_theme_pending');
+    else if (!saved) _queuePreferenceSync(1500);
+    else _queuePreferenceSync(50);
     showToast(saved
       ? (window._webTx ? _webTx('Appearance saved') : 'Appearance saved')
       : (window._webTx ? _webTx('Saved on this device; server sync failed') : 'Saved on this device; server sync failed'));
@@ -6035,8 +6088,9 @@
     renderSubPage('language');
     _translateWebsiteUi();
     const saved = await saveProfileState({ preferences: { language: selected } });
-    if (saved) localStorage.removeItem('ethos_lang_pending');
-    else _queuePreferenceSync(1500);
+    if (saved && _currentLocalLanguageValue() === selected) localStorage.removeItem('ethos_lang_pending');
+    else if (!saved) _queuePreferenceSync(1500);
+    else _queuePreferenceSync(50);
     renderSubPage('language');
     _translateWebsiteUi();
     showToast(saved

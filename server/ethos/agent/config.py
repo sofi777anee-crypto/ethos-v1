@@ -130,11 +130,12 @@ class AgentConfig:
 
     @property
     def memories_dir(self) -> Path:
-        return self.data_dir / "memories"
+        # Memory is account-level so new conversations remember earlier facts.
+        return self.profile_dir / "memories"
 
     @property
     def skills_dir(self) -> Path:
-        return self.data_dir / "skills"
+        return self.profile_dir / "skills"
 
     @property
     def sessions_db_path(self) -> Path:
@@ -142,7 +143,9 @@ class AgentConfig:
 
     @property
     def jobs_file(self) -> Path:
-        return self.data_dir / "jobs.json"
+        # Scheduled tasks belong to the account regardless of which
+        # conversation-isolated agent invokes the scheduler.
+        return self.profile_dir / "jobs.json"
 
     def ensure_directories(self) -> None:
         self.workspace_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

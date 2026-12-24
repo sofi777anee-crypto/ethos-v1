@@ -2,9 +2,34 @@
 <resources>
     <style name="Theme.EthosAgent" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/ethos_bg</item>
+        <item name="android:colorBackground">@color/ethos_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+
+    <style name="Theme.EthosAgent.Light" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/ethos_bg_light</item>
+        <item name="android:colorBackground">@color/ethos_bg_light</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+
+    <style name="Theme.EthosAgent.Dark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ethos_bg_dark</item>
+        <item name="android:colorBackground">@color/ethos_bg_dark</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
         <item name="android:fontFamily">sans</item>
     </style>
 </resources>

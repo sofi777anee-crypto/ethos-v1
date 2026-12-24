@@ -21,6 +21,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--model", default=None, help="Model name")
     parser.add_argument("--profile", default="default", help="Named profile for isolated workspace & memory")
+    parser.add_argument(
+        "--data-root",
+        default="",
+        help="Directory that stores profile data (defaults to the current working directory)",
+    )
     parser.add_argument("--backend", choices=["auto", "local", "docker", "docker-sandbox", "ssh"], default="auto", help="Linux execution backend (default: auto Docker sandbox if available)")
     parser.add_argument("--no-docker", action="store_true", help="Disable automatic Docker sandbox and use local Linux backend")
     parser.add_argument("--cache", action="store_true", help="Enable SQLite LLM response cache to save API cost")
@@ -41,7 +46,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    pm = ProfileManager(Path(".").resolve())
+    data_root = Path(args.data_root).expanduser().resolve() if args.data_root else Path(".").resolve()
+    data_root.mkdir(parents=True, exist_ok=True)
+    pm = ProfileManager(data_root)
     p_paths = pm.get_profile_paths(args.profile)
 
     config = AgentConfig(

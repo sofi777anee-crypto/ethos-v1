@@ -305,7 +305,7 @@ def create_http_server(
                 account = tenant_manager.account_manager.get_account(uid)
             except Exception:
                 account = None
-        return _load_profile_state(agent_obj.config.data_dir, account=account)
+        return _load_profile_state(agent_obj.config.profile_dir, account=account)
 
     class AgentHTTPHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1094,7 +1094,7 @@ def create_http_server(
                     if needs_migration:
                         try:
                             _sync_profile_knowledge(target_agent, pstate)
-                            _save_profile_state(target_agent.config.data_dir, pstate)
+                            _save_profile_state(target_agent.config.profile_dir, pstate)
                         except Exception as exc:
                             self._send_json(500, {"error": f"Could not migrate knowledge: {_safe_err(exc)}"})
                             return
@@ -1129,7 +1129,7 @@ def create_http_server(
                     if needs_migration:
                         try:
                             _sync_profile_knowledge(target_agent, pstate)
-                            _save_profile_state(target_agent.config.data_dir, pstate)
+                            _save_profile_state(target_agent.config.profile_dir, pstate)
                             knowledge = pstate.get("knowledge") or {}
                             items = knowledge.get("items", []) if isinstance(knowledge, dict) else []
                         except Exception as exc:
@@ -1223,7 +1223,7 @@ def create_http_server(
                 return
             if self.path == "/api/connectors":
                 with target_lock:
-                    items = _load_connectors(target_agent.config.data_dir)
+                    items = _load_connectors(target_agent.config.profile_dir)
                 self._send_json(200, {"connectors": items})
                 return
             if self.path == "/api/model":
@@ -2251,7 +2251,7 @@ def create_http_server(
                     smap = pstate.setdefault("session_projects", {})
                     if src_sid in smap:
                         smap[new_sid] = smap[src_sid]
-                        _save_profile_state(target_agent.config.data_dir, pstate)
+                        _save_profile_state(target_agent.config.profile_dir, pstate)
                 self._send_json(200, {"ok": True, **info})
                 return
             if self.path == "/api/session/switch":
@@ -2287,7 +2287,7 @@ def create_http_server(
                         target_agent.browser.clear_cookies()
                     pstate = _profile_state_for(target_agent, user_id)
                     pstate.setdefault("cloud_browser", {})["cookies"] = []
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                 self._send_json(200, {"ok": True})
                 return
             if self.path == "/api/data-controls/action":
@@ -2337,7 +2337,7 @@ def create_http_server(
                         "ts": time.strftime("%Y-%m-%d %H:%M"),
                     })
                     integ["log"] = integ["log"][:30]
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                     slack_cfg = integ.get("slack", {})
                     tok = str(slack_cfg.get("webhook") or slack_cfg.get("bot_token") or "")
                 if tok and not body.get("skip_outbound"):
@@ -2366,7 +2366,7 @@ def create_http_server(
                         "ts": time.strftime("%Y-%m-%d %H:%M"),
                     })
                     integ["log"] = integ["log"][:30]
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                     tg_token = str(integ.get("cue_apps", {}).get("telegram_token") or "")
                 if tg_token and chat_id and not body.get("skip_outbound"):
                     MessagingWebhookBridge.send_telegram(tg_token, chat_id, str(reply))
@@ -2393,7 +2393,7 @@ def create_http_server(
                         "ts": time.strftime("%Y-%m-%d %H:%M"),
                     })
                     integ["log"] = integ["log"][:30]
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                     wh = str(body.get("reply_webhook") or integ.get("cue_apps", {}).get("webhook") or "")
                 if wh and not body.get("skip_outbound"):
                     MessagingWebhookBridge.post_json(wh, {"platform": platform, "reply": str(reply)})
@@ -2402,8 +2402,8 @@ def create_http_server(
             if self.path == "/api/connectors":
                 action = str(body.get("action") or "toggle")
                 with target_lock:
-                    cfile = target_agent.config.data_dir / "connectors.json"
-                    items = _load_connectors(target_agent.config.data_dir)
+                    cfile = target_agent.config.profile_dir / "connectors.json"
+                    items = _load_connectors(target_agent.config.profile_dir)
                     if action == "add":
                         name = str(body.get("name") or "").strip()
                         if not name:
@@ -2476,7 +2476,7 @@ def create_http_server(
                             "created_at": time.strftime("%Y-%m-%d %H:%M"),
                         }
                         mc.setdefault("local_devices", []).append(entry)
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                 self._send_json(200, {"ok": True, "entry": entry})
                 return
             if self.path == "/api/phone/command":
@@ -2490,7 +2490,7 @@ def create_http_server(
                 with target_lock:
                     pstate = _profile_state_for(target_agent, user_id)
                     pstate.setdefault("wallet", {})["budget_limit_usd"] = max(0.0, limit_val)
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                 self._send_json(200, {"ok": True, "budget_limit_usd": max(0.0, limit_val)})
                 return
             if self.path == "/api/account/update":
@@ -2501,7 +2501,7 @@ def create_http_server(
                         prefs["name"] = str(body["name"]).strip()
                     if body.get("email"):
                         prefs["email"] = str(body["email"]).strip()
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                     updated_acct = None
                     if user_id:
                         updated_acct = tenant_manager.account_manager.update_account(
@@ -2526,7 +2526,7 @@ def create_http_server(
                     deleted_acct = False
                     if user_id:
                         deleted_acct = tenant_manager.account_manager.delete_account(user_id)
-                    pfile = target_agent.config.data_dir / "profile_state.json"
+                    pfile = target_agent.config.profile_dir / "profile_state.json"
                     if pfile.is_file():
                         pfile.unlink()
                     if hasattr(target_agent, "reset"):
@@ -2596,7 +2596,7 @@ def create_http_server(
                         if body.get("assign_current", True):
                             smap[target_agent.session_id] = pid
                             target_agent.session_store.update_session_meta(target_agent.session_id, project_name=pname)
-                        _save_profile_state(target_agent.config.data_dir, pstate)
+                        _save_profile_state(target_agent.config.profile_dir, pstate)
                         self._send_json(200, {"ok": True, "project": entry})
                         return
                     elif action == "assign":
@@ -2606,13 +2606,13 @@ def create_http_server(
                         pname = next((p.get("name", "") for p in projs if p.get("id") == pid), "")
                         if pname:
                             target_agent.session_store.update_session_meta(sid, project_name=pname)
-                        _save_profile_state(target_agent.config.data_dir, pstate)
+                        _save_profile_state(target_agent.config.profile_dir, pstate)
                         self._send_json(200, {"ok": True, "project_id": pid})
                         return
                     elif action == "delete":
                         pid = str(body.get("project_id") or "")
                         pstate["projects"] = [p for p in projs if p.get("id") != pid]
-                        _save_profile_state(target_agent.config.data_dir, pstate)
+                        _save_profile_state(target_agent.config.profile_dir, pstate)
                         self._send_json(200, {"ok": True})
                         return
                 self._send_json(400, {"ok": False, "error": "Unknown action"})
@@ -2638,7 +2638,7 @@ def create_http_server(
                         except Exception as exc:
                             self._send_json(500, {"error": f"Could not synchronize knowledge index: {_safe_err(exc)}"})
                             return
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                 self._send_json(200, pstate)
                 return
             if self.path == "/api/skills/manage":
@@ -2675,7 +2675,7 @@ def create_http_server(
                                 shutil.rmtree(sdir, ignore_errors=True)
                             pstate["custom_skills"] = remaining
                             pstate.setdefault("skill_states", {}).pop(name, None)
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
                 self._send_json(200, {"ok": True, "state": pstate})
                 return
             if self.path == "/api/email/send":
@@ -2710,7 +2710,7 @@ def create_http_server(
                     with target_lock:
                         pstate = _profile_state_for(target_agent, user_id)
                         pstate.setdefault("email_agent", {})["inbox"] = res.get("messages", [])
-                        _save_profile_state(target_agent.config.data_dir, pstate)
+                        _save_profile_state(target_agent.config.profile_dir, pstate)
                 self._send_json(200 if res.get("ok") else 400, res)
                 return
             if self.path == "/api/mail-ethos/trigger":
@@ -2742,7 +2742,7 @@ def create_http_server(
                         "created_at": time.strftime("%Y-%m-%d %H:%M"),
                     }
                     me.setdefault("inbox", []).insert(0, entry)
-                    _save_profile_state(target_agent.config.data_dir, pstate)
+                    _save_profile_state(target_agent.config.profile_dir, pstate)
 
                 task_prompt = f"[Mail Ethos Task from {sender}]\nSubject: {subject}\n"
                 if wf_inst:
@@ -2759,7 +2759,7 @@ def create_http_server(
                                     it["status"] = "completed"
                                     it["result"] = str(reply)
                                     break
-                            _save_profile_state(target_agent.config.data_dir, st)
+                            _save_profile_state(target_agent.config.profile_dir, st)
                     except Exception as exc:
                         with target_lock:
                             st = _profile_state_for(target_agent, user_id)
@@ -2768,7 +2768,7 @@ def create_http_server(
                                     it["status"] = "failed"
                                     it["result"] = _safe_err(exc)
                                     break
-                            _save_profile_state(target_agent.config.data_dir, st)
+                            _save_profile_state(target_agent.config.profile_dir, st)
 
                 if body.get("run_sync", True):
                     _exec_mail_task()

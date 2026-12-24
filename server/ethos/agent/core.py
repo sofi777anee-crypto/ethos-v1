@@ -289,7 +289,7 @@ class GeneralAIAgent:
         self.policy = policy or ToolPolicy()
         self.spill_manager = SpillManager(self.config.data_dir / "spills" / self.session_id)
         self.snapshot_manager = SnapshotManager(self.config.workspace_dir, self.config.data_dir / "snapshots")
-        self.browser = ChromeBrowser(self.config.workspace_dir, data_dir=self.config.data_dir)
+        self.browser = ChromeBrowser(self.config.workspace_dir, data_dir=self.config.profile_dir)
         self.deep_search = ParallelDeepSearch(self.browser)
         self.google_client = GoogleWorkspaceClient(self.config.data_dir)
         self.trajectory_store = TrajectoryStore(self.config.data_dir)
@@ -400,9 +400,75 @@ class GeneralAIAgent:
                 pass
         return {}
 
+    def _build_user_profile_block(self, pstate: Dict[str, Any]) -> str:
+        prefs = pstate.get("preferences")
+        if not isinstance(prefs, dict):
+            return ""
+        name = str(prefs.get("name") or "").strip()
+        email = str(prefs.get("email") or "").strip()
+        lines: List[str] = []
+        if name and name not in ("Local User", "Account"):
+            lines.append(f"- Name: {name}")
+        if email:
+            lines.append(f"- Email: {email}")
+        if not lines:
+            return ""
+        return "<user_profile>\n" + "\n".join(lines) + "\n</user_profile>"
+
+    def _build_knowledge_block(self, query: str, k_cfg: Any) -> str:
+        if not isinstance(k_cfg, dict) or not k_cfg.get("enabled", True):
+            return ""
+        enabled_items = [
+            item for item in k_cfg.get("items", [])
+            if isinstance(item, dict) and item.get("enabled", True)
+            and str(item.get("content") or "").strip()
+        ]
+        q = (query or "").strip()
+        if q:
+            query_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", q.lower()))
+            ranked = []
+            for item in enabled_items:
+                item_text = f"{item.get('title', 'Note')} {item.get('content', '')}".lower()
+                item_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", item_text))
+                ranked.append((len(query_tokens & item_tokens), item))
+            ranked.sort(key=lambda pair: pair[0], reverse=True)
+            relevant = [item for score, item in ranked if score > 0][:5]
+            if not relevant:
+                relevant = enabled_items[-3:]
+        else:
+            relevant = enabled_items[-3:]
+        lines: List[str] = []
+        used_chars = 0
+        for item in relevant:
+            title = str(item.get("title") or "Note")
+            content = str(item.get("content") or "")
+            remaining = max(0, 3600 - used_chars)
+            if remaining <= 0:
+                break
+            content = content[:remaining]
+            lines.append(f"- {title}: {content}")
+            used_chars += len(title) + len(content)
+        if q and hasattr(self, "knowledge_base"):
+            try:
+                hits = self.knowledge_base.search(q, limit=3)
+                for h in hits:
+                    if str(h.get("doc_path", "")).startswith("profile_knowledge/"):
+                        continue
+                    snippet = (h.get("content") or h.get("text") or h.get("snippet") or "").strip()
+                    if snippet:
+                        lines.append(f"- [{h.get('doc_path', 'kb')}]: {snippet[:300]}")
+            except Exception:
+                pass
+        if not lines:
+            return ""
+        return "<knowledge_context>\n" + "\n".join(lines) + "\n</knowledge_context>"
+
     def _assemble_system_prompt(self) -> str:
         parts = [self.config.system_prompt]
         pstate = self._load_profile_state()
+        profile_block = self._build_user_profile_block(pstate)
+        if profile_block:
+            parts.append(profile_block)
         mem_block = self.memory_store.format_for_prompt()
         if mem_block:
             parts.append(mem_block)
@@ -417,50 +483,10 @@ class GeneralAIAgent:
 
         # Phase 1: Real Knowledge toggle & retrieval injection
         k_cfg = pstate.get("knowledge", {})
-        if k_cfg.get("enabled", True):
-            k_lines = []
-            active_q = getattr(self, "_active_user_input", "") or ""
-            enabled_items = [
-                item for item in k_cfg.get("items", [])
-                if isinstance(item, dict) and item.get("enabled", True) and str(item.get("content") or "").strip()
-            ]
-            if active_q:
-                query_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", active_q.lower()))
-                ranked_items = []
-                for item in enabled_items:
-                    item_text = f"{item.get('title', 'Note')} {item.get('content', '')}".lower()
-                    item_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", item_text))
-                    overlap = len(query_tokens & item_tokens)
-                    ranked_items.append((overlap, item))
-                ranked_items.sort(key=lambda pair: pair[0], reverse=True)
-                relevant = [item for score, item in ranked_items if score > 0][:5]
-                if not relevant:
-                    relevant = enabled_items[-3:]
-            else:
-                relevant = enabled_items[-3:]
-            used_chars = 0
-            for item in relevant:
-                title = str(item.get("title") or "Note")
-                content = str(item.get("content") or "")
-                remaining = max(0, 3600 - used_chars)
-                if remaining <= 0:
-                    break
-                content = content[:remaining]
-                k_lines.append(f"- {title}: {content}")
-                used_chars += len(title) + len(content)
-            if active_q and hasattr(self, "knowledge_base"):
-                try:
-                    hits = self.knowledge_base.search(active_q, limit=3)
-                    for h in hits:
-                        if str(h.get("doc_path", "")).startswith("profile_knowledge/"):
-                            continue
-                        snippet = (h.get("content") or h.get("text") or h.get("snippet") or "").strip()
-                        if snippet:
-                            k_lines.append(f"- [{h.get('doc_path', 'kb')}]: {snippet[:300]}")
-                except Exception:
-                    pass
-            if k_lines:
-                parts.append("<knowledge_context>\n" + "\n".join(k_lines) + "\n</knowledge_context>")
+        active_q = getattr(self, "_active_user_input", "") or ""
+        knowledge_block = self._build_knowledge_block(active_q, k_cfg)
+        if knowledge_block:
+            parts.append(knowledge_block)
 
         # Deep Upgrade 1: Auto-Recall past session snippets & trajectory lessons
         active_q = getattr(self, "_active_user_input", "") or ""
@@ -531,15 +557,23 @@ class GeneralAIAgent:
         q = (user_input or "").strip()
         if not q:
             return base
-        intent_info = classify_user_intent(q)
-        intent_block = f"<turn_intent type=\"{intent_info['intent']}\">{intent_info['hint']}</turn_intent>"
-        if intent_info["fast_path"]:
-            return base + "\n\n" + intent_block
-
         pstate = self._load_profile_state()
         s_states = pstate.get("skill_states", {})
         disabled = {name for name, enabled in s_states.items() if enabled is False}
         k_cfg = pstate.get("knowledge", {})
+        profile_block = self._build_user_profile_block(pstate)
+        knowledge_block = self._build_knowledge_block(q, k_cfg)
+        intent_info = classify_user_intent(q)
+        intent_block = f"<turn_intent type=\"{intent_info['intent']}\">{intent_info['hint']}</turn_intent>"
+        if intent_info["fast_path"]:
+            # Fast conversational turns skip tools, but they still need account
+            # knowledge and the user's profile (for example their name).
+            fast_blocks = [intent_block]
+            if profile_block:
+                fast_blocks.append(profile_block)
+            if knowledge_block:
+                fast_blocks.append(knowledge_block)
+            return base + "\n\n" + "\n\n".join(fast_blocks)
 
         def _run_cascade() -> Dict[str, Any]:
             return self.skill_manager.cascade_match_skills(
@@ -587,6 +621,8 @@ class GeneralAIAgent:
                 pass
 
         extra_blocks = [intent_block]
+        if profile_block:
+            extra_blocks.append(profile_block)
         if cascade_res.get("context_block"):
             extra_blocks.append(cascade_res["context_block"])
         if pm_block:
@@ -597,33 +633,8 @@ class GeneralAIAgent:
         # Re-read profile knowledge for every turn. The base prompt is frozen for
         # cache stability, but knowledge can be added or edited while the session
         # is already open. Inject only relevant enabled entries into this turn.
-        if k_cfg.get("enabled", True):
-            enabled_items = [
-                item for item in k_cfg.get("items", [])
-                if isinstance(item, dict) and item.get("enabled", True)
-                and str(item.get("content") or "").strip()
-            ]
-            query_tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", q.lower()))
-            ranked = []
-            for item in enabled_items:
-                text = f"{item.get('title', 'Note')} {item.get('content', '')}"
-                tokens = set(re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", text.lower()))
-                ranked.append((len(query_tokens & tokens), item))
-            ranked.sort(key=lambda pair: pair[0], reverse=True)
-            relevant = [item for score, item in ranked if score > 0][:5] or enabled_items[-3:]
-            lines = []
-            used = 0
-            for item in relevant:
-                title = str(item.get("title") or "Note")
-                content = str(item.get("content") or "")
-                remaining = 3600 - used
-                if remaining <= 0:
-                    break
-                content = content[:remaining]
-                lines.append(f"- {title}: {content}")
-                used += len(title) + len(content)
-            if lines:
-                extra_blocks.append("<knowledge_context>\n" + "\n".join(lines) + "\n</knowledge_context>")
+        if knowledge_block:
+            extra_blocks.append(knowledge_block)
 
         return base + "\n\n" + "\n\n".join(extra_blocks)
 
