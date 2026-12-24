@@ -163,6 +163,7 @@ class TenantManager:
                     base,
                     workspace_dir=workspace_dir,
                     data_dir=conv_data,
+                    profile_data_dir=base.profile_dir,
                     session_db_path=base.sessions_db_path,
                     conversation_isolated=True,
                 )

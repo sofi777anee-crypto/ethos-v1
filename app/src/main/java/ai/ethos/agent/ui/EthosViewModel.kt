@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import ai.ethos.agent.data.LocalApiKeyStore
 import ai.ethos.agent.data.EthosApi
 import ai.ethos.agent.data.EthosApiException
+import ai.ethos.agent.data.EthosPreferencePolicy
 import ai.ethos.agent.data.EthosSettings
 import ai.ethos.agent.data.PersistentCookieJar
 import ai.ethos.agent.data.arr
@@ -28,6 +29,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -155,6 +158,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     private var streamJob: Job? = null
     private var activeRequestId: String? = null
     private var pendingSteerMessage: String? = null
+    private val preferenceSyncMutex = Mutex()
 
     init {
         viewModelScope.launch {
@@ -327,10 +331,22 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value.profileUserId.ifBlank { settings.userId }
         }
         val avatar = prefs?.str("avatar_color").orEmpty().ifBlank { "#0D7C66" }
-        val language = prefs?.str("language").orEmpty().ifBlank { settings.language }
-        val appearance = prefs?.str("appearance").orEmpty().ifBlank { settings.appearance }
-        settings.language = language
-        settings.appearance = appearance
+        val languageDecision = EthosPreferencePolicy.resolve(
+            localValue = settings.language,
+            localExplicit = settings.languageExplicit,
+            serverValue = prefs?.str("language"),
+        )
+        val appearanceDecision = EthosPreferencePolicy.resolve(
+            localValue = settings.appearance,
+            localExplicit = settings.appearanceExplicit,
+            serverValue = prefs?.str("appearance"),
+        )
+        if (languageDecision.persistLocal) settings.adoptLanguageFromServer(languageDecision.value)
+        if (appearanceDecision.persistLocal) settings.adoptAppearanceFromServer(appearanceDecision.value)
+        if (languageDecision.syncNeeded) settings.markLanguageSyncPending()
+        if (appearanceDecision.syncNeeded) settings.markAppearanceSyncPending()
+        val language = languageDecision.value
+        val appearance = appearanceDecision.value
 
         val tasks = parseTasks(sessions)
         val usageSummary = usage?.let { formatTokens(it) } ?: _uiState.value.tokensText
@@ -351,6 +367,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 usage = usage ?: it.usage,
                 profileState = profile ?: it.profileState,
             )
+        }
+        if (languageDecision.syncNeeded || appearanceDecision.syncNeeded ||
+            settings.languageSyncPending || settings.appearanceSyncPending
+        ) {
+            syncPreferences()
         }
     }
 
@@ -882,47 +903,108 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(editingFile = "", editorContent = "", editorLoading = false) }
     }
 
-    fun createScheduledTask(name: String, prompt: String, recurrence: String, time: String) {
+    private fun localized(english: String, arabic: String): String {
+        val language = _uiState.value.language
+        val isArabic = language == "العربية" || language == "Arabic" || language == "ar"
+        return if (isArabic) arabic else english
+    }
+
+    private suspend fun loadCronJobs(): List<JsonObject> {
+        val data = api.cron()
+        return data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
+    }
+
+    fun createScheduledTask(
+        name: String,
+        prompt: String,
+        recurrence: String,
+        time: String,
+        weekday: Int = -1,
+        neverEnds: Boolean = true,
+        skipConfirmations: Boolean = false,
+    ) {
         if (prompt.trim().isBlank()) {
-            showToast("Please enter a prompt")
+            showToast(localized("Please enter a prompt", "يرجى إدخال وصف للمهمة"))
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(subLoading = true) }
+            _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
-                api.createScheduledTask(name, prompt, recurrence, time)
-                val data = api.cron()
-                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
-                _uiState.update { it.copy(cronJobs = jobs, subLoading = false, toast = "Scheduled task saved") }
+                api.createScheduledTask(
+                    name = name.trim().ifBlank { "Scheduled task" },
+                    prompt = prompt.trim(),
+                    recurrence = recurrence,
+                    time = time.ifBlank { "08:00" },
+                    weekday = weekday,
+                    timezone = java.util.TimeZone.getDefault().id,
+                    neverEnds = neverEnds,
+                    skipConfirmations = skipConfirmations,
+                )
+                val jobs = loadCronJobs()
+                _uiState.update {
+                    it.copy(
+                        cronJobs = jobs,
+                        subLoading = false,
+                        toast = localized("Scheduled task saved", "تم حفظ المهمة المجدولة"),
+                    )
+                }
             } catch (e: Exception) {
-                _uiState.update { it.copy(subLoading = false, toast = e.message ?: "Could not schedule task") }
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: localized("Could not schedule task", "تعذر جدولة المهمة"),
+                    )
+                }
             }
         }
     }
 
-    fun updateScheduledTask(job: JsonObject, name: String, prompt: String, recurrence: String, time: String, weekday: Int = -1) {
+    fun updateScheduledTask(
+        job: JsonObject,
+        name: String,
+        prompt: String,
+        recurrence: String,
+        time: String,
+        weekday: Int = -1,
+        neverEnds: Boolean = true,
+        skipConfirmations: Boolean = false,
+    ) {
         val jobId = job.str("job_id")
         if (jobId.isBlank() || prompt.trim().isBlank()) {
-            showToast("Please enter a prompt")
+            showToast(localized("Please enter a prompt", "يرجى إدخال وصف للمهمة"))
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(subLoading = true) }
+            _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
                 api.updateScheduledTask(
                     jobId = jobId,
-                    name = name,
-                    prompt = prompt,
+                    name = name.trim().ifBlank { job.str("name").ifBlank { "Scheduled task" } },
+                    prompt = prompt.trim(),
                     recurrence = recurrence,
-                    time = time,
+                    time = time.ifBlank { "08:00" },
                     weekday = weekday,
                     timezone = job.str("timezone").ifBlank { java.util.TimeZone.getDefault().id },
+                    neverEnds = neverEnds,
+                    skipConfirmations = skipConfirmations,
                 )
-                val data = api.cron()
-                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
-                _uiState.update { it.copy(cronJobs = jobs, subLoading = false, toast = "Scheduled task updated") }
+                val jobs = loadCronJobs()
+                _uiState.update {
+                    it.copy(
+                        cronJobs = jobs,
+                        subLoading = false,
+                        toast = localized("Scheduled task updated", "تم تحديث المهمة المجدولة"),
+                    )
+                }
             } catch (e: Exception) {
-                _uiState.update { it.copy(subLoading = false, toast = e.message ?: "Could not update task") }
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: localized("Could not update task", "تعذر تحديث المهمة"),
+                    )
+                }
             }
         }
     }
@@ -930,13 +1012,51 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleScheduledTask(job: JsonObject) {
         val jobId = job.str("job_id")
         if (jobId.isBlank()) return
+        val enabling = !job.bool("enabled")
         viewModelScope.launch {
             try {
-                api.toggleScheduledTask(jobId, !job.bool("enabled"))
-                val data = api.cron()
-                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
-                _uiState.update { it.copy(cronJobs = jobs, toast = if (job.bool("enabled")) "Scheduled task paused" else "Scheduled task enabled") }
-            } catch (e: Exception) { showToast(e.message ?: "Could not update task") }
+                api.toggleScheduledTask(jobId, enabling)
+                val jobs = loadCronJobs()
+                _uiState.update {
+                    it.copy(
+                        cronJobs = jobs,
+                        toast = if (enabling) {
+                            localized("Scheduled task enabled", "تم تفعيل المهمة المجدولة")
+                        } else {
+                            localized("Scheduled task paused", "تم إيقاف المهمة المجدولة مؤقتًا")
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: localized("Could not update task", "تعذر تحديث المهمة"))
+            }
+        }
+    }
+
+    fun runScheduledTask(job: JsonObject) {
+        val jobId = job.str("job_id")
+        if (jobId.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.runScheduledTask(jobId)
+                val jobs = loadCronJobs()
+                _uiState.update {
+                    it.copy(
+                        cronJobs = jobs,
+                        subLoading = false,
+                        toast = localized("Scheduled task started", "تم بدء تشغيل المهمة المجدولة"),
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: localized("Could not run task", "تعذر تشغيل المهمة"),
+                    )
+                }
+            }
         }
     }
 
@@ -944,12 +1064,26 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         val jobId = job.str("job_id")
         if (jobId.isBlank()) return
         viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
                 api.deleteScheduledTask(jobId)
-                val data = api.cron()
-                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
-                _uiState.update { it.copy(cronJobs = jobs, toast = "Scheduled task deleted") }
-            } catch (e: Exception) { showToast(e.message ?: "Could not delete task") }
+                val jobs = loadCronJobs()
+                _uiState.update {
+                    it.copy(
+                        cronJobs = jobs,
+                        subLoading = false,
+                        toast = localized("Scheduled task deleted", "تم حذف المهمة المجدولة"),
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: localized("Could not delete task", "تعذر حذف المهمة"),
+                    )
+                }
+            }
         }
     }
 
@@ -1394,56 +1528,63 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateAppearance(appearance: String) {
-        settings.appearance = appearance
+        if (appearance !in setOf("system", "light", "dark")) return
+        settings.saveAppearanceSelection(appearance)
         _uiState.update { it.copy(appearance = appearance) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                api.updateProfileState(
-                    buildJsonObject {
-                        put(
-                            "preferences",
-                            buildJsonObject {
-                                put("appearance", appearance)
-                            },
-                        )
-                    },
-                )
-            }
-            result.exceptionOrNull()?.let { error ->
-                _uiState.update {
-                    it.copy(toast = if (it.language == "العربية" || it.language == "Arabic" || it.language == "ar") {
-                        "تم حفظ المظهر على الجهاز، لكن تعذرت مزامنته مع الخادم."
-                    } else {
-                        "Appearance saved on this device; sync failed: ${error.message ?: "server unavailable"}"
-                    })
-                }
-            }
-        }
+        syncPreferences(showFailureToast = true)
     }
 
     fun updateLanguage(language: String) {
-        settings.language = language
+        if (language.isBlank()) return
+        settings.saveLanguageSelection(language)
         _uiState.update { it.copy(language = language) }
+        syncPreferences(showFailureToast = true)
+    }
+
+    /**
+     * Pushes local language/appearance choices to the server.
+     *
+     * Local storage stays the source of truth for the UI. Pending values are
+     * retried on later profile refreshes; concurrent updates are serialized so
+     * an older request cannot clear a newer selection.
+     */
+    private fun syncPreferences(showFailureToast: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                api.updateProfileState(
-                    buildJsonObject {
-                        put(
-                            "preferences",
+            preferenceSyncMutex.withLock {
+                while (true) {
+                    val language = settings.language.takeIf { settings.languageSyncPending }
+                    val appearance = settings.appearance.takeIf { settings.appearanceSyncPending }
+                    if (language == null && appearance == null) break
+                    val result = runCatching {
+                        api.updateProfileState(
                             buildJsonObject {
-                                put("language", language)
+                                put(
+                                    "preferences",
+                                    buildJsonObject {
+                                        if (language != null) put("language", language)
+                                        if (appearance != null) put("appearance", appearance)
+                                    },
+                                )
                             },
                         )
-                    },
-                )
-            }
-            result.exceptionOrNull()?.let { error ->
-                _uiState.update {
-                    it.copy(toast = if (it.language == "العربية" || it.language == "Arabic" || it.language == "ar") {
-                        "تم حفظ اللغة على الجهاز، لكن تعذرت مزامنتها مع الخادم."
-                    } else {
-                        "Language saved on this device; sync failed: ${error.message ?: "server unavailable"}"
-                    })
+                    }
+                    if (result.isFailure) {
+                        if (showFailureToast) {
+                            val arabic = _uiState.value.language.let {
+                                it == "العربية" || it == "Arabic" || it == "ar"
+                            }
+                            val message = if (arabic) {
+                                "تم حفظ الإعدادات على الجهاز، لكن تعذرت مزامنتها مع الخادم."
+                            } else {
+                                "Settings saved on this device; sync failed: " +
+                                    (result.exceptionOrNull()?.message ?: "server unavailable")
+                            }
+                            _uiState.update { it.copy(toast = message) }
+                        }
+                        break
+                    }
+                    if (language != null) settings.markLanguageSynced(language)
+                    if (appearance != null) settings.markAppearanceSynced(appearance)
                 }
             }
         }
@@ -1582,7 +1723,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         }
-        saveProfilePatch(patch, "Knowledge added")
+        saveProfilePatch(patch, localized("Knowledge added", "تمت إضافة المعرفة"))
     }
 
     fun editKnowledgeItem(index: Int, title: String, content: String) {
@@ -1604,7 +1745,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 put("enabled", knowledge?.bool("enabled") ?: true)
                 put("items", JsonArray(items))
             })
-        }, "Knowledge updated")
+        }, localized("Knowledge updated", "تم تحديث المعرفة"))
     }
 
     fun deleteKnowledgeItem(index: Int) {
@@ -1620,7 +1761,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         }
-        saveProfilePatch(patch)
+        saveProfilePatch(patch, localized("Knowledge deleted", "تم حذف المعرفة"))
     }
 
     fun toggleKnowledgeItem(index: Int, enabled: Boolean) {
@@ -1660,7 +1801,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 val data = api.searchKnowledge(query.trim())
                 val results = data.arr("results")?.mapNotNull { it as? JsonObject } ?: emptyList()
                 _uiState.update { it.copy(knowledgeSearchResults = results) }
-            } catch (e: Exception) { showToast(e.message ?: "Could not search knowledge") }
+            } catch (e: Exception) { showToast(e.message ?: localized("Could not search knowledge", "تعذر البحث في المعرفة")) }
         }
     }
 

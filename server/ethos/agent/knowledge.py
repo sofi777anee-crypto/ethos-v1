@@ -123,46 +123,61 @@ class KnowledgeBase:
 
     def search(self, query: str, limit: int = 5, path_prefix: str = "") -> List[Dict[str, Any]]:
         q = query.strip()
-        if not q:
+        if not q or limit <= 0:
             return []
-        results: List[Dict[str, Any]] = []
+        tokens = _tokenize(q)
+        fts_query = " OR ".join('"' + token.replace('"', '""') + '"' for token in tokens)
         path_clause = " AND substr(doc_path, 1, ?) = ?" if path_prefix else ""
         path_params = (len(path_prefix), path_prefix) if path_prefix else ()
+        results: List[Dict[str, Any]] = []
+        seen_paths: set[str] = set()
         with self._connect() as conn:
             conn.row_factory = sqlite3.Row
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT doc_path, chunk_index,
-                           snippet(kb_chunks, 2, '[', ']', '...', 24) AS snippet,
-                           bm25(kb_chunks) AS score
-                    FROM kb_chunks
-                    WHERE kb_chunks MATCH ?
-                    """ + path_clause + """
-                    ORDER BY score
-                    LIMIT ?
-                    """,
-                    (q, *path_params, limit),
-                ).fetchall()
-                results = [dict(r) for r in rows]
-            except sqlite3.OperationalError:
-                results = []
+            if fts_query:
+                try:
+                    rows = conn.execute(
+                        """
+                        SELECT doc_path, chunk_index,
+                               snippet(kb_chunks, 2, '[', ']', '...', 24) AS snippet,
+                               bm25(kb_chunks) AS score
+                        FROM kb_chunks
+                        WHERE kb_chunks MATCH ?
+                        """ + path_clause + """
+                        ORDER BY score
+                        LIMIT ?
+                        """,
+                        (fts_query, *path_params, max(limit * 4, 20)),
+                    ).fetchall()
+                    for row in rows:
+                        doc_path = str(row["doc_path"])
+                        if doc_path in seen_paths:
+                            continue
+                        seen_paths.add(doc_path)
+                        results.append(dict(row))
+                        if len(results) >= limit:
+                            break
+                except sqlite3.OperationalError:
+                    results = []
+                    seen_paths = set()
 
-            if not results:
-                q_vec = Counter(_tokenize(q))
+            if len(results) < limit and tokens:
+                q_vec = Counter(tokens)
                 all_rows = conn.execute(
                     "SELECT doc_path, chunk_index, content FROM kb_chunks WHERE 1=1" + path_clause,
                     path_params,
                 ).fetchall()
                 scored: List[tuple[float, Dict[str, Any]]] = []
                 for r in all_rows:
+                    doc_path = str(r["doc_path"])
+                    if doc_path in seen_paths:
+                        continue
                     sim = _cosine(q_vec, Counter(_tokenize(r["content"])))
                     if sim > 0.0:
                         scored.append(
                             (
                                 sim,
                                 {
-                                    "doc_path": r["doc_path"],
+                                    "doc_path": doc_path,
                                     "chunk_index": r["chunk_index"],
                                     "snippet": r["content"][:260],
                                     "score": round(sim, 4),
@@ -170,5 +185,12 @@ class KnowledgeBase:
                             )
                         )
                 scored.sort(key=lambda x: x[0], reverse=True)
-                results = [item for _, item in scored[:limit]]
+                for _, item in scored:
+                    if item["doc_path"] in seen_paths:
+                        continue
+                    seen_paths.add(item["doc_path"])
+                    results.append(item)
+                    if len(results) >= limit:
+                        break
         return results
+

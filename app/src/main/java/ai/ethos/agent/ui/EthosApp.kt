@@ -193,6 +193,7 @@ fun EthosApp(
                 onCreateScheduledTask = viewModel::createScheduledTask,
                 onUpdateScheduledTask = viewModel::updateScheduledTask,
                 onToggleScheduledTask = viewModel::toggleScheduledTask,
+                onRunScheduledTask = viewModel::runScheduledTask,
                 onDeleteScheduledTask = viewModel::deleteScheduledTask,
                 onOpenScheduledResult = viewModel::openScheduledResult,
                 onCreateProject = viewModel::createProject,

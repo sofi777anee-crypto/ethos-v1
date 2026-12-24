@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,6 +89,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 private data class ProfileMenuItem(
@@ -139,9 +141,10 @@ fun ProfileScreen(
     onSetCloudPersist: (Boolean) -> Unit,
     onClearBrowserCookies: () -> Unit,
     onClearCache: () -> Unit,
-    onCreateScheduledTask: (String, String, String, String) -> Unit,
-    onUpdateScheduledTask: (JsonObject, String, String, String, String, Int) -> Unit,
+    onCreateScheduledTask: (String, String, String, String, Int, Boolean, Boolean) -> Unit,
+    onUpdateScheduledTask: (JsonObject, String, String, String, String, Int, Boolean, Boolean) -> Unit,
     onToggleScheduledTask: (JsonObject) -> Unit,
+    onRunScheduledTask: (JsonObject) -> Unit,
     onDeleteScheduledTask: (JsonObject) -> Unit,
     onOpenScheduledResult: (String, String) -> Unit,
     onComingSoon: (String) -> Unit,
@@ -153,6 +156,8 @@ fun ProfileScreen(
     var editEmail by remember { mutableStateOf(false) }
     var addKnowledge by remember { mutableStateOf(false) }
     var editKnowledgeIndex by remember { mutableStateOf<Int?>(null) }
+    var deleteKnowledgeIndex by remember { mutableStateOf<Int?>(null) }
+    var deleteScheduledTarget by remember { mutableStateOf<JsonObject?>(null) }
     var addVoice by remember { mutableStateOf(false) }
     var addWorkflow by remember { mutableStateOf(false) }
     var addSender by remember { mutableStateOf(false) }
@@ -306,7 +311,7 @@ fun ProfileScreen(
                 onRemoveVoice = onRemoveVoice,
                 onAddKnowledge = { addKnowledge = true },
                 onEditKnowledge = { editKnowledgeIndex = it },
-                onDeleteKnowledge = onDeleteKnowledge,
+                onDeleteKnowledge = { deleteKnowledgeIndex = it },
                 onToggleKnowledge = onToggleKnowledge,
                 onToggleKnowledgeItem = onToggleKnowledgeItem,
                 onSearchKnowledge = onSearchKnowledge,
@@ -329,7 +334,8 @@ fun ProfileScreen(
                 onCreateScheduledTask = { editingScheduledTask = null; scheduledTaskDialog = true },
                 onEditScheduledTask = { editingScheduledTask = it; scheduledTaskDialog = true },
                 onToggleScheduledTask = onToggleScheduledTask,
-                onDeleteScheduledTask = onDeleteScheduledTask,
+                onRunScheduledTask = onRunScheduledTask,
+                onDeleteScheduledTask = { deleteScheduledTarget = it },
                 onOpenScheduledResult = onOpenScheduledResult,
                 onCreateProject = { projectDialog = true },
                 onDeleteProject = onDeleteProject,
@@ -410,15 +416,42 @@ fun ProfileScreen(
     }
     if (scheduledTaskDialog) ScheduledTaskDialog(
         initial = editingScheduledTask,
-        onDismiss = { scheduledTaskDialog = false },
-        onCreate = { name, prompt, recurrence, time ->
+        onDismiss = { scheduledTaskDialog = false; editingScheduledTask = null },
+        onSave = { name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations ->
             scheduledTaskDialog = false
             val existing = editingScheduledTask
-            if (existing == null) onCreateScheduledTask(name, prompt, recurrence, time)
-            else onUpdateScheduledTask(existing, name, prompt, recurrence, time, existing.int("weekday"))
+            if (existing == null) {
+                onCreateScheduledTask(name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations)
+            } else {
+                onUpdateScheduledTask(existing, name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations)
+            }
             editingScheduledTask = null
         },
     )
+    deleteScheduledTarget?.let { job ->
+        ConfirmDialog(
+            title = "Delete scheduled task?",
+            message = "This scheduled task will be removed permanently.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { deleteScheduledTarget = null },
+        ) {
+            deleteScheduledTarget = null
+            onDeleteScheduledTask(job)
+        }
+    }
+    deleteKnowledgeIndex?.let { index ->
+        ConfirmDialog(
+            title = "Delete knowledge?",
+            message = "This knowledge entry will no longer be used in your tasks.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { deleteKnowledgeIndex = null },
+        ) {
+            deleteKnowledgeIndex = null
+            onDeleteKnowledge(index)
+        }
+    }
 }
 
 @Composable
@@ -462,6 +495,7 @@ private fun ColumnScope.ProfileSubpage(
     onCreateScheduledTask: () -> Unit,
     onEditScheduledTask: (JsonObject) -> Unit,
     onToggleScheduledTask: (JsonObject) -> Unit,
+    onRunScheduledTask: (JsonObject) -> Unit,
     onDeleteScheduledTask: (JsonObject) -> Unit,
     onOpenScheduledResult: (String, String) -> Unit,
     onCreateProject: () -> Unit,
@@ -553,43 +587,107 @@ private fun ColumnScope.ProfileSubpage(
             "knowledge" -> {
                 var knowledgeQuery by remember { mutableStateOf("") }
                 var knowledgeSearched by remember { mutableStateOf(false) }
-                CardGroup {
-                    ToggleRow("Use knowledge", knowledge?.bool("enabled") != false, onToggleKnowledge)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(ethosUiText("Apply relevant knowledge in your tasks."), color = colors.muted, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 val items = knowledge?.arr("items").orEmpty()
-                if (items.isEmpty()) EmptyMessage(ethosUiText("No knowledge yet"))
-                items.forEachIndexed { index, el ->
-                    val item = el as? JsonObject ?: return@forEachIndexed
-                    CardGroup(modifier = Modifier.padding(bottom = 10.dp), contentPadding = PaddingValues(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.str("title"), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.height(5.dp))
-                                Text(item.str("content"), color = colors.muted, fontSize = 13.sp)
-                            }
-                            Checkbox(checked = item.bool("enabled"), onCheckedChange = { onToggleKnowledgeItem(index, it) })
-                            Text(ethosUiText("Edit"), color = colors.blue, modifier = Modifier.clickable { onEditKnowledge(index) }.padding(8.dp))
-                            Text(ethosUiText("×"), color = colors.danger, modifier = Modifier.clickable { onDeleteKnowledge(index) }.padding(8.dp))
+                val enabledCount = items.count {
+                    (((it as? JsonObject)?.get("enabled")) as? JsonPrimitive)?.booleanOrNull ?: true
+                }
+                val knowledgeOn = knowledge?.bool("enabled") != false
+                CardGroup(contentPadding = PaddingValues(15.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ethosUiText("Use knowledge"), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                ethosUiText("Apply relevant knowledge in your tasks. When this is off, Ethos will not read or use any knowledge."),
+                                color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(checked = knowledgeOn, onCheckedChange = onToggleKnowledge)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 2.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (items.isEmpty()) ethosUiText("Knowledge entries")
+                        else "${items.size} ${ethosUiText(if (items.size == 1) "entry" else "entries")} · $enabledCount ${ethosUiText("enabled")}",
+                        color = colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "+ ${ethosUiText("Add knowledge")}",
+                        color = colors.blue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAddKnowledge() }.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+                if (items.isEmpty()) {
+                    CardGroup(contentPadding = PaddingValues(22.dp)) {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("🧠", fontSize = 32.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(ethosUiText("No knowledge yet"), color = colors.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                ethosUiText("Add facts, preferences or instructions so Ethos can use them in every task."),
+                                color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                SectionTitle(ethosUiText("Search knowledge"))
-                EthosTextField(knowledgeQuery, { knowledgeQuery = it }, "Search saved knowledge")
-                Spacer(Modifier.height(8.dp))
-                SmallAction(ethosUiText("Search")) { knowledgeSearched = knowledgeQuery.isNotBlank(); onSearchKnowledge(knowledgeQuery) }
-                if (knowledgeSearched && state.knowledgeSearchResults.isEmpty()) EmptyMessage(ethosUiText("No matching knowledge found"))
-                state.knowledgeSearchResults.forEach { result ->
-                    CardGroup(modifier = Modifier.padding(top = 8.dp), contentPadding = PaddingValues(12.dp)) {
-                        Text(result.str("title"), color = colors.text, fontWeight = FontWeight.SemiBold)
-                        Text(result.str("snippet"), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                items.forEachIndexed { index, el ->
+                    val item = el as? JsonObject ?: return@forEachIndexed
+                    val itemEnabled = ((item["enabled"] as? JsonPrimitive)?.booleanOrNull) ?: true
+                    CardGroup(modifier = Modifier.padding(bottom = 10.dp), contentPadding = PaddingValues(15.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    item.str("title").ifBlank { "Note" },
+                                    color = if (itemEnabled) colors.text else colors.muted,
+                                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    item.str("content"),
+                                    color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp,
+                                    maxLines = 5, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(checked = itemEnabled, onCheckedChange = { onToggleKnowledgeItem(index, it) })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SmallActionInline("Edit") { onEditKnowledge(index) }
+                            SmallActionInline("Delete", tint = colors.danger) { onDeleteKnowledge(index) }
+                        }
                     }
                 }
-                SmallAction(ethosUiText("+ Add now"), onAddKnowledge)
+                Spacer(Modifier.height(10.dp))
+                SectionTitle(ethosUiText("Search knowledge"))
+                EthosTextField(knowledgeQuery, { knowledgeQuery = it; if (it.isBlank()) knowledgeSearched = false }, "Search saved knowledge")
+                Spacer(Modifier.height(8.dp))
+                SmallAction(ethosUiText("Search")) {
+                    knowledgeSearched = knowledgeQuery.isNotBlank()
+                    onSearchKnowledge(knowledgeQuery)
+                }
+                if (knowledgeSearched && state.knowledgeSearchResults.isEmpty()) {
+                    EmptyMessage(ethosUiText("No matching knowledge found"))
+                }
+                state.knowledgeSearchResults.forEach { result ->
+                    CardGroup(modifier = Modifier.padding(top = 8.dp), contentPadding = PaddingValues(13.dp)) {
+                        Text(result.str("title").ifBlank { "Note" }, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                        if (result.str("snippet").isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(result.str("snippet"), color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
             }
             "mail-ethos" -> MailSubpage(mail, onOpenMailTask, onAddWorkflow, onRemoveWorkflow, onAddSender, onRemoveSender)
             "skills" -> {
@@ -664,33 +762,109 @@ private fun ColumnScope.ProfileSubpage(
                 }
             }
             "scheduled" -> {
-                if (state.cronJobs.isEmpty()) EmptyMessage(ethosUiText("No scheduled tasks yet"))
-                state.cronJobs.forEach { job ->
-                    CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(job.str("name").ifBlank { "Scheduled task" }, color = colors.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            Text(ethosUiText(if (job.bool("enabled")) "Enabled" else "Paused"), color = if (job.bool("enabled")) colors.green else colors.muted, fontSize = 12.sp)
-                        }
-                        Text(job.str("prompt"), color = colors.muted, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            scheduleSummary(job),
-                            color = colors.muted,
-                            fontSize = 12.sp,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                            if (job.str("last_session_id").isNotBlank()) {
-                                SmallActionInline("View result") {
-                                    onOpenScheduledResult(job.str("last_session_id"), job.str("name"))
-                                }
-                            }
-                            SmallActionInline(if (job.bool("enabled")) "Pause" else "Enable") { onToggleScheduledTask(job) }
-                            SmallActionInline("Edit") { onEditScheduledTask(job) }
-                            SmallActionInline("Delete") { onDeleteScheduledTask(job) }
+                val jobs = state.cronJobs
+                if (jobs.isEmpty()) {
+                    CardGroup(contentPadding = PaddingValues(22.dp)) {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("⏱", fontSize = 34.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(ethosUiText("No scheduled tasks yet"), color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                ethosUiText("Create a task to let Ethos work for you automatically."),
+                                color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            PillDarkButton("+ New scheduled task", onClick = onCreateScheduledTask, modifier = Modifier.fillMaxWidth())
                         }
                     }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 2.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${jobs.size} ${ethosUiText(if (jobs.size == 1) "task" else "tasks")}",
+                            color = colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
+                        )
+                    }
+                    jobs.forEach { job ->
+                        val enabled = job.bool("enabled")
+                        val status = job.str("last_status").ifBlank { "pending" }
+                        val statusTone = when {
+                            !enabled -> colors.muted
+                            status.startsWith("error") -> colors.danger
+                            status == "success" -> colors.green
+                            status == "running" -> colors.blue
+                            else -> colors.muted
+                        }
+                        val statusText = when {
+                            status == "success" -> ethosUiText("Success")
+                            status == "running" -> ethosUiText("Running")
+                            status.startsWith("error") -> ethosUiText("Error") + status.removePrefix("error").trim().let { if (it.isNotBlank()) ": ${it.take(90)}" else "" }
+                            else -> ethosUiText("Pending")
+                        }
+                        CardGroup(modifier = Modifier.padding(bottom = 10.dp), contentPadding = PaddingValues(15.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        job.str("name").ifBlank { "Scheduled task" },
+                                        color = colors.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(scheduleSummary(job, enabled), color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                        .background(if (enabled) colors.green.copy(alpha = 0.14f) else colors.muted.copy(alpha = 0.16f))
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        ethosUiText(if (enabled) "Enabled" else "Paused"),
+                                        color = if (enabled) colors.green else colors.muted,
+                                        fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(9.dp))
+                            Text(job.str("prompt"), color = colors.text, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(10.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(statusTone))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    ethosUiText("Last run") + ": " + statusText,
+                                    color = statusTone, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (job.str("last_result_preview").isNotBlank()) {
+                                Spacer(Modifier.height(7.dp))
+                                Text(
+                                    job.str("last_result_preview"),
+                                    color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(colors.inputBg)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 9.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (job.str("last_session_id").isNotBlank()) {
+                                    SmallActionInline("View result") { onOpenScheduledResult(job.str("last_session_id"), job.str("name")) }
+                                }
+                                SmallActionInline("Run now") { onRunScheduledTask(job) }
+                                SmallActionInline(if (enabled) "Pause" else "Enable") { onToggleScheduledTask(job) }
+                                SmallActionInline("Edit") { onEditScheduledTask(job) }
+                                SmallActionInline("Delete", tint = colors.danger) { onDeleteScheduledTask(job) }
+                            }
+                        }
+                    }
+                    PillDarkButton("+ New scheduled task", onClick = onCreateScheduledTask, modifier = Modifier.fillMaxWidth())
                 }
-                SmallAction(ethosUiText("+ New scheduled task"), onCreateScheduledTask)
             }
             "projects" -> {
                 if (state.projects.isEmpty()) EmptyMessage(ethosUiText("No projects yet"))
@@ -1036,24 +1210,38 @@ private fun TwoFieldDialog(
 private fun ScheduledTaskDialog(
     initial: JsonObject? = null,
     onDismiss: () -> Unit,
-    onCreate: (String, String, String, String) -> Unit,
+    onSave: (String, String, String, String, Int, Boolean, Boolean) -> Unit,
 ) {
     val colors = LocalEthosColors.current
-    var name by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("name").orEmpty()) }
-    var prompt by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("prompt").orEmpty()) }
-    var recurrence by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("recurrence").orEmpty().ifBlank { "daily" }) }
-    var time by remember(initial?.str("job_id")) { mutableStateOf(initial?.str("time").orEmpty().ifBlank { "08:00" }) }
+    val key = initial?.str("job_id").orEmpty()
+    var name by remember(key) { mutableStateOf(initial?.str("name").orEmpty()) }
+    var prompt by remember(key) { mutableStateOf(initial?.str("prompt").orEmpty()) }
+    var recurrence by remember(key) { mutableStateOf(initial?.str("recurrence").orEmpty().ifBlank { "daily" }) }
+    var time by remember(key) { mutableStateOf(initial?.str("time").orEmpty().ifBlank { "08:00" }) }
+    var weekday by remember(key) { mutableStateOf(initial?.int("weekday")?.takeIf { it in 0..6 } ?: 0) }
+    var neverEnds by remember(key) { mutableStateOf(initial?.bool("never_ends") ?: true) }
+    var skipConfirmations by remember(key) { mutableStateOf(initial?.bool("skip_confirmations") ?: false) }
+    var errorKey by remember(key) { mutableStateOf<String?>(null) }
     val frequencies = listOf("daily" to "Daily", "weekly" to "Weekly", "hourly" to "Hourly")
+    val weekdayNames = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface)
                 .verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
-            Text(ethosUiText("New scheduled task"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+                ethosUiText(if (initial == null) "New scheduled task" else "Edit scheduled task"),
+                color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                ethosUiText("Ethos runs the prompt automatically. Each result opens as a conversation."),
+                color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+            )
             Spacer(Modifier.height(14.dp))
             EthosTextField(name, { name = it }, "Task name")
             Spacer(Modifier.height(10.dp))
-            EthosTextField(prompt, { prompt = it }, "What should Ethos do?", singleLine = false, minHeight = 90.dp)
+            EthosTextField(prompt, { prompt = it; errorKey = null }, "What should Ethos do?", singleLine = false, minHeight = 90.dp)
             Spacer(Modifier.height(12.dp))
             Text(ethosUiText("Repeat"), color = colors.muted, fontSize = 13.sp)
             Spacer(Modifier.height(7.dp))
@@ -1063,21 +1251,91 @@ private fun ScheduledTaskDialog(
                     Box(
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
                             .background(if (selected) colors.darkButton else colors.inputBg)
-                            .clickable { recurrence = value }.padding(vertical = 10.dp),
+                            .clickable { recurrence = value; errorKey = null }.padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(ethosUiText(label), color = if (selected) colors.darkButtonText else colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            ethosUiText(label),
+                            color = if (selected) colors.darkButtonText else colors.text,
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            if (recurrence == "weekly") {
+                Spacer(Modifier.height(10.dp))
+                Text(ethosUiText("Day"), color = colors.muted, fontSize = 13.sp)
+                Spacer(Modifier.height(7.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    weekdayNames.forEachIndexed { index, dayName ->
+                        val selected = weekday == index
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) colors.darkButton else colors.inputBg)
+                                .clickable { weekday = index }.padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                ethosUiText(dayName.take(3)),
+                                color = if (selected) colors.darkButtonText else colors.text,
+                                fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
-            EthosTextField(time, { time = it }, "Time (HH:MM)")
+            EthosTextField(time, { time = it; errorKey = null }, "Time (HH:MM)")
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { neverEnds = !neverEnds }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(ethosUiText("Never ends"), color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                    Text(ethosUiText("Pause automatically after the first successful run when off."), color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = neverEnds, onCheckedChange = { neverEnds = it })
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { skipConfirmations = !skipConfirmations }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(ethosUiText("Skip confirmations"), color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                    Text(ethosUiText("Allow external actions without asking first."), color = colors.muted, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = skipConfirmations, onCheckedChange = { skipConfirmations = it })
+            }
+            errorKey?.let { keyName ->
+                Spacer(Modifier.height(8.dp))
+                Text(ethosUiText(keyName), color = colors.danger, fontSize = 12.5.sp)
+            }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
                 PillDarkButton(
-                    "Create",
-                    onClick = { onCreate(name.ifBlank { "Scheduled task" }, prompt, recurrence, time) },
+                    if (initial == null) "Create" else "Save",
+                    onClick = {
+                        val cleanPrompt = prompt.trim()
+                        val cleanTime = time.trim()
+                        when {
+                            cleanPrompt.isBlank() -> errorKey = "Please enter a prompt"
+                            recurrence != "interval" && !Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(cleanTime) ->
+                                errorKey = "Invalid time (use HH:MM)"
+                            else -> onSave(
+                                name.trim().ifBlank { "Scheduled task" },
+                                cleanPrompt,
+                                recurrence,
+                                cleanTime,
+                                if (recurrence == "weekly") weekday else -1,
+                                neverEnds,
+                                skipConfirmations,
+                            )
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1098,20 +1356,45 @@ private fun SmallAction(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SmallActionInline(text: String, onClick: () -> Unit) {
+private fun SmallActionInline(text: String, tint: Color? = null, onClick: () -> Unit) {
     val colors = LocalEthosColors.current
-    Text(ethosUiText(text), color = colors.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+    Text(ethosUiText(text), color = tint ?: colors.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp))
 }
 
+private fun formatNextRun(raw: String): String {
+    if (raw.isBlank()) return ""
+    return runCatching {
+        java.time.OffsetDateTime.parse(raw)
+            .atZoneSameInstant(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, HH:mm"))
+    }.getOrElse { raw.replace('T', ' ').take(16) }
+}
+
 @Composable
-private fun scheduleSummary(job: JsonObject): String {
-    val recurrence = job.str("recurrence").ifBlank { "interval" }
-    val time = job.str("time").ifBlank { "—" }
+private fun scheduleSummary(job: JsonObject, enabled: Boolean): String {
+    val recurrence = job.str("recurrence").ifBlank { "interval" }.lowercase()
+    val time = job.str("time").ifBlank { "08:00" }
     val timezone = job.str("timezone").ifBlank { "UTC" }
-    val next = job.str("next_run_iso").replace('T', ' ').substringBefore('.')
-    return listOf(ethosUiText(recurrence.replaceFirstChar { it.uppercase() }), time, timezone, if (next.isBlank()) "" else "${ethosUiText("Next")}: $next")
-        .filter(String::isNotBlank).joinToString(" · ")
+    val weekday = job.int("weekday")
+    val interval = job.int("interval_minutes").takeIf { it > 0 } ?: 60
+    val weekdayNames = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    val schedule = when (recurrence) {
+        "weekly" -> listOf(ethosUiText("Weekly"), ethosUiText(weekdayNames.getOrElse(weekday) { weekdayNames[0] }), time).joinToString(" · ")
+        "hourly" -> listOf(ethosUiText("Hourly"), time).joinToString(" · ")
+        "interval" -> if (interval % 60 == 0) {
+            ethosUiText("Every") + " " + (interval / 60) + " " + ethosUiText(if (interval == 60) "hour" else "hours")
+        } else {
+            ethosUiText("Every") + " $interval " + ethosUiText("minutes")
+        }
+        else -> listOf(ethosUiText("Daily"), time).joinToString(" · ")
+    }
+    val next = if (enabled) formatNextRun(job.str("next_run_iso")) else ""
+    return buildList {
+        add(schedule)
+        if (timezone.isNotBlank()) add(timezone)
+        if (next.isNotBlank()) add(ethosUiText("Next") + ": " + next)
+    }.joinToString(" · ")
 }
 
 @Composable

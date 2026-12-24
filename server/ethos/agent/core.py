@@ -392,7 +392,7 @@ class GeneralAIAgent:
             self._hooks[event].append(fn)
 
     def _load_profile_state(self) -> dict:
-        pfile = self.config.data_dir / "profile_state.json"
+        pfile = self.config.profile_dir / "profile_state.json"
         if pfile.is_file():
             try:
                 return json.loads(pfile.read_text(encoding="utf-8"))

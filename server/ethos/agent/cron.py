@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -32,6 +33,7 @@ class ScheduledJob:
     agent: str = "Ethos"
     sandbox: str = "auto"
     last_session_id: str = ""
+    run_requested: bool = False
 
 
 class CronScheduler:
@@ -60,18 +62,41 @@ class CronScheduler:
     def _load(self) -> List[ScheduledJob]:
         try:
             raw = json.loads(self.jobs_file.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
+        except (FileNotFoundError, OSError, json.JSONDecodeError, ValueError):
             return []
-        return [self._job_from_dict(item) for item in raw if isinstance(item, dict)]
+        if isinstance(raw, dict):
+            raw = raw.get("jobs", [])
+        if not isinstance(raw, list):
+            return []
+        jobs: List[ScheduledJob] = []
+        now = datetime.now(timezone.utc)
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                job = self._job_from_dict(item)
+            except (TypeError, ValueError):
+                continue
+            try:
+                datetime.fromisoformat(job.next_run_iso)
+            except (TypeError, ValueError):
+                job.next_run_iso = self._next_run_for(job, now).isoformat()
+            jobs.append(job)
+        return jobs
 
     def _save(self, jobs: List[ScheduledJob]) -> None:
         payload = json.dumps([asdict(j) for j in jobs], ensure_ascii=False, indent=2)
-        temporary = self.jobs_file.with_suffix(self.jobs_file.suffix + ".tmp")
-        temporary.write_text(
-            payload,
-            encoding="utf-8",
+        temporary = self.jobs_file.with_name(
+            f".{self.jobs_file.name}.{uuid.uuid4().hex}.tmp"
         )
-        temporary.replace(self.jobs_file)
+        try:
+            temporary.write_text(payload, encoding="utf-8")
+            os.replace(temporary, self.jobs_file)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @staticmethod
     def _normalized_recurrence(value: str) -> str:
@@ -226,21 +251,39 @@ class CronScheduler:
             self._save_locked(remaining)
             return True
 
+    def request_run(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Queue a job to run on the next worker tick, even if it is paused."""
+        with self._lock:
+            jobs = self._load()
+            job = next((item for item in jobs if item.job_id == job_id), None)
+            if job is None:
+                return None
+            job.run_requested = True
+            self._save_locked(jobs)
+            return asdict(job)
+
+    @staticmethod
+    def _job_due(item: ScheduledJob, now: datetime) -> bool:
+        if item.run_requested:
+            return True
+        if not item.enabled:
+            return False
+        try:
+            return datetime.fromisoformat(item.next_run_iso) <= now
+        except (TypeError, ValueError):
+            return True
+
     def run_due_jobs(self, runner_fn: Callable[[str, Dict[str, Any]], Any]) -> List[Dict[str, Any]]:
         executed: List[Dict[str, Any]] = []
         while True:
             with self._lock:
                 jobs = self._load()
                 now = datetime.now(timezone.utc)
-                job = next(
-                    (
-                        item for item in jobs
-                        if item.enabled and datetime.fromisoformat(item.next_run_iso) <= now
-                    ),
-                    None,
-                )
+                job = next((item for item in jobs if self._job_due(item, now)), None)
                 if job is None:
                     break
+                was_requested = job.run_requested
+                job.run_requested = False
                 job.next_run_iso = self._next_run_for(job, now).isoformat()
                 job.last_status = "running"
                 self._save_locked(jobs)
@@ -270,7 +313,7 @@ class CronScheduler:
                     updated.last_status = status
                     updated.last_result_preview = preview
                     updated.last_session_id = session_id
-                    if not updated.never_ends:
+                    if not updated.never_ends and updated.enabled:
                         updated.enabled = False
                     executed.append(asdict(updated))
                     self._save_locked(jobs)

@@ -45,9 +45,80 @@ class EthosSettings(context: Context) {
         get() = prefs.getString("language", "English") ?: "English"
         set(value) = prefs.edit().putString("language", value).apply()
 
+    var languageExplicit: Boolean
+        get() = if (prefs.contains("language_explicit")) {
+            prefs.getBoolean("language_explicit", false)
+        } else {
+            language != "English"
+        }
+        set(value) = prefs.edit().putBoolean("language_explicit", value).apply()
+
+    var languageSyncPending: Boolean
+        get() = prefs.getBoolean("language_sync_pending", false)
+        set(value) = prefs.edit().putBoolean("language_sync_pending", value).apply()
+
     var appearance: String
         get() = prefs.getString("appearance", "light") ?: "light"
         set(value) = prefs.edit().putString("appearance", value).apply()
+
+    var appearanceExplicit: Boolean
+        get() = if (prefs.contains("appearance_explicit")) {
+            prefs.getBoolean("appearance_explicit", false)
+        } else {
+            appearance != "light"
+        }
+        set(value) = prefs.edit().putBoolean("appearance_explicit", value).apply()
+
+    var appearanceSyncPending: Boolean
+        get() = prefs.getBoolean("appearance_sync_pending", false)
+        set(value) = prefs.edit().putBoolean("appearance_sync_pending", value).apply()
+
+    fun saveLanguageSelection(value: String) {
+        // commit() keeps the selected UI language durable even if the process dies right after the tap.
+        prefs.edit()
+            .putString("language", value)
+            .putBoolean("language_explicit", true)
+            .putBoolean("language_sync_pending", true)
+            .commit()
+    }
+
+    fun adoptLanguageFromServer(value: String) {
+        prefs.edit()
+            .putString("language", value)
+            .putBoolean("language_explicit", false)
+            .commit()
+    }
+
+    fun markLanguageSynced(value: String) {
+        if (language == value) prefs.edit().putBoolean("language_sync_pending", false).commit()
+    }
+
+    fun markLanguageSyncPending() {
+        prefs.edit().putBoolean("language_sync_pending", true).commit()
+    }
+
+    fun saveAppearanceSelection(value: String) {
+        prefs.edit()
+            .putString("appearance", value)
+            .putBoolean("appearance_explicit", true)
+            .putBoolean("appearance_sync_pending", true)
+            .commit()
+    }
+
+    fun adoptAppearanceFromServer(value: String) {
+        prefs.edit()
+            .putString("appearance", value)
+            .putBoolean("appearance_explicit", false)
+            .commit()
+    }
+
+    fun markAppearanceSynced(value: String) {
+        if (appearance == value) prefs.edit().putBoolean("appearance_sync_pending", false).commit()
+    }
+
+    fun markAppearanceSyncPending() {
+        prefs.edit().putBoolean("appearance_sync_pending", true).commit()
+    }
 
     fun baseUrl(): String = when (serverMode) {
         "local" -> "http://127.0.0.1:$localPort"

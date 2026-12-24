@@ -216,7 +216,15 @@ def _load_profile_state(data_dir: Path, account: Optional[Dict[str, Any]] = None
 def _save_profile_state(data_dir: Path, state: dict) -> None:
     pfile = data_dir / "profile_state.json"
     pfile.parent.mkdir(parents=True, exist_ok=True)
-    pfile.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary = pfile.with_name(f".{pfile.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, pfile)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _sync_profile_knowledge(agent_obj: GeneralAIAgent, state: dict, old_items: Optional[list] = None) -> None:
@@ -405,6 +413,25 @@ def create_http_server(
                 pass
             return ""
 
+        @staticmethod
+        def _is_account_scoped_path(raw_path: str) -> bool:
+            """Profile/preference/cron APIs must stay consistent across conversations.
+
+            Conversation agents have isolated data directories for workspace and
+            per-task data, but profile state (language, appearance, knowledge,
+            projects, scheduled tasks, ...) belongs to the account itself.
+            """
+            path = urllib.parse.urlparse(raw_path).path
+            prefixes = (
+                "/api/profile", "/api/cron", "/api/knowledge", "/api/projects",
+                "/api/memory", "/api/skills", "/api/browser/cookies",
+                "/api/data-controls", "/api/computer", "/api/phone", "/api/wallet",
+                "/api/connectors", "/api/integrations", "/api/account",
+                "/api/email", "/api/mail-ethos", "/api/settings", "/api/usage",
+                "/api/google",
+            )
+            return any(path == prefix or path.startswith(prefix + "/") or path == prefix for prefix in prefixes)
+
         def _authorize_and_resolve(self, explicit_session: str = "", enforce_rate_limit: bool = True) -> Optional[tuple[str, GeneralAIAgent, Any, str]]:
             auth_hdr = self.headers.get("Authorization", "")
             key_hdr = self.headers.get("X-API-Key", "")
@@ -437,6 +464,8 @@ def create_http_server(
 
             user_id = matched_key.split(":", 1)[1] if matched_key.startswith("user:") else ""
             target_agent, target_lock = tenant_manager.get_agent_and_lock(tenant_id)
+            if self._is_account_scoped_path(self.path):
+                return tenant_id, target_agent, target_lock, user_id
             conversation_id = explicit_session.strip()
             request_parts = [part for part in urllib.parse.urlparse(self.path).path.split("/") if part]
             if (not conversation_id and len(request_parts) >= 3
@@ -1115,10 +1144,14 @@ def create_http_server(
                         query, limit=10, path_prefix="profile_knowledge/"
                     ) if active else []
                 results = []
+                seen_ids = set()
                 for hit in hits:
                     item_id = str(hit.get("doc_path", "")).removeprefix("profile_knowledge/").removesuffix(".md")
+                    if item_id in seen_ids:
+                        continue
                     item = active.get(item_id)
                     if item:
+                        seen_ids.add(item_id)
                         results.append({
                             "id": item_id,
                             "title": item.get("title", "Note"),
@@ -2789,11 +2822,12 @@ def create_http_server(
                             if not prompt:
                                 self._send_json(400, {"error": "prompt is required"})
                                 return
+                            run_immediately = bool(body.get("run_immediately") or body.get("run_now"))
                             job = target_agent.cron_scheduler.add_job(
                                 name=name,
                                 prompt=prompt,
                                 interval_minutes=every_min,
-                                run_immediately=bool(body.get("run_immediately", False)),
+                                run_immediately=run_immediately,
                                 recurrence=recurrence,
                                 time=str(body.get("time", "08:00")),
                                 timezone_name=str(body.get("timezone") or "UTC"),
@@ -2811,6 +2845,13 @@ def create_http_server(
                             job_id = str(body.get("job_id") or "").strip()
                         if not job_id:
                             self._send_json(400, {"error": "job_id is required"})
+                            return
+                        if action in {"run", "run_now", "run-now"}:
+                            job = target_agent.cron_scheduler.request_run(job_id)
+                            if job is None:
+                                self._send_json(404, {"error": "Scheduled task not found"})
+                                return
+                            self._send_json(200, {"ok": True, "queued": True, "job": job})
                             return
                         if action in {"delete", "remove"}:
                             deleted = target_agent.cron_scheduler.delete_job(job_id)

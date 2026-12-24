@@ -295,6 +295,8 @@ class EthosApi(
         time: String,
         weekday: Int = -1,
         timezone: String = java.util.TimeZone.getDefault().id,
+        neverEnds: Boolean = true,
+        skipConfirmations: Boolean = false,
     ): JsonObject =
         withContext(Dispatchers.IO) {
             executeJson(
@@ -307,8 +309,8 @@ class EthosApi(
                     put("time", time)
                     put("weekday", weekday)
                     put("timezone", timezone)
-                    put("never_ends", true)
-                    put("skip_confirmations", false)
+                    put("never_ends", neverEnds)
+                    put("skip_confirmations", skipConfirmations)
                 },
             )
         }
@@ -321,6 +323,8 @@ class EthosApi(
         time: String,
         weekday: Int,
         timezone: String = java.util.TimeZone.getDefault().id,
+        neverEnds: Boolean = true,
+        skipConfirmations: Boolean = false,
     ): JsonObject = withContext(Dispatchers.IO) {
         executeJson("POST", "/api/cron/$jobId", buildJsonObject {
             put("name", name)
@@ -329,7 +333,13 @@ class EthosApi(
             put("time", time)
             put("weekday", weekday)
             put("timezone", timezone)
+            put("never_ends", neverEnds)
+            put("skip_confirmations", skipConfirmations)
         })
+    }
+
+    suspend fun runScheduledTask(jobId: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/cron/$jobId", buildJsonObject { put("action", "run") })
     }
 
     suspend fun toggleScheduledTask(jobId: String, enabled: Boolean): JsonObject = withContext(Dispatchers.IO) {

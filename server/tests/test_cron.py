@@ -74,5 +74,42 @@ class CronSchedulerTests(unittest.TestCase):
         self.assertEqual(self.scheduler.list_jobs()[0]["recurrence"], "interval")
 
 
+    def test_request_run_executes_paused_job_once_and_keeps_it_paused(self):
+        job = self.scheduler.add_job("Paused", "run me", recurrence="daily", time="08:00")
+        self.scheduler.update_job(job["job_id"], {"enabled": False, "recalculate": False})
+        queued = self.scheduler.request_run(job["job_id"])
+        self.assertTrue(queued["run_requested"])
+        calls = []
+        executed = self.scheduler.run_due_jobs(lambda prompt, payload: calls.append(prompt) or {"output": "ok"})
+        self.assertEqual(calls, ["run me"])
+        self.assertEqual(executed[0]["last_status"], "success")
+        self.assertFalse(executed[0]["enabled"])
+        self.assertEqual(self.scheduler.run_due_jobs(lambda prompt, payload: calls.append(prompt)), [])
+        self.assertEqual(len(calls), 1)
+
+    def test_corrupt_jobs_file_is_tolerated(self):
+        self.scheduler.jobs_file.write_text("{not valid json", encoding="utf-8")
+        self.assertEqual(self.scheduler.list_jobs(), [])
+        added = self.scheduler.add_job("Recovered", "do work")
+        self.assertEqual(len(self.scheduler.list_jobs()), 1)
+        self.assertTrue(added["job_id"])
+
+    def test_invalid_next_run_and_bad_rows_are_repaired(self):
+        self.scheduler.jobs_file.write_text(json.dumps([
+            "bad-row",
+            {"job_id": "a", "name": "One", "prompt": "p", "interval_minutes": "nope"},
+            {"job_id": "b", "name": "Two", "prompt": "p", "interval_minutes": 15, "next_run_iso": "bad-date"},
+        ]), encoding="utf-8")
+        jobs = self.scheduler.list_jobs()
+        self.assertEqual([job["job_id"] for job in jobs], ["b"])
+        datetime.fromisoformat(jobs[0]["next_run_iso"])
+        self.assertEqual(jobs[0]["next_run_iso"] != "bad-date", True)
+
+    def test_save_is_atomic_and_leaves_no_temp_files(self):
+        self.scheduler.add_job("Atomic", "x")
+        leftovers = [p.name for p in self.scheduler.jobs_file.parent.iterdir() if p.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+
 if __name__ == "__main__":
     unittest.main()

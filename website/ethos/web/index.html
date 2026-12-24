@@ -797,6 +797,97 @@
     body.dark .auth-page { background: #0f1115; }
     body.dark .auth-card { background: #181a20; color: #e5e7eb; }
 
+
+    /* Reliability & polish: preferences, schedule and knowledge surfaces */
+    .card-input, .time-pill, .card-select { color: var(--text); }
+    .time-pill { background: var(--bg); }
+    .card-row { border-bottom-color: var(--border); }
+    .subpage-hdr, .subpage-overlay { background: var(--bg); }
+    .subpage-hdr-title { color: var(--text); }
+    .sub-caption, .sub-sec-label { color: var(--muted); }
+    .skill-card { background: var(--surface); border: 1px solid var(--border); box-shadow: none; }
+    .skill-card-desc { color: var(--muted); }
+    .skill-card-foot { border-top-color: var(--border); color: var(--muted); }
+    body.dark .subpage-hdr-title { background: transparent; color: var(--text); }
+    body.dark .skill-card, body.dark .dashed-action-card, body.dark .appearance-menu, body.dark .dict-chip { background: var(--surface); color: var(--text); border-color: var(--border); }
+    body.dark .skill-card-desc, body.dark .sub-caption, body.dark .sub-sec-label { color: var(--muted); }
+    body.dark .modal input:not([type=checkbox]), body.dark .modal textarea, body.dark .modal select { background: #23262f; color: var(--text); border-color: var(--border); }
+    body.dark .subpage-overlay, body.dark .subpage-hdr { background: var(--bg); }
+    body.dark .sheet-save-btn { background: #3f3f46; color: #fff; }
+    body.dark .sheet-save-btn.ready { background: #f4f4f5; color: #18181b; }
+    body.dark .dtab { background: #23262f; color: var(--text); border-color: var(--border); }
+    body.dark .pill-btn-dark { background: #f4f4f5; color: #18181b; }
+
+    .sch-list-head { display:flex; align-items:center; justify-content:space-between; padding: 2px 4px 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
+    .sch-card { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 15px 16px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+    .sch-card.is-paused { opacity: .78; }
+    .sch-card-top { display:flex; align-items:flex-start; justify-content:space-between; gap: 10px; }
+    .sch-card-title-wrap { min-width: 0; flex: 1; }
+    .sch-card-title { font-size: 15.5px; font-weight: 650; color: var(--text); line-height: 1.3; word-break: break-word; }
+    .sch-card-schedule { margin-top: 4px; font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+    .status-pill { flex-shrink: 0; display:inline-flex; align-items:center; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 650; letter-spacing: .1px; }
+    .status-pill.on { background: rgba(22,163,74,.12); color: #15803d; }
+    .status-pill.off { background: rgba(113,113,122,.14); color: var(--muted); }
+    body.dark .status-pill.on { background: rgba(34,197,94,.16); color: #4ade80; }
+    .sch-card-prompt { margin-top: 10px; font-size: 13.5px; color: var(--text); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    .sch-card-meta { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+    .sch-card-meta strong { color: var(--text); font-weight: 600; }
+    .sch-card-last { display:flex; align-items:center; gap: 6px; margin-top: 7px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #a1a1aa; flex-shrink: 0; }
+    .status-dot.success { background: var(--green); }
+    .status-dot.error { background: var(--danger); }
+    .status-dot.running { background: var(--blue); animation: schPulse 1.1s ease-in-out infinite; }
+    .sch-last-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sch-last-status.success { color: var(--green); }
+    .sch-last-status.error { color: var(--danger); }
+    .sch-last-status.running { color: var(--blue); }
+    @keyframes schPulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+    .sch-card-preview { margin-top: 9px; padding: 9px 11px; border-radius: 10px; background: var(--bg); color: var(--muted); font-size: 12.5px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .sch-card-actions { display:flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--border); }
+    .sch-action-btn { border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; transition: background .15s, border-color .15s; }
+    .sch-action-btn:hover { background: var(--bg); }
+    .sch-action-btn.primary { background: var(--text); color: var(--surface); border-color: var(--text); }
+    .sch-action-btn.primary:hover { opacity: .88; }
+    .sch-action-btn.danger { color: var(--danger); }
+    .sch-action-btn:disabled { opacity: .5; cursor: default; }
+    .sch-empty { display:flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 56px 20px; gap: 6px; }
+    .sch-empty-icon, .sch-form-icon { width: 52px; height: 52px; border-radius: 16px; display:flex; align-items:center; justify-content:center; font-size: 24px; background: var(--surface); border: 1px solid var(--border); margin-bottom: 8px; }
+    .sch-empty-title { font-size: 16px; font-weight: 650; color: var(--text); }
+    .sch-empty-desc { font-size: 13px; color: var(--muted); max-width: 280px; line-height: 1.5; margin-bottom: 14px; }
+    .sch-form-banner { display:flex; align-items:center; gap: 12px; padding: 13px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; margin-bottom: 12px; }
+    .sch-form-icon { width: 42px; height: 42px; margin: 0; font-size: 20px; border-radius: 13px; flex-shrink: 0; }
+    .sch-form-heading { font-size: 15.5px; font-weight: 650; color: var(--text); }
+    .sch-form-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+    .sch-hint { font-size: 12px; color: var(--muted); margin: 6px 4px 0; line-height: 1.45; }
+    .sch-textarea { resize: vertical; min-height: 104px; line-height: 1.5; }
+    .sch-form-error { color: var(--danger); font-size: 13px; font-weight: 500; padding: 10px 4px 0; min-height: 20px; }
+    [hidden] { display: none !important; }
+
+    .kn-toolbar { display:flex; align-items:center; justify-content:space-between; gap: 10px; margin: 4px 2px 12px; }
+    .kn-count { font-size: 13px; font-weight: 600; color: var(--muted); }
+    .kn-add-btn { border: none; background: var(--text); color: var(--surface); border-radius: 999px; padding: 8px 15px; font-size: 13px; font-weight: 650; cursor: pointer; font-family: inherit; }
+    .kn-toggle-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 13px 14px; margin-bottom: 12px; display:flex; align-items:center; justify-content:space-between; gap: 12px; }
+    .kn-toggle-title { font-size: 15px; font-weight: 650; color: var(--text); }
+    .kn-toggle-desc { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin-top: 3px; }
+    .kn-search-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 13px 14px; margin-bottom: 12px; }
+    .kn-search-card-title { font-size: 13.5px; font-weight: 650; color: var(--text); }
+    .kn-search-row { display:flex; gap: 8px; margin-top: 9px; }
+    .kn-search-input { flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 11px; padding: 10px 12px; font-family: inherit; font-size: 14px; outline: none; }
+    .kn-search-input:focus { border-color: var(--blue); }
+    .kn-search-btn { border: none; background: var(--text); color: var(--surface); border-radius: 11px; padding: 10px 14px; font-family: inherit; font-size: 13.5px; font-weight: 650; cursor: pointer; }
+    .kn-item { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 14px 15px; margin-bottom: 10px; }
+    .kn-item.disabled { opacity: .64; }
+    .kn-item-top { display:flex; align-items:flex-start; justify-content:space-between; gap: 10px; }
+    .kn-item-title { font-size: 15px; font-weight: 650; color: var(--text); line-height: 1.35; word-break: break-word; }
+    .kn-item-actions { display:flex; align-items:center; gap: 4px; flex-shrink: 0; }
+    .kn-icon-btn { width: 30px; height: 30px; border-radius: 9px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; display:inline-flex; align-items:center; justify-content:center; }
+    .kn-icon-btn:hover { background: var(--bg); color: var(--text); }
+    .kn-icon-btn.danger:hover { color: var(--danger); }
+    .kn-item-content { margin-top: 8px; font-size: 13.5px; color: var(--muted); line-height: 1.55; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+    .kn-search-result { padding: 11px 12px; border-radius: 11px; background: var(--bg); margin-top: 8px; }
+    .kn-search-result-title { font-size: 13.5px; font-weight: 650; color: var(--text); }
+    .kn-search-result-snippet { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin-top: 3px; }
+    .kn-empty-note { font-size: 12.5px; color: var(--muted); padding: 8px 2px 0; }
   </style>
 </head>
 <body>
@@ -974,86 +1065,117 @@
   <!-- Full-Screen Schedule Task Page -->
   <div class="sheet-page" id="schedule-page">
     <div class="sheet-hdr">
-      <div style="width:34px;"></div>
-      <div class="sheet-title">New Scheduled Task</div>
-      <button class="icon-btn" onclick="closeSchedulePage()" title="Close">
-        <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      <button class="icon-btn" id="sch-back-btn" onclick="onScheduleBack()" title="Back" style="visibility:hidden;">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
+      </button>
+      <div class="sheet-title" id="sch-page-title">Scheduled tasks</div>
+      <button class="icon-btn" id="sch-new-btn" onclick="openScheduleForm()" title="New task">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>
       </button>
     </div>
     <div class="sheet-body">
-      <div id="sch-jobs-list"></div>
-      <label class="form-lbl">Title</label>
-      <input class="card-input" id="sch-title" placeholder="Enter scheduled task title..." oninput="updateScheduleSaveState()" />
-
-      <label class="form-lbl">Schedule</label>
-      <div class="card-group">
-        <div class="card-row">
-          <span>Repeat</span>
-          <select class="card-select" id="sch-rec">
-            <option value="daily">Daily</option>
-            <option value="hourly">Hourly</option>
-            <option value="weekly">Weekly</option>
-          </select>
-        </div>
-        <div class="card-row">
-          <span>Time</span>
-          <input type="time" class="time-pill" id="sch-time" value="08:00" />
-        </div>
-        <div class="card-row">
-          <span>Never ends</span>
-          <label class="switch"><input type="checkbox" id="sch-never" checked /><span class="slider"></span></label>
-        </div>
+      <div id="sch-list-view">
+        <div id="sch-jobs-list"></div>
       </div>
+      <div id="sch-form-view" hidden>
+        <div class="sch-form-banner">
+          <div class="sch-form-icon">⏱</div>
+          <div>
+            <div class="sch-form-heading" id="sch-form-heading">New scheduled task</div>
+            <div class="sch-form-sub">Ethos will run this task automatically on your schedule.</div>
+          </div>
+        </div>
+        <label class="form-lbl">Title</label>
+        <input class="card-input" id="sch-title" placeholder="Enter scheduled task title..." oninput="updateScheduleSaveState()" />
 
-      <label class="form-lbl">Prompt</label>
-      <textarea class="card-input" id="sch-prompt" rows="4" placeholder="Describe what the agent should do automatically..." oninput="updateScheduleSaveState()"></textarea>
+        <label class="form-lbl">Schedule</label>
+        <div class="card-group">
+          <div class="card-row">
+            <span>Repeat</span>
+            <select class="card-select" id="sch-rec" onchange="onScheduleRecurrenceChange()">
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="hourly">Hourly</option>
+              <option value="interval">Interval</option>
+            </select>
+          </div>
+          <div class="card-row" id="sch-time-row">
+            <span>Time</span>
+            <input type="time" class="time-pill" id="sch-time" value="08:00" />
+          </div>
+          <div class="card-row" id="sch-weekday-row" hidden>
+            <span>Day</span>
+            <select class="card-select" id="sch-weekday">
+              <option value="0">Monday</option>
+              <option value="1">Tuesday</option>
+              <option value="2">Wednesday</option>
+              <option value="3">Thursday</option>
+              <option value="4">Friday</option>
+              <option value="5">Saturday</option>
+              <option value="6">Sunday</option>
+            </select>
+          </div>
+          <div class="card-row" id="sch-interval-row" hidden>
+            <span>Interval (minutes)</span>
+            <input type="number" class="time-pill" id="sch-interval" min="1" value="60" style="width:86px;text-align:right;" />
+          </div>
+          <div class="card-row">
+            <span>Never ends</span>
+            <label class="switch"><input type="checkbox" id="sch-never" checked /><span class="slider"></span></label>
+          </div>
+        </div>
+        <div class="sch-hint" id="sch-tz-label"></div>
 
-      <label class="form-lbl">Approval Requests</label>
-      <div class="card-group">
-        <div class="card-row">
-          <span>Skip confirmations</span>
-          <label class="switch"><input type="checkbox" id="sch-skip" /><span class="slider"></span></label>
-        </div>
-      </div>
-      <div style="font-size:12px;color:var(--muted);margin:6px 4px;">Confirmation is required before sending or publishing externally.</div>
+        <label class="form-lbl">Prompt</label>
+        <textarea class="card-input sch-textarea" id="sch-prompt" rows="4" placeholder="Describe what the agent should do automatically..." oninput="updateScheduleSaveState()"></textarea>
 
-      <label class="form-lbl">Advanced Settings</label>
-      <div class="card-group">
-        <div class="card-row">
-          <span>Run option</span>
-          <select class="card-select" id="sch-run-opt">
-            <option value="same">Same task</option>
-            <option value="new">New task</option>
-          </select>
+        <label class="form-lbl">Approval Requests</label>
+        <div class="card-group">
+          <div class="card-row">
+            <span>Skip confirmations</span>
+            <label class="switch"><input type="checkbox" id="sch-skip" /><span class="slider"></span></label>
+          </div>
         </div>
-        <div class="card-row">
-          <span>Agent</span>
-          <select class="card-select" id="sch-agent">
-            <option value="Ethos">Ethos</option>
-            <option value="Fast">Fast</option>
-            <option value="Pro">Pro</option>
-          </select>
+        <div class="sch-hint">Confirmation is required before sending or publishing externally.</div>
+
+        <label class="form-lbl">Advanced settings</label>
+        <div class="card-group">
+          <div class="card-row">
+            <span>Run option</span>
+            <select class="card-select" id="sch-run-opt">
+              <option value="same">Same task</option>
+              <option value="new">New task</option>
+            </select>
+          </div>
+          <div class="card-row">
+            <span>Agent</span>
+            <select class="card-select" id="sch-agent">
+              <option value="Ethos">Ethos</option>
+              <option value="Fast">Fast</option>
+              <option value="Pro">Pro</option>
+            </select>
+          </div>
+          <div class="card-row">
+            <span>Project</span>
+            <select class="card-select" id="sch-project">
+              <option value="">None</option>
+            </select>
+          </div>
+          <div class="card-row">
+            <span>Execution sandbox</span>
+            <select class="card-select" id="sch-sandbox">
+              <option value="auto">Auto (Docker)</option>
+              <option value="local">Local</option>
+            </select>
+          </div>
         </div>
-        <div class="card-row">
-          <span>Project</span>
-          <select class="card-select" id="sch-project">
-            <option value="">None</option>
-          </select>
-        </div>
-        <div class="card-row">
-          <span>Execution Sandbox</span>
-          <select class="card-select" id="sch-sandbox">
-            <option value="auto">Auto (Docker)</option>
-            <option value="local">Local</option>
-          </select>
-        </div>
+        <div class="sch-form-error" id="sch-form-error"></div>
       </div>
     </div>
-    <div class="sheet-footer">
-      <button class="sheet-save-btn" id="sch-save-btn" onclick="saveSchedulePage()">Save</button>
+    <div class="sheet-footer" id="sch-form-footer" hidden>
+      <button class="sheet-save-btn" id="sch-save-btn" onclick="saveSchedulePage()">Save task</button>
     </div>
   </div>
-
 
   <!-- Swipe-down Usage & Stats Bottom Sheet -->
   <div class="bottom-sheet-backdrop" id="usage-sheet-backdrop" onclick="if(event.target===this) closeUsageSheet()">
@@ -1937,49 +2059,201 @@
     }
     function closeFilesPage() { document.getElementById("files-page").classList.remove("open"); }
 
+    const _SCH_WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let _schJobsCache = [];
+    function _schTz() { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; }
+    function _schJsString(value) {
+      return escapeHtml(String(value ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+    }
+    function _schStatusKind(status) {
+      const s = String(status || "pending").toLowerCase();
+      if (s === "running") return "running";
+      if (s.startsWith("error")) return "error";
+      if (s === "success") return "success";
+      return "pending";
+    }
+    function _schStatusLabel(status) {
+      const kind = _schStatusKind(status);
+      if (kind === "running") return _webTx("Running");
+      if (kind === "success") return _webTx("Success");
+      if (kind === "error") {
+        const detail = String(status || "").replace(/^error:\s*/i, "").trim().slice(0, 140);
+        return _webTx("Error") + (detail ? ": " + detail : "");
+      }
+      return _webTx("Pending");
+    }
+    function _schFormatNext(iso) {
+      if (!iso) return _webTx("Pending");
+      const date = new Date(iso);
+      if (isNaN(date.getTime())) return String(iso);
+      try {
+        return date.toLocaleString(_localLangIsArabic() ? "ar" : undefined, {
+          weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"
+        });
+      } catch (_) {
+        return date.toLocaleString();
+      }
+    }
+    function _schDescribe(job) {
+      const rec = String(job.recurrence || "interval").toLowerCase();
+      if (rec === "interval") {
+        const mins = Math.max(1, parseInt(job.interval_minutes, 10) || 60);
+        if (mins % 1440 === 0) return `${_webTx("Every")} ${mins / 1440} ${_webTx(mins === 1440 ? "day" : "days")}`;
+        if (mins % 60 === 0) return `${_webTx("Every")} ${mins / 60} ${_webTx(mins === 60 ? "hour" : "hours")}`;
+        return `${_webTx("Every")} ${mins} ${_webTx("minutes")}`;
+      }
+      const time = String(job.time || "08:00");
+      const weekday = Number(job.weekday);
+      if (rec === "weekly") {
+        const index = (weekday >= 0 && weekday <= 6) ? weekday : 0;
+        return `${_webTx("Weekly")} · ${_webTx(_SCH_WEEKDAYS[index])} · ${time}`;
+      }
+      if (rec === "hourly") return `${_webTx("Hourly")} · :${time.split(":")[1] || "00"}`;
+      return `${_webTx("Daily")} · ${time}`;
+    }
+    function _schRenderJobs(jobs) {
+      const list = document.getElementById("sch-jobs-list");
+      if (!list) return;
+      _schJobsCache = Array.isArray(jobs) ? jobs : [];
+      if (!_schJobsCache.length) {
+        list.innerHTML = `<div class="sch-empty">
+          <div class="sch-empty-icon">⏱</div>
+          <div class="sch-empty-title">${_webTx("No scheduled tasks yet")}</div>
+          <div class="sch-empty-desc">${_webTx("Scheduled task empty hint")}</div>
+          <button class="pill-btn-dark" style="width:auto;padding:11px 22px;" onclick="openScheduleForm()">+ ${_webTx("New scheduled task")}</button>
+        </div>`;
+        return;
+      }
+      list.innerHTML = `<div class="sch-list-head">
+          <span>${_webTx("Scheduled tasks")} · ${_schJobsCache.length}</span>
+          <button class="sch-action-btn" onclick="refreshScheduledJobs()">↻ ${_webTx("Refresh")}</button>
+        </div>` + _schJobsCache.map(job => {
+        const id = String(job.job_id || "");
+        const enabled = !!job.enabled;
+        const kind = _schStatusKind(job.last_status);
+        const label = _schStatusLabel(job.last_status);
+        const preview = String(job.last_result_preview || "").trim();
+        return `<div class="sch-card${enabled ? "" : " is-paused"}">
+          <div class="sch-card-top">
+            <div class="sch-card-title-wrap">
+              <div class="sch-card-title">${escapeHtml(job.name || "Scheduled task")}</div>
+              <div class="sch-card-schedule">${escapeHtml(_schDescribe(job))}${job.timezone ? ` · ${escapeHtml(job.timezone)}` : ""}</div>
+            </div>
+            <span class="status-pill ${enabled ? "on" : "off"}">${_webTx(enabled ? "Enabled" : "Paused")}</span>
+          </div>
+          <div class="sch-card-prompt" data-no-translate>${escapeHtml(job.prompt || "")}</div>
+          <div class="sch-card-meta"><span>${_webTx("Next run")}: <strong>${escapeHtml(_schFormatNext(job.next_run_iso))}</strong></span></div>
+          <div class="sch-card-last">
+            <span class="status-dot ${kind}"></span>
+            <span class="sch-last-label">${_webTx("Last run")}:</span>
+            <span class="sch-last-status ${kind}">${escapeHtml(label)}</span>
+          </div>
+          ${preview ? `<div class="sch-card-preview" data-no-translate>${escapeHtml(preview)}</div>` : ""}
+          <div class="sch-card-actions">
+            ${job.last_session_id ? `<button class="sch-action-btn" onclick="openScheduledResult('${_schJsString(job.last_session_id)}')">${_webTx("View result")}</button>` : ""}
+            <button class="sch-action-btn primary" onclick="runScheduledTask('${_schJsString(id)}')">${_webTx("Run now")}</button>
+            <button class="sch-action-btn" onclick="toggleScheduledTask('${_schJsString(id)}',${!enabled})">${_webTx(enabled ? "Pause" : "Enable")}</button>
+            <button class="sch-action-btn" onclick="editScheduledTask('${_schJsString(id)}')">${_webTx("Edit")}</button>
+            <button class="sch-action-btn danger" onclick="deleteScheduledTask('${_schJsString(id)}')">${_webTx("Delete")}</button>
+          </div>
+        </div>`;
+      }).join("");
+    }
+    function _schSetFormMode(editing) {
+      const editingForm = !!editing;
+      const title = document.getElementById("sch-page-title");
+      const back = document.getElementById("sch-back-btn");
+      const add = document.getElementById("sch-new-btn");
+      const listView = document.getElementById("sch-list-view");
+      const formView = document.getElementById("sch-form-view");
+      const footer = document.getElementById("sch-form-footer");
+      if (title) title.textContent = _webTx("Scheduled tasks");
+      if (back) back.style.visibility = editingForm ? "visible" : "hidden";
+      if (add) add.style.visibility = editingForm ? "hidden" : "visible";
+      if (listView) listView.hidden = editingForm;
+      if (formView) formView.hidden = !editingForm;
+      if (footer) footer.hidden = !editingForm;
+    }
+    function onScheduleBack() {
+      if (document.getElementById("sch-form-view") && !document.getElementById("sch-form-view").hidden) {
+        _schSetFormMode(false);
+        document.getElementById("sch-title").value = "";
+        document.getElementById("sch-prompt").value = "";
+        updateScheduleSaveState();
+      } else {
+        closeSchedulePage();
+      }
+    }
+    function onScheduleRecurrenceChange() {
+      const rec = document.getElementById("sch-rec").value;
+      const timeRow = document.getElementById("sch-time-row");
+      const weekdayRow = document.getElementById("sch-weekday-row");
+      const intervalRow = document.getElementById("sch-interval-row");
+      if (timeRow) timeRow.hidden = rec === "interval";
+      if (weekdayRow) weekdayRow.hidden = rec !== "weekly";
+      if (intervalRow) intervalRow.hidden = rec !== "interval";
+    }
     async function openSchedulePage() {
       const sel = document.getElementById("sch-project");
-      sel.innerHTML = `<option value="">None</option>` + projectsList.map(p => `<option value="${p}">${p}</option>`).join("");
-      const save = document.getElementById("sch-save-btn");
-      delete save.dataset.editId;
-      save.textContent = "Save";
-      document.getElementById("sch-title").value = "";
-      document.getElementById("sch-prompt").value = "";
-      document.getElementById("sch-rec").value = "daily";
-      document.getElementById("sch-time").value = "08:00";
-      document.getElementById("sch-never").checked = true;
-      document.getElementById("sch-skip").checked = false;
+      if (sel) sel.innerHTML = `<option value="">${_webTx("None")}</option>` + projectsList.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+      _schSetFormMode(false);
       document.getElementById("schedule-page").classList.add("open");
       await refreshScheduledJobs();
       updateScheduleSaveState();
     }
-    function closeSchedulePage() { document.getElementById("schedule-page").classList.remove("open"); }
+    function closeSchedulePage() {
+      document.getElementById("schedule-page").classList.remove("open");
+      _schSetFormMode(false);
+    }
+    function openScheduleForm(job) {
+      const save = document.getElementById("sch-save-btn");
+      delete save.dataset.editId;
+      delete save.dataset.timezone;
+      const projectSel = document.getElementById("sch-project");
+      if (projectSel) projectSel.innerHTML = `<option value="">${_webTx("None")}</option>` + projectsList.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+      document.getElementById("sch-title").value = job?.name || "";
+      document.getElementById("sch-prompt").value = job?.prompt || "";
+      const rec = job?.recurrence && ["daily", "weekly", "hourly", "interval"].includes(job.recurrence) ? job.recurrence : "daily";
+      document.getElementById("sch-rec").value = rec;
+      document.getElementById("sch-time").value = job?.time || "08:00";
+      const weekday = Number(job?.weekday);
+      document.getElementById("sch-weekday").value = String(weekday >= 0 && weekday <= 6 ? weekday : 0);
+      document.getElementById("sch-interval").value = String(Math.max(1, Number(job?.interval_minutes) || 60));
+      document.getElementById("sch-never").checked = job ? job.never_ends !== false : true;
+      document.getElementById("sch-skip").checked = !!job?.skip_confirmations;
+      document.getElementById("sch-run-opt").value = job?.run_option || "same";
+      document.getElementById("sch-agent").value = job?.agent || "Ethos";
+      document.getElementById("sch-sandbox").value = job?.sandbox || "auto";
+      if (projectSel) projectSel.value = job?.project || "";
+      const tz = job?.timezone || _schTz();
+      save.dataset.timezone = tz;
+      const tzLabel = document.getElementById("sch-tz-label");
+      if (tzLabel) tzLabel.textContent = `${_webTx("Time zone")}: ${tz}`;
+      const heading = document.getElementById("sch-form-heading");
+      if (heading) heading.textContent = _webTx(job ? "Edit scheduled task" : "New scheduled task");
+      const errorEl = document.getElementById("sch-form-error");
+      if (errorEl) errorEl.textContent = "";
+      save.textContent = _webTx(job ? "Update task" : "Save task");
+      onScheduleRecurrenceChange();
+      _schSetFormMode(true);
+      updateScheduleSaveState();
+      const titleInput = document.getElementById("sch-title");
+      if (titleInput) setTimeout(() => { try { titleInput.focus(); } catch (_) {} }, 30);
+    }
     async function refreshScheduledJobs() {
       const list = document.getElementById("sch-jobs-list");
       if (!list) return;
       try {
         const response = await fetch("/api/cron");
-        if (!response.ok) throw new Error("Could not load scheduled tasks");
+        if (!response.ok) throw new Error(_webTx("Could not load scheduled tasks"));
         const { jobs = [] } = await response.json();
-        list.innerHTML = jobs.length ? `<label class="form-lbl">Scheduled tasks</label>${jobs.map(job => {
-          const id = String(job.job_id || "");
-          const safeId = JSON.stringify(id);
-          const next = job.next_run_iso ? new Date(job.next_run_iso).toLocaleString() : "—";
-          return `<div class="card-group" style="padding:12px;margin-bottom:10px;">
-            <div class="card-row"><strong>${escapeHtml(job.name || "Scheduled task")}</strong><span>${job.enabled ? "Enabled" : "Paused"}</span></div>
-            <div style="color:var(--muted);font-size:12px;padding:4px 12px;">${escapeHtml(job.recurrence || "interval")} · ${escapeHtml(job.time || "—")} · ${escapeHtml(job.timezone || "UTC")}</div>
-            <div style="color:var(--muted);font-size:12px;padding:4px 12px;">Next run: ${escapeHtml(next)}</div>
-            <div style="color:var(--muted);font-size:12px;padding:4px 12px;">${escapeHtml(job.last_status || "pending")}</div>
-            <div class="card-row" style="justify-content:flex-end;gap:8px;">
-              ${job.last_session_id ? `<button class="dtab" onclick="switchToSession(${JSON.stringify(String(job.last_session_id))})">View result</button>` : ""}
-              <button class="dtab" onclick="toggleScheduledTask(${safeId},${!job.enabled})">${job.enabled ? "Pause" : "Enable"}</button>
-              <button class="dtab" onclick="editScheduledTask(${safeId})">Edit</button>
-              <button class="dtab" onclick="deleteScheduledTask(${safeId})">Delete</button>
-            </div>
-          </div>`;
-        }).join("")}` : `<div class="empty-files">No scheduled tasks yet</div>`;
+        _schRenderJobs(jobs);
       } catch (error) {
-        list.innerHTML = `<div class="empty-files">Could not load scheduled tasks</div>`;
+        list.innerHTML = `<div class="sch-empty">
+          <div class="sch-empty-icon">⚠</div>
+          <div class="sch-empty-title">${escapeHtml(error.message || _webTx("Could not load scheduled tasks"))}</div>
+          <button class="pill-btn-dark" style="width:auto;padding:11px 22px;" onclick="refreshScheduledJobs()">${_webTx("Try again")}</button>
+        </div>`;
       }
     }
     async function manageScheduledTask(id, body) {
@@ -1987,70 +2261,105 @@
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "Could not update scheduled task");
+      if (!response.ok) throw new Error(data.error || _webTx("Could not update scheduled task"));
       await refreshScheduledJobs();
       return data;
     }
     async function toggleScheduledTask(id, enabled) {
-      try { await manageScheduledTask(id, { action: "toggle", enabled }); showToast(enabled ? "Scheduled task enabled" : "Scheduled task paused"); }
-      catch (error) { showToast(error.message); }
+      try {
+        await manageScheduledTask(id, { action: "toggle", enabled });
+        showToast(_webTx(enabled ? "Scheduled task enabled" : "Scheduled task paused"));
+      } catch (error) { showToast(error.message); }
+    }
+    async function runScheduledTask(id) {
+      try {
+        await manageScheduledTask(id, { action: "run" });
+        showToast(_webTx("Scheduled task run requested"));
+      } catch (error) { showToast(error.message); }
     }
     async function deleteScheduledTask(id) {
-      if (!window.confirm("Delete this scheduled task?")) return;
-      try { await manageScheduledTask(id, { action: "delete" }); showToast("Scheduled task deleted"); }
+      if (!window.confirm(_webTx("Delete this scheduled task?"))) return;
+      try { await manageScheduledTask(id, { action: "delete" }); showToast(_webTx("Scheduled task deleted")); }
       catch (error) { showToast(error.message); }
     }
     async function editScheduledTask(id) {
       try {
-        const response = await fetch("/api/cron");
-        const { jobs = [] } = await response.json();
-        const job = jobs.find(item => item.job_id === id);
-        if (!job) throw new Error("Scheduled task not found");
-        const set = (key, value) => { const element = document.getElementById(key); if (element) element.value = value ?? ""; };
-        document.getElementById("sch-title").value = job.name || "";
-        document.getElementById("sch-prompt").value = job.prompt || "";
-        set("sch-rec", job.recurrence || "daily"); set("sch-time", job.time || "08:00");
-        document.getElementById("sch-never").checked = job.never_ends !== false;
-        document.getElementById("sch-skip").checked = !!job.skip_confirmations;
-        set("sch-project", job.project || "");
-        document.getElementById("sch-save-btn").dataset.editId = id;
-        document.getElementById("sch-save-btn").textContent = "Update task";
-        updateScheduleSaveState();
+        let job = _schJobsCache.find(item => String(item.job_id) === String(id));
+        if (!job) {
+          const response = await fetch("/api/cron");
+          const { jobs = [] } = await response.json();
+          job = jobs.find(item => String(item.job_id) === String(id));
+        }
+        if (!job) throw new Error(_webTx("Scheduled task not found"));
+        openScheduleForm(job);
       } catch (error) { showToast(error.message); }
     }
+    async function openScheduledResult(sessionId) {
+      closeSchedulePage();
+      if (typeof closeProfilePage === "function") closeProfilePage();
+      if (typeof switchToSession === "function") await switchToSession(sessionId);
+    }
     function updateScheduleSaveState() {
-      const ok = document.getElementById("sch-prompt").value.trim().length > 0;
-      document.getElementById("sch-save-btn").classList.toggle("ready", ok);
+      const prompt = document.getElementById("sch-prompt");
+      const btn = document.getElementById("sch-save-btn");
+      if (!prompt || !btn) return;
+      const ok = prompt.value.trim().length > 0;
+      btn.classList.toggle("ready", ok);
     }
     async function saveSchedulePage() {
-      const name = document.getElementById("sch-title").value.trim() || "Scheduled Task";
+      const name = document.getElementById("sch-title").value.trim() || _webTx("Scheduled task");
       const prompt = document.getElementById("sch-prompt").value.trim();
-      if (!prompt) { showToast("Please enter a prompt"); return; }
+      const errorEl = document.getElementById("sch-form-error");
+      const fail = (message) => { if (errorEl) errorEl.textContent = message; showToast(message); };
+      if (!prompt) { fail(_webTx("Please enter a prompt")); return; }
+      const recurrence = document.getElementById("sch-rec").value;
+      const time = document.getElementById("sch-time").value || "08:00";
+      if (recurrence !== "interval" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        fail(_webTx("Invalid time (use HH:MM)"));
+        return;
+      }
+      const intervalMinutes = Math.max(1, parseInt(document.getElementById("sch-interval").value, 10) || 60);
+      const weekday = recurrence === "weekly" ? Number(document.getElementById("sch-weekday").value) : -1;
       const btn = document.getElementById("sch-save-btn");
       const editId = btn.dataset.editId;
+      const timezone = btn.dataset.timezone || _schTz();
+      if (btn.dataset.saving === "1") return;
+      btn.dataset.saving = "1";
+      btn.disabled = true;
       try {
         const response = await fetch(editId ? `/api/cron/${encodeURIComponent(editId)}` : "/api/cron", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-          ...(editId ? {} : {}),
-          name,
-          prompt,
-          recurrence: document.getElementById("sch-rec").value,
-          time: document.getElementById("sch-time").value,
-          never_ends: document.getElementById("sch-never").checked,
-          skip_confirmations: document.getElementById("sch-skip").checked,
-          project: document.getElementById("sch-project").value,
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+            name,
+            prompt,
+            recurrence,
+            time,
+            weekday,
+            interval_minutes: intervalMinutes,
+            never_ends: document.getElementById("sch-never").checked,
+            skip_confirmations: document.getElementById("sch-skip").checked,
+            project: document.getElementById("sch-project").value,
+            run_option: document.getElementById("sch-run-opt").value,
+            agent: document.getElementById("sch-agent").value,
+            sandbox: document.getElementById("sch-sandbox").value,
+            timezone
           })
         });
         const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || "Could not save scheduled task");
-        delete btn.dataset.editId; btn.textContent = "Save";
+        if (!response.ok) throw new Error(data.error || _webTx("Could not save scheduled task"));
+        delete btn.dataset.editId;
+        delete btn.dataset.timezone;
+        btn.textContent = _webTx("Save task");
+        _schSetFormMode(false);
         await refreshScheduledJobs();
-        closeSchedulePage();
-        showToast(editId ? "Scheduled task updated" : "Scheduled task saved");
-      } catch (error) { showToast(error.message); }
+        showToast(_webTx(editId ? "Scheduled task updated" : "Scheduled task saved"));
+      } catch (error) {
+        fail(error.message || _webTx("Could not save scheduled task"));
+      } finally {
+        delete btn.dataset.saving;
+        btn.disabled = false;
+      }
     }
 
     async function refreshSessionMeta() {
@@ -2091,7 +2400,7 @@
 
     function _chatIsArabic() {
       return (document.documentElement.lang || "").toLowerCase().startsWith("ar") ||
-        (typeof localStorage !== "undefined" && (localStorage.getItem("ethos_lang") || "").toLowerCase() === "arabic");
+        (typeof _localLangIsArabic === "function" && _localLangIsArabic());
     }
 
     function formatExecutionDuration(elapsedMs, working) {
@@ -3076,7 +3385,7 @@
           const empty = document.createElement("div");
           empty.id = "welcome-empty";
           empty.className = "welcome-empty";
-          const isAr = (document.documentElement.lang || "").toLowerCase().startsWith("ar") || (localStorage.getItem("ethos_lang") || "").toLowerCase().startsWith("ar");
+          const isAr = (document.documentElement.lang || "").toLowerCase().startsWith("ar") || _localLangIsArabic();
           empty.innerHTML = `<h1>${isAr ? "ماذا يمكنني أن أفعل لك؟" : "What can I do for you?"}</h1>`;
           chat.appendChild(empty);
           if (pillsRow) {
@@ -4258,15 +4567,53 @@
       if (label) label.textContent = mode === "dark" ? "Dark mode" : mode === "system" ? "Follow system" : "Light mode";
       return resolved;
     }
-    function toggleAppearance(mode) {
-      localStorage.setItem("ethos_theme", mode);
-      applyWebsiteAppearance(mode);
+    function _readLocalTheme() {
+      const value = localStorage.getItem("ethos_theme") || "system";
+      return ["dark", "light", "system"].includes(value) ? value : "system";
     }
-    const _savedTheme = localStorage.getItem("ethos_theme") || "system";
-    applyWebsiteAppearance(["dark", "light", "system"].includes(_savedTheme) ? _savedTheme : "system");
+    function _normalizeLangTag(value) {
+      const v = String(value || "").trim().toLowerCase();
+      return (v === "ar" || v === "arabic" || v === "العربية" || v.startsWith("ar-")) ? "ar" : "en";
+    }
+    function _localLangIsArabic() {
+      return _normalizeLangTag(localStorage.getItem("ethos_lang")) === "ar";
+    }
+    function _isThemeExplicit() {
+      const flag = localStorage.getItem("ethos_theme_explicit");
+      if (flag === "1") return true;
+      if (flag === "0") return false;
+      const stored = localStorage.getItem("ethos_theme");
+      return stored !== null && stored !== "light";
+    }
+    function _isLanguageExplicit() {
+      const flag = localStorage.getItem("ethos_lang_explicit");
+      if (flag === "1") return true;
+      if (flag === "0") return false;
+      return _localLangIsArabic();
+    }
+    function toggleAppearance(mode) {
+      const theme = ["dark", "light", "system"].includes(mode) ? mode : "system";
+      localStorage.setItem("ethos_theme", theme);
+      localStorage.setItem("ethos_theme_explicit", "1");
+      localStorage.setItem("ethos_theme_pending", "1");
+      applyWebsiteAppearance(theme);
+      if (typeof profileState !== "undefined" && profileState) {
+        profileState.preferences = profileState.preferences || {};
+        profileState.preferences.appearance = theme;
+      }
+      _queuePreferenceSync();
+    }
+    const _savedTheme = _readLocalTheme();
+    applyWebsiteAppearance(_savedTheme);
     if (_systemColorScheme) {
       const onSystemThemeChange = () => {
-        const mode = (profileState?.preferences?.appearance) || localStorage.getItem("ethos_theme") || "system";
+        const explicit = localStorage.getItem("ethos_theme_explicit") === "1";
+        let server = "";
+        if (!explicit) {
+          try { server = profileState?.preferences?.appearance || ""; } catch (_) {}
+        }
+        const mode = explicit ? _readLocalTheme()
+          : (["dark", "light", "system"].includes(server) ? server : _readLocalTheme());
         if (mode === "system") applyWebsiteAppearance("system");
       };
       if (_systemColorScheme.addEventListener) _systemColorScheme.addEventListener("change", onSystemThemeChange);
@@ -4415,9 +4762,48 @@
       "Preview  ↗": "معاينة  ↗", "No scheduled tasks yet": "لا توجد مهام مجدولة بعد",
       "No knowledge yet": "لا توجد معرفة محفوظة بعد", "Your voice dictionary is empty.": "قاموسك الصوتي فارغ.",
       "Arabic": "العربية", "Email Ethos to create a task. CC others to collaborate.": "أرسل بريدًا إلى Ethos لإنشاء مهمة، وأضف الآخرين للمشاركة.",
-      "No projects yet": "لا توجد مشاريع بعد", "Cache cleared": "تم مسح ذاكرة التخزين المؤقت"
+      "No projects yet": "لا توجد مشاريع بعد", "Cache cleared": "تم مسح ذاكرة التخزين المؤقت",
+      "Saved on this device; server sync failed": "تم الحفظ على هذا الجهاز؛ تعذرت المزامنة مع الخادم",
+      "Appearance saved": "تم حفظ المظهر", "Language saved": "تم حفظ اللغة",
+      "Run now": "تشغيل الآن", "Run requested": "تم طلب التشغيل", "Last run": "آخر تشغيل", "No run yet": "لم يُشغّل بعد",
+      "Pending": "قيد الانتظار", "Running": "جارٍ التشغيل", "Success": "نجاح", "Error": "خطأ",
+      "New task": "مهمة جديدة", "Back to tasks": "رجوع إلى المهام", "Create task": "إنشاء المهمة",
+      "Update task": "تحديث المهمة", "Save task": "حفظ المهمة", "Scheduled task run requested": "تم طلب تشغيل المهمة المجدولة",
+      "Please enter a prompt": "يرجى إدخال وصف للمهمة", "Invalid time (use HH:MM)": "وقت غير صالح (استخدم HH:MM)",
+      "Could not save scheduled task": "تعذر حفظ المهمة المجدولة", "Schedule": "الجدولة", "Prompt": "التعليمات",
+      "Advanced settings": "إعدادات متقدمة", "Run option": "خيار التشغيل", "Same task": "نفس المهمة",
+      "New conversation": "محادثة جديدة", "Agent": "الوكيل", "Project": "المشروع", "Execution sandbox": "بيئة التنفيذ",
+      "None": "بلا", "Auto (Docker)": "تلقائي (Docker)", "Local": "محلي", "Never ends": "بلا نهاية",
+      "Skip confirmations": "تخطي التأكيدات", "Interval (minutes)": "الفاصل الزمني (دقائق)",
+      "Every": "كل", "minutes": "دقيقة", "hour": "ساعة", "hours": "ساعات", "day": "يوم", "days": "أيام",
+      "Daily": "يوميًا", "Hourly": "كل ساعة", "Weekly": "أسبوعيًا", "Interval": "فاصل زمني",
+      "Monday": "الاثنين", "Tuesday": "الثلاثاء", "Wednesday": "الأربعاء", "Thursday": "الخميس",
+      "Friday": "الجمعة", "Saturday": "السبت", "Sunday": "الأحد", "at": "عند",
+      "Scheduled tasks": "المهام المجدولة", "No scheduled tasks yet": "لا توجد مهام مجدولة بعد",
+      "Knowledge": "المعرفة", "Add knowledge": "إضافة معرفة", "No knowledge yet": "لا توجد معرفة محفوظة بعد",
+      "Use knowledge": "استخدام المعرفة", "Apply relevant knowledge in your tasks. When this is off, Ethos will not read or use any knowledge.": "تطبيق المعرفة المناسبة في مهامك. عند إيقاف هذا الخيار لن يقرأ Ethos أي معرفة أو يستخدمها.",
+      "Search knowledge": "البحث في المعرفة", "Search saved knowledge": "البحث في المعرفة المحفوظة",
+      "No matching knowledge found": "لم يتم العثور على معرفة مطابقة", "Edit Knowledge": "تعديل المعرفة",
+      "Knowledge updated": "تم تحديث المعرفة", "Knowledge added": "تمت إضافة المعرفة", "Knowledge deleted": "تم حذف المعرفة",
+      "Delete this knowledge entry?": "هل تريد حذف هذه المعرفة؟", "Title": "العنوان", "Knowledge content": "محتوى المعرفة",
+      "Add Knowledge": "إضافة معرفة", "Edit": "تعديل", "Delete": "حذف", "Save": "حفظ", "Cancel": "إلغاء",
+      "Saving...": "جارٍ الحفظ...", "Could not load profile settings": "تعذر تحميل إعدادات الملف الشخصي",
+      "Could not save settings": "تعذر حفظ الإعدادات", "Search": "بحث", "items": "عناصر", "item": "عنصر",
+      "Next run": "التشغيل التالي", "Loaded": "مفعّل",
+      "New scheduled task": "مهمة مجدولة جديدة", "Edit scheduled task": "تعديل مهمة مجدولة",
+      "Scheduled task empty hint": "أنشئ مهمة ليعمل Ethos نيابةً عنك تلقائيًا وفق جدولك.",
+      "Add facts, preferences or instructions so Ethos can use them in every task.": "أضف حقائق أو تفضيلات أو تعليمات ليستخدمها Ethos في كل مهمة.",
+      "Refresh": "تحديث", "Try again": "إعادة المحاولة", "Time zone": "المنطقة الزمنية", "Day": "اليوم",
+      "Scheduled task not found": "لم يتم العثور على المهمة المجدولة", "Could not update scheduled task": "تعذر تحديث المهمة المجدولة",
+      "Searching...": "جارٍ البحث...", "Could not search knowledge": "تعذر البحث في المعرفة",
+      "Content is required": "المحتوى مطلوب", "Knowledge enabled": "تم تفعيل المعرفة", "Knowledge disabled": "تم تعطيل المعرفة"
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
+    function _webTx(text) {
+      const isAr = (document.documentElement.lang || "").toLowerCase().startsWith("ar") || _localLangIsArabic();
+      return isAr ? (_webArabicStrings[text] || text) : text;
+    }
+    window._webTx = _webTx;
     // Translate only known UI labels; never cache arbitrary or user-generated text.
     const _uiTranslationSkip = 'script, style, .agent-body, .agent-intro, .agent-progress-note, .msg-user, .artifact-file-name, .artifact-site-title, .step-row-text, .agent-duration, .working-glow, .task-done-bar, #mini-status-text, #session-title-label, #prof-name, #prof-avatar-letter, .home-task-title, pre, code, input, textarea, [contenteditable="true"], [data-no-translate]';
     function _translateWebsiteUi(root = document.body, isArabic = document.documentElement.lang === 'ar') {
@@ -4469,10 +4855,10 @@
     }
 
     function setUILanguage(lang, opts = {}) {
-      const isAr = ["Arabic", "العربية", "ar"].includes(lang);
+      const isAr = _normalizeLangTag(lang) === "ar";
       document.documentElement.lang = isAr ? "ar" : "en";
       document.documentElement.dir = isAr ? "rtl" : "ltr";
-      localStorage.setItem("ethos_lang", lang);
+      localStorage.setItem("ethos_lang", isAr ? "Arabic" : "English");
       input.placeholder = isAr ? "أرسل رسالة إلى Ethos..." : "Send a message to Ethos...";
       const miniStatus = document.getElementById("mini-status-text");
       if (miniStatus) {
@@ -4524,9 +4910,10 @@
       if (window.ethosSessionState && ["account", "local_open"].includes(window.ethosSessionState)) refreshSessionMeta();
       if (!opts.silent) showToast(isAr ? "تم التحويل إلى العربية" : "Switched to English");
     }
-    if (localStorage.getItem("ethos_lang") === "Arabic") {
+    if (_localLangIsArabic()) {
       setTimeout(() => {
         setUILanguage("Arabic", { silent: true });
+        if (typeof profileState !== "undefined" && profileState) applyProfilePreferencesUI();
       }, 0);
     }
 
@@ -4569,7 +4956,7 @@
     try {
       const res = await fetch('/api/profile/state');
       if (!res.ok) {
-        showToast('Could not load profile settings');
+        showToast(_webTx('Could not load profile settings'));
         return false;
       }
       const data = await res.json();
@@ -4577,7 +4964,7 @@
       applyProfilePreferencesUI();
       return true;
     } catch (_) {
-      showToast('Could not load profile settings');
+      showToast(_webTx('Could not load profile settings'));
       return false;
     }
   }
@@ -4591,7 +4978,7 @@
         body: JSON.stringify(patch)
       });
       if (!res.ok) {
-        let message = 'Could not save settings';
+        let message = _webTx('Could not save settings');
         try {
           const err = await res.json();
           if (err && err.error) message = err.error;
@@ -4604,13 +4991,14 @@
       applyProfilePreferencesUI();
       return true;
     } catch (_) {
-      showToast('Could not save settings');
+      showToast(_webTx('Could not save settings'));
       return false;
     }
   }
 
   function applyProfilePreferencesUI() {
-    const prefs = profileState.preferences || {};
+    profileState.preferences = profileState.preferences || {};
+    const prefs = profileState.preferences;
     const nameEl = document.getElementById('prof-name');
     const avEl = document.getElementById('prof-avatar-letter');
     const langEl = document.getElementById('prof-lang-label');
@@ -4621,21 +5009,99 @@
       avEl.textContent = (prefs.name || 'A').charAt(0).toUpperCase();
       if (prefs.avatar_color) avEl.style.background = prefs.avatar_color;
     }
-    if (langEl) langEl.textContent = prefs.language || 'English';
-    const mode = prefs.appearance || localStorage.getItem('ethos_theme') || 'system';
-    localStorage.setItem('ethos_theme', mode);
+    // Appearance: an explicit choice made on this device always wins over the
+    // server copy, so background profile refreshes cannot flip the theme.
+    const storedTheme = _readLocalTheme();
+    const themeExplicit = _isThemeExplicit();
+    const serverTheme = ['system', 'light', 'dark'].includes(prefs.appearance) ? prefs.appearance : '';
+    let mode = storedTheme;
+    if (themeExplicit) {
+      mode = storedTheme;
+      if (serverTheme && serverTheme !== mode) localStorage.setItem('ethos_theme_pending', '1');
+    } else if (serverTheme) {
+      mode = serverTheme;
+      localStorage.setItem('ethos_theme', mode);
+      localStorage.setItem('ethos_theme_explicit', '0');
+    }
+    prefs.appearance = mode;
     if (themeEl) themeEl.textContent = mode === 'dark' ? 'Dark mode' : (mode === 'system' ? 'Follow system' : 'Light mode');
-      applyWebsiteAppearance(mode);
+    applyWebsiteAppearance(mode);
     ['system', 'light', 'dark'].forEach(m => {
       const c = document.getElementById('app-chk-' + m);
       if (c) c.textContent = (mode === m) ? '✓' : '';
     });
-    const selectedLanguage = prefs.language || 'English';
-    const wantsArabic = selectedLanguage === 'العربية' || selectedLanguage === 'Arabic' || selectedLanguage === 'ar';
+    // Language uses the same local-first policy.
+    const localArabic = _localLangIsArabic();
+    const langExplicit = _isLanguageExplicit();
+    const serverLanguage = prefs.language ? (_normalizeLangTag(prefs.language) === 'ar' ? 'العربية' : 'English') : '';
+    let selectedLanguage;
+    if (langExplicit) {
+      selectedLanguage = localArabic ? 'العربية' : 'English';
+      if (serverLanguage && serverLanguage !== selectedLanguage) localStorage.setItem('ethos_lang_pending', '1');
+    } else if (serverLanguage) {
+      selectedLanguage = serverLanguage;
+      localStorage.setItem('ethos_lang', _normalizeLangTag(serverLanguage) === 'ar' ? 'Arabic' : 'English');
+      localStorage.setItem('ethos_lang_explicit', '0');
+    } else {
+      selectedLanguage = localArabic ? 'العربية' : 'English';
+    }
+    prefs.language = selectedLanguage;
+    const wantsArabic = _normalizeLangTag(selectedLanguage) === 'ar';
+    if (langEl) langEl.textContent = selectedLanguage;
     if (typeof setUILanguage === 'function' && wantsArabic !== (document.documentElement.lang === 'ar')) {
       setUILanguage(wantsArabic ? 'Arabic' : 'English', { silent: true });
     }
     _translateWebsiteUi();
+    if (localStorage.getItem('ethos_lang_pending') === '1' || localStorage.getItem('ethos_theme_pending') === '1') {
+      _queuePreferenceSync();
+    }
+  }
+
+  let _prefSyncTimer = null;
+  let _prefSyncRunning = false;
+  function _queuePreferenceSync(delay = 200) {
+    if (_prefSyncTimer) clearTimeout(_prefSyncTimer);
+    _prefSyncTimer = setTimeout(() => { _prefSyncTimer = null; _syncPendingPreferences(); }, delay);
+  }
+  function _currentLocalLanguageValue() {
+    return _localLangIsArabic() ? 'العربية' : 'English';
+  }
+  function _currentLocalThemeValue() {
+    return _readLocalTheme();
+  }
+  async function _syncPendingPreferences() {
+    if (_prefSyncRunning) return;
+    if (!["account", "local_open"].includes(window.ethosSessionState)) return;
+    const patch = {};
+    if (localStorage.getItem('ethos_lang_pending') === '1') patch.language = _currentLocalLanguageValue();
+    if (localStorage.getItem('ethos_theme_pending') === '1') patch.appearance = _currentLocalThemeValue();
+    if (!Object.keys(patch).length) return;
+    _prefSyncRunning = true;
+    try {
+      const res = await fetch('/api/profile/state', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferences: patch })
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === 'object') {
+        profileState = Object.assign({}, profileState, data);
+        profileState.preferences = profileState.preferences || {};
+      }
+      if (patch.language !== undefined && _currentLocalLanguageValue() === patch.language) {
+        localStorage.removeItem('ethos_lang_pending');
+      }
+      if (patch.appearance !== undefined && _currentLocalThemeValue() === patch.appearance) {
+        localStorage.removeItem('ethos_theme_pending');
+      }
+    } catch (_) {
+      // Keep pending flags; the next profile refresh or navigation retries.
+    } finally {
+      _prefSyncRunning = false;
+      const changedLanguage = patch.language !== undefined && _currentLocalLanguageValue() !== patch.language;
+      const changedTheme = patch.appearance !== undefined && _currentLocalThemeValue() !== patch.appearance;
+      if (changedLanguage || changedTheme) _queuePreferenceSync(50);
+    }
   }
 
   function toggleAppearanceMenu(ev) {
@@ -4648,16 +5114,29 @@
     if (m) m.classList.remove('open');
   });
 
-  function setAppearanceMode(mode) {
+  async function setAppearanceMode(mode) {
+    const value = ['dark', 'light', 'system'].includes(mode) ? mode : 'system';
     const m = document.getElementById('appearance-menu');
     if (m) m.classList.remove('open');
-    localStorage.setItem('ethos_theme', mode);
-    applyWebsiteAppearance(mode);
-    profileState.preferences.appearance = mode;
-    _translateWebsiteUi();
-    saveProfileState({ preferences: { appearance: mode } }).then(ok => {
-      if (ok) showToast('Appearance: ' + (mode === 'dark' ? 'Dark mode' : mode === 'system' ? 'Follow system' : 'Light mode'));
+    profileState.preferences = profileState.preferences || {};
+    localStorage.setItem('ethos_theme', value);
+    localStorage.setItem('ethos_theme_explicit', '1');
+    localStorage.setItem('ethos_theme_pending', '1');
+    profileState.preferences.appearance = value;
+    applyWebsiteAppearance(value);
+    const themeEl = document.getElementById('prof-theme-label');
+    if (themeEl) themeEl.textContent = value === 'dark' ? 'Dark mode' : (value === 'system' ? 'Follow system' : 'Light mode');
+    ['system', 'light', 'dark'].forEach(v => {
+      const c = document.getElementById('app-chk-' + v);
+      if (c) c.textContent = value === v ? '✓' : '';
     });
+    _translateWebsiteUi();
+    const saved = await saveProfileState({ preferences: { appearance: value } });
+    if (saved) localStorage.removeItem('ethos_theme_pending');
+    else _queuePreferenceSync(1500);
+    showToast(saved
+      ? (window._webTx ? _webTx('Appearance saved') : 'Appearance saved')
+      : (window._webTx ? _webTx('Saved on this device; server sync failed') : 'Saved on this device; server sync failed'));
   }
 
   async function setCloudBrowserPersist(enabled) {
@@ -4687,41 +5166,48 @@
     rightEl.innerHTML = '';
 
     if (name === 'knowledge') {
-      titleEl.textContent = 'Knowledge';
-      const k = profileState.knowledge || { enabled: true, items: [] };
-      const itemsHtml = (k.items || []).map((it, idx) => `
-        <div class="skill-card">
-          <div class="skill-card-top">
-            <strong style="font-size:15px;">${escapeHtml(it.title)}</strong>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <label class="ios-switch"><input type="checkbox" ${it.enabled !== false ? 'checked' : ''} onchange="toggleKnowledgeItem(${idx}, this.checked)"><span class="ios-slider"></span></label>
-              <button class="icon-btn" onclick="openEditKnowledgeModal(${idx})" title="Edit">✎</button>
-              <button class="icon-btn" onclick="deleteKnowledgeItem(${idx})" title="Delete">✕</button>
+      titleEl.textContent = _webTx('Knowledge');
+      const k = (profileState.knowledge && typeof profileState.knowledge === 'object') ? profileState.knowledge : { enabled: true, items: [] };
+      if (!Array.isArray(k.items)) k.items = [];
+      const enabledCount = k.items.filter(it => it && it.enabled !== false).length;
+      const itemsHtml = k.items.map((it, idx) => `
+        <div class="kn-item ${it.enabled === false ? 'disabled' : ''}">
+          <div class="kn-item-top">
+            <div class="kn-item-title">${escapeHtml(it.title || 'Note')}</div>
+            <div class="kn-item-actions">
+              <label class="ios-switch" title="${_webTx('Enabled')}"><input type="checkbox" ${it.enabled !== false ? 'checked' : ''} onchange="toggleKnowledgeItem(${idx}, this.checked)"><span class="ios-slider"></span></label>
+              <button class="kn-icon-btn" onclick="openEditKnowledgeModal(${idx})" title="${_webTx('Edit')}">✎</button>
+              <button class="kn-icon-btn danger" onclick="deleteKnowledgeItem(${idx})" title="${_webTx('Delete')}">✕</button>
             </div>
           </div>
-          <div class="skill-card-desc">${escapeHtml(it.content)}</div>
+          <div class="kn-item-content">${escapeHtml(it.content || '')}</div>
         </div>
       `).join('');
       bodyEl.innerHTML = `
-         <div class="card-group" style="padding:14px 16px;margin-bottom:14px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-            <strong style="font-size:16px;">Use knowledge</strong>
-            <label class="ios-switch"><input type="checkbox" ${k.enabled !== false ? 'checked' : ''} onchange="saveProfileState({knowledge:{enabled:this.checked}})"><span class="ios-slider"></span></label>
-         </div>
-         <div class="card-group" style="padding:14px 16px;margin-bottom:14px;">
-           <strong style="font-size:15px;">Search knowledge</strong>
-           <div style="display:flex;gap:8px;margin-top:10px;"><input id="kn-search" class="modal-input" style="margin:0;flex:1;" placeholder="Search saved knowledge"><button class="pill-btn-dark" style="width:auto;padding:9px 16px;" onclick="searchKnowledge()">Search</button></div>
-           <div id="kn-search-results" style="margin-top:10px;"></div>
-         </div>
-          <div style="font-size:13.5px;color:#6b7280;margin-top:6px;line-height:1.45;">
-            Apply relevant knowledge in your tasks. When this is off, Ethos will not read or use any knowledge.
-          </div>
+        <div class="kn-toolbar">
+          <span class="kn-count">${k.items.length} ${_webTx(k.items.length === 1 ? "item" : "items")}${k.enabled !== false ? ` · ${enabledCount} ${_webTx("Enabled")}` : ""}</span>
+          <button class="kn-add-btn" onclick="openAddKnowledgeModal()">+ ${_webTx("Add knowledge")}</button>
         </div>
-        ${(k.items && k.items.length) ? itemsHtml + `<button class="pill-btn-dark" style="margin-top:8px;" onclick="openAddKnowledgeModal()">+ Add now</button>` : `
-        <div class="empty-center">
-          <svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"></path><path d="M13 7l-2 4h3l-2 4"></path></svg>
-          <div style="font-size:15px;margin-bottom:16px;">No knowledge yet</div>
-          <button class="pill-btn-dark" style="width:auto;padding:10px 22px;" onclick="openAddKnowledgeModal()">+ Add now</button>
+        <div class="kn-toggle-card">
+          <div>
+            <div class="kn-toggle-title">${_webTx("Use knowledge")}</div>
+            <div class="kn-toggle-desc">${_webTx("Apply relevant knowledge in your tasks. When this is off, Ethos will not read or use any knowledge.")}</div>
+          </div>
+          <label class="ios-switch"><input type="checkbox" ${k.enabled !== false ? 'checked' : ''} onchange="toggleKnowledgeEnabled(this.checked)"><span class="ios-slider"></span></label>
+        </div>
+        <div class="kn-search-card">
+          <div class="kn-search-card-title">${_webTx("Search knowledge")}</div>
+          <div class="kn-search-row">
+            <input id="kn-search" class="kn-search-input" placeholder="${_webTx("Search saved knowledge")}" onkeydown="if(event.key==='Enter'){searchKnowledge();}">
+            <button class="kn-search-btn" id="kn-search-btn" onclick="searchKnowledge()">${_webTx("Search")}</button>
+          </div>
+          <div id="kn-search-results"></div>
+        </div>
+        ${k.items.length ? itemsHtml : `<div class="sch-empty">
+          <div class="sch-empty-icon">🧠</div>
+          <div class="sch-empty-title">${_webTx("No knowledge yet")}</div>
+          <div class="sch-empty-desc">${_webTx("Add facts, preferences or instructions so Ethos can use them in every task.")}</div>
+          <button class="kn-add-btn" onclick="openAddKnowledgeModal()">+ ${_webTx("Add knowledge")}</button>
         </div>`}
       `;
     } else if (name === 'mail-ethos') {
@@ -5044,60 +5530,125 @@
     });
   }
 
+  function _knowledgeItems() {
+    if (!profileState.knowledge || typeof profileState.knowledge !== 'object') {
+      profileState.knowledge = { enabled: true, items: [] };
+    }
+    if (!Array.isArray(profileState.knowledge.items)) profileState.knowledge.items = [];
+    return profileState.knowledge.items;
+  }
+  function _setKnowledgeBusy(busy) {
+    const modalSave = document.getElementById('v35-modal-confirm');
+    if (modalSave && modalSave.tagName === 'BUTTON') {
+      modalSave.disabled = !!busy;
+      if (busy) { modalSave.dataset.label = modalSave.textContent; modalSave.textContent = _webTx('Saving...'); }
+      else if (modalSave.dataset.label) { modalSave.textContent = modalSave.dataset.label; delete modalSave.dataset.label; }
+    }
+  }
   function openAddKnowledgeModal() {
-    openModal('Add Knowledge', `
-      <input id="kn-title" class="modal-input" placeholder="Title (e.g. Coding preferences)">
-      <textarea id="kn-content" class="modal-input" rows="4" placeholder="Write facts or instructions for Ethos to remember..."></textarea>
-    `, 'Save', async () => {
+    _knowledgeItems();
+    openModal(_webTx('Add Knowledge'), `
+      <input id="kn-title" class="modal-input" placeholder="${escapeHtml(_webTx('Title'))}">
+      <textarea id="kn-content" class="modal-input" rows="5" placeholder="${escapeHtml(_webTx('Knowledge content'))}"></textarea>
+      <div class="sch-form-error" id="kn-form-error"></div>
+    `, _webTx('Save'), async () => {
       const title = document.getElementById('kn-title').value.trim() || 'Note';
       const content = document.getElementById('kn-content').value.trim();
-      if (!content) return;
-      const items = (profileState.knowledge.items || []).slice();
+      const errEl = document.getElementById('kn-form-error');
+      if (!content) { if (errEl) errEl.textContent = _webTx('Content is required'); return; }
+      _setKnowledgeBusy(true);
+      const items = _knowledgeItems().slice();
       items.push({ title, content, enabled: true });
-      if (!(await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items } }))) return;
-      closeModal(); renderSubPage('knowledge'); showToast('Knowledge added');
+      const ok = await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items } });
+      _setKnowledgeBusy(false);
+      if (!ok) { if (errEl) errEl.textContent = _webTx('Could not save settings'); return; }
+      closeModal(); renderSubPage('knowledge'); _translateWebsiteUi(); showToast(_webTx('Knowledge added'));
     });
   }
 
   function openEditKnowledgeModal(idx) {
-    const item = (profileState.knowledge.items || [])[idx];
+    const item = _knowledgeItems()[idx];
     if (!item) return;
-    openModal('Edit Knowledge', `
-      <input id="kn-title" class="modal-input" placeholder="Title" value="${escapeHtml(item.title || '')}">
-      <textarea id="kn-content" class="modal-input" rows="4" placeholder="Knowledge content">${escapeHtml(item.content || '')}</textarea>
-    `, 'Save', async () => {
+    openModal(_webTx('Edit Knowledge'), `
+      <input id="kn-title" class="modal-input" placeholder="${escapeHtml(_webTx('Title'))}" value="${escapeHtml(item.title || '')}">
+      <textarea id="kn-content" class="modal-input" rows="5" placeholder="${escapeHtml(_webTx('Knowledge content'))}">${escapeHtml(item.content || '')}</textarea>
+      <div class="sch-form-error" id="kn-form-error"></div>
+    `, _webTx('Save'), async () => {
       const title = document.getElementById('kn-title').value.trim() || 'Note';
       const content = document.getElementById('kn-content').value.trim();
-      if (!content) return;
-      const items = (profileState.knowledge.items || []).slice();
+      const errEl = document.getElementById('kn-form-error');
+      if (!content) { if (errEl) errEl.textContent = _webTx('Content is required'); return; }
+      _setKnowledgeBusy(true);
+      const items = _knowledgeItems().slice();
       items[idx] = { ...items[idx], title, content };
-      if (!(await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items } }))) return;
-      closeModal(); renderSubPage('knowledge'); showToast('Knowledge updated');
+      const ok = await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items } });
+      _setKnowledgeBusy(false);
+      if (!ok) { if (errEl) errEl.textContent = _webTx('Could not save settings'); return; }
+      closeModal(); renderSubPage('knowledge'); _translateWebsiteUi(); showToast(_webTx('Knowledge updated'));
     });
   }
 
   async function searchKnowledge() {
-    const query = document.getElementById('kn-search')?.value.trim() || '';
+    const inputEl = document.getElementById('kn-search');
     const resultsEl = document.getElementById('kn-search-results');
-    if (!query || !resultsEl) return;
+    const buttonEl = document.getElementById('kn-search-btn');
+    const query = inputEl?.value.trim() || '';
+    if (!resultsEl) return;
+    if (!query) {
+      resultsEl.innerHTML = `<div class="kn-empty-note">${_webTx('Search saved knowledge')}</div>`;
+      return;
+    }
+    if (buttonEl) { buttonEl.disabled = true; buttonEl.textContent = _webTx('Searching...'); }
+    resultsEl.innerHTML = `<div class="kn-empty-note">${_webTx('Searching...')}</div>`;
     try {
       const response = await fetch(`/api/knowledge/search?q=${encodeURIComponent(query)}`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not search knowledge');
-      resultsEl.innerHTML = (data.results || []).length ? data.results.map(result => `<div style="padding:8px 0;border-top:1px solid var(--border);"><strong>${escapeHtml(result.title || 'Note')}</strong><div style="font-size:12px;color:var(--muted);margin-top:3px;">${escapeHtml(result.snippet || '')}</div></div>`).join('') : '<div style="font-size:13px;color:var(--muted);">No matching knowledge found</div>';
-    } catch (error) { showToast(error.message); }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || _webTx('Could not search knowledge'));
+      const results = Array.isArray(data.results) ? data.results : [];
+      resultsEl.innerHTML = results.length ? results.map(result => `<div class="kn-search-result">
+          <div class="kn-search-result-title">${escapeHtml(result.title || 'Note')}</div>
+          <div class="kn-search-result-snippet">${escapeHtml(result.snippet || '')}</div>
+        </div>`).join('') : `<div class="kn-empty-note">${_webTx('No matching knowledge found')}</div>`;
+    } catch (error) {
+      resultsEl.innerHTML = `<div class="kn-empty-note" style="color:var(--danger);">${escapeHtml(error.message || _webTx('Could not search knowledge'))}</div>`;
+    } finally {
+      if (buttonEl) { buttonEl.disabled = false; buttonEl.textContent = _webTx('Search'); }
+    }
+  }
+
+  async function toggleKnowledgeEnabled(enabled) {
+    const ok = await saveProfileState({ knowledge: { enabled: !!enabled } });
+    if (!ok) { renderSubPage('knowledge'); _translateWebsiteUi(); return; }
+    renderSubPage('knowledge');
+    _translateWebsiteUi();
+    showToast(enabled ? _webTx('Knowledge enabled') : _webTx('Knowledge disabled'));
   }
 
   async function toggleKnowledgeItem(idx, enabled) {
-    const items = (profileState.knowledge.items || []).slice();
-    if (items[idx]) items[idx].enabled = enabled;
-    await saveProfileState({ knowledge: { items } });
+    const items = _knowledgeItems().slice();
+    if (!items[idx]) return;
+    const previous = items[idx].enabled !== false;
+    items[idx] = { ...items[idx], enabled: !!enabled };
+    const ok = await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items } });
+    if (!ok) {
+      // Revert the optimistic switch when the server did not accept the change.
+      const current = _knowledgeItems().slice();
+      if (current[idx]) current[idx] = { ...current[idx], enabled: previous };
+      profileState.knowledge.items = current;
+    }
+    renderSubPage('knowledge');
+    _translateWebsiteUi();
   }
 
   async function deleteKnowledgeItem(idx) {
-    const items = (profileState.knowledge.items || []).filter((_, i) => i !== idx);
-    await saveProfileState({ knowledge: { items } });
+    const items = _knowledgeItems().slice();
+    if (!items[idx]) return;
+    if (!window.confirm(_webTx('Delete this knowledge entry?'))) return;
+    const updated = items.filter((_, i) => i !== idx);
+    const ok = await saveProfileState({ knowledge: { enabled: profileState.knowledge.enabled !== false, items: updated } });
+    if (ok) showToast(_webTx('Knowledge deleted'));
     renderSubPage('knowledge');
+    _translateWebsiteUi();
   }
 
   function openAddWorkflowEmailModal() {
@@ -5475,13 +6026,22 @@
 
   async function selectProfileLanguage(native, en) {
     const selected = en === 'Arabic' ? 'العربية' : 'English';
+    profileState.preferences = profileState.preferences || {};
     profileState.preferences.language = selected;
+    localStorage.setItem('ethos_lang', en === 'Arabic' ? 'Arabic' : 'English');
+    localStorage.setItem('ethos_lang_explicit', '1');
+    localStorage.setItem('ethos_lang_pending', '1');
     setUILanguage(en === 'Arabic' ? 'Arabic' : 'English', { silent: true });
     renderSubPage('language');
+    _translateWebsiteUi();
     const saved = await saveProfileState({ preferences: { language: selected } });
-    if (!saved) return;
+    if (saved) localStorage.removeItem('ethos_lang_pending');
+    else _queuePreferenceSync(1500);
     renderSubPage('language');
-    showToast('Language saved: ' + native);
+    _translateWebsiteUi();
+    showToast(saved
+      ? (en === 'Arabic' ? 'تم حفظ اللغة: العربية' : 'Language saved: English')
+      : (en === 'Arabic' ? 'تم الحفظ على هذا الجهاز؛ تعذرت المزامنة مع الخادم' : 'Saved on this device; server sync failed'));
   }
 
   async function addVoiceDictWord(val) {
@@ -6188,7 +6748,7 @@
     try {
       const r = await fetch('/api/templates', { credentials: 'same-origin' }).then(x => x.json());
       const items = r.templates || [];
-      const isAr = (document.documentElement.lang || '').toLowerCase().startsWith('ar') || (localStorage.getItem('ethos_lang') || '').toLowerCase().startsWith('ar');
+      const isAr = (document.documentElement.lang || '').toLowerCase().startsWith('ar') || _localLangIsArabic();
       document.getElementById('ethos-tpl-title').textContent = isAr ? 'قوالب المهام الجاهزة بنقرة واحدة' : '1-Click Task Templates';
       grid.innerHTML = '';
       items.forEach(t => {
