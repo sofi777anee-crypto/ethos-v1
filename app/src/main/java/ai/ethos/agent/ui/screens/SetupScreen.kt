@@ -1,5 +1,6 @@
 package ai.ethos.agent.ui.screens
 
+import ai.ethos.agent.BuildConfig
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -237,7 +238,7 @@ fun SetupScreen(
             }
 
             Spacer(Modifier.height(18.dp))
-            Text(text = ethosUiText("v0.5.4 · Native Jetpack Compose client"),
+            Text(text = ethosUiText("v${BuildConfig.VERSION_NAME} · Native Jetpack Compose client"),
                 color = colors.muted,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
