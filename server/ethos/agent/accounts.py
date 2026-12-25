@@ -5,11 +5,12 @@ import hashlib
 import hmac
 from pathlib import Path
 import secrets
-from contextlib import closing
 import sqlite3
 import threading
 from typing import Any, Dict, Optional, Tuple
 import uuid
+
+from .db import managed_connection
 
 
 PLAN_QUOTAS: Dict[str, int] = {
@@ -36,7 +37,7 @@ class AccountManager:
         return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -120,7 +121,7 @@ class AccountManager:
         now = datetime.now(timezone.utc).isoformat()
         pw_hash = self._hash_password(password)
 
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             try:
                 conn.execute(
                     "INSERT INTO users (user_id, email, password_hash, plan, token_quota, tokens_used, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
@@ -145,7 +146,7 @@ class AccountManager:
 
     def login(self, email: str, password: str) -> Dict[str, Any]:
         clean_email = email.strip().lower()
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM users WHERE email = ?", (clean_email,)).fetchone()
             if not row or not self._verify_password(password, row["password_hash"]):
@@ -163,7 +164,7 @@ class AccountManager:
 
     def verify_api_key(self, raw_key: str) -> Optional[Dict[str, Any]]:
         key_hash = self._hash_api_key(raw_key.strip())
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 """
@@ -181,13 +182,13 @@ class AccountManager:
             return False
         key_hash = self._hash_api_key(raw_key.strip())
         with self._lock:
-            with closing(self._connect()) as conn:
+            with managed_connection(self._connect()) as conn:
                 cur = conn.execute("UPDATE api_keys SET revoked = 1 WHERE key_hash = ?", (key_hash,))
                 conn.commit()
                 return cur.rowcount > 0
 
     def get_account(self, user_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT user_id, email, plan, token_quota, tokens_used, created_at FROM users WHERE user_id = ?",
@@ -209,7 +210,7 @@ class AccountManager:
     def record_usage(self, user_id: str, tokens: int) -> None:
         if tokens <= 0:
             return
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 "UPDATE users SET tokens_used = tokens_used + ? WHERE user_id = ?",
                 (int(tokens), user_id),
@@ -219,7 +220,7 @@ class AccountManager:
     def update_plan(self, user_id: str, plan: str, token_quota: Optional[int] = None) -> Dict[str, Any]:
         clean_plan = plan.strip().lower()
         quota = token_quota if token_quota is not None else PLAN_QUOTAS.get(clean_plan, 100_000)
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 "UPDATE users SET plan = ?, token_quota = ? WHERE user_id = ?",
                 (clean_plan, int(quota), user_id),
@@ -238,26 +239,26 @@ class AccountManager:
             vals.append(self._hash_password(new_password))
         if updates:
             vals.append(user_id)
-            with self._connect() as conn:
+            with managed_connection(self._connect()) as conn:
                 conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE user_id = ?", vals)
                 conn.commit()
         return self.get_account(user_id) or {}
 
     def delete_account(self, user_id: str) -> bool:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute("DELETE FROM api_keys WHERE user_id = ?", (user_id,))
             cur = conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
             conn.commit()
             return cur.rowcount > 0
 
     def has_users(self) -> bool:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             row = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
             return row is not None
 
     def auth_required(self) -> bool:
         """Whether account authentication has ever been enabled for this database."""
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             row = conn.execute(
                 "SELECT 1 FROM account_settings WHERE setting_key = 'auth_required' AND setting_value = '1'"
             ).fetchone()

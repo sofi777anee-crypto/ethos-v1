@@ -8,6 +8,8 @@ import sqlite3
 import time
 from typing import Any, Dict, Optional
 
+from .db import managed_connection
+
 
 class LLMCache:
     """Caches deterministic LLM responses by (model, system_prompt, messages_tail) to cut API cost."""
@@ -21,7 +23,7 @@ class LLMCache:
         self._init_db()
 
     def _init_db(self) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with managed_connection(sqlite3.connect(self.db_path)) as conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS llm_cache ("
                 "cache_key TEXT PRIMARY KEY, model TEXT, response_json TEXT, created_at REAL)"
@@ -38,7 +40,7 @@ class LLMCache:
 
     def get(self, cache_key: str) -> Optional[Dict[str, Any]]:
         now = time.time()
-        with sqlite3.connect(self.db_path) as conn:
+        with managed_connection(sqlite3.connect(self.db_path)) as conn:
             row = conn.execute(
                 "SELECT response_json, created_at FROM llm_cache WHERE cache_key = ?",
                 (cache_key,),
@@ -55,13 +57,13 @@ class LLMCache:
             return json.loads(resp_json)
 
     def put(self, cache_key: str, model: str, response_dict: Dict[str, Any]) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with managed_connection(sqlite3.connect(self.db_path)) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO llm_cache (cache_key, model, response_json, created_at) VALUES (?, ?, ?, ?)",
                 (cache_key, model, json.dumps(response_dict, ensure_ascii=False), time.time()),
             )
 
     def stats(self) -> Dict[str, Any]:
-        with sqlite3.connect(self.db_path) as conn:
+        with managed_connection(sqlite3.connect(self.db_path)) as conn:
             count = conn.execute("SELECT COUNT(*) FROM llm_cache").fetchone()[0]
         return {"entries": count, "hits": self.hits, "misses": self.misses, "updated_at": datetime.now(timezone.utc).isoformat()}

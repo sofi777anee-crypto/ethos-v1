@@ -7,6 +7,8 @@ import re
 import sqlite3
 from typing import Any, Dict, List
 
+from .db import managed_connection
+
 
 def _tokenize(text: str) -> List[str]:
     return re.findall(r"[A-Za-z0-9_\u0600-\u06FF]{2,}", (text or "").lower())
@@ -38,7 +40,7 @@ class KnowledgeBase:
         return sqlite3.connect(str(self.db_path))
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks
@@ -58,7 +60,7 @@ class KnowledgeBase:
             if i + chunk_size >= len(text):
                 break
             i += step
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute("DELETE FROM kb_chunks WHERE doc_path = ?", (doc_path,))
             for idx, chunk in enumerate(chunks):
                 conn.execute(
@@ -89,7 +91,7 @@ class KnowledgeBase:
             prepared.append((path, pieces))
 
         chunks_count = 0
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             existing = [row[0] for row in conn.execute(
                 "SELECT DISTINCT doc_path FROM kb_chunks WHERE substr(doc_path, 1, ?) = ?",
                 (len(prefix), prefix),
@@ -131,7 +133,7 @@ class KnowledgeBase:
         path_params = (len(path_prefix), path_prefix) if path_prefix else ()
         results: List[Dict[str, Any]] = []
         seen_paths: set[str] = set()
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             if fts_query:
                 try:

@@ -10,6 +10,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .tool_cache import CrossSessionToolCache
+from .db import managed_connection
 
 
 class PersistentToolCache:
@@ -29,7 +30,7 @@ class PersistentToolCache:
         return conn
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, managed_connection(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tool_cache (
@@ -48,7 +49,7 @@ class PersistentToolCache:
             return None
         key = CrossSessionToolCache.make_key(tool_name, arguments)
         now = now_ts if now_ts is not None else time.time()
-        with self._lock, self._connect() as conn:
+        with self._lock, managed_connection(self._connect()) as conn:
             row = conn.execute(
                 "SELECT value, expires_at FROM tool_cache WHERE cache_key = ?",
                 (key,),
@@ -75,7 +76,7 @@ class PersistentToolCache:
         key = CrossSessionToolCache.make_key(tool_name, arguments)
         now = now_ts if now_ts is not None else time.time()
         exp = now + (float(ttl) if ttl is not None else self.default_ttl)
-        with self._lock, self._connect() as conn:
+        with self._lock, managed_connection(self._connect()) as conn:
             conn.execute(
                 """
                 INSERT INTO tool_cache(cache_key, tool_name, value, expires_at, updated_at)
@@ -149,7 +150,7 @@ class SemanticQueryCache:
         return conn
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, managed_connection(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS semantic_qa_cache (
@@ -178,7 +179,7 @@ class SemanticQueryCache:
             return None
         q_hash = hashlib.sha256(f"{model}:{norm}".encode("utf-8")).hexdigest()
         now = now_ts if now_ts is not None else time.time()
-        with self._lock, self._connect() as conn:
+        with self._lock, managed_connection(self._connect()) as conn:
             exact = conn.execute(
                 "SELECT response_text, expires_at FROM semantic_qa_cache WHERE query_hash = ?",
                 (q_hash,),
@@ -224,7 +225,7 @@ class SemanticQueryCache:
         q_hash = hashlib.sha256(f"{model}:{norm}".encode("utf-8")).hexdigest()
         now = now_ts if now_ts is not None else time.time()
         exp = now + (float(ttl) if ttl is not None else self.default_ttl)
-        with self._lock, self._connect() as conn:
+        with self._lock, managed_connection(self._connect()) as conn:
             conn.execute(
                 """
                 INSERT INTO semantic_qa_cache(query_hash, model, query_text, features_json, response_text, expires_at, updated_at)

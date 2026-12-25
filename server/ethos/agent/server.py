@@ -18,6 +18,7 @@ from .policy import redact_secrets
 from .backends import SystemDeviceManager
 from .gateway import MessagingWebhookBridge
 from .integrations import EmailGateway
+from .db import managed_connection
 import re
 import shutil
 import mimetypes
@@ -2273,7 +2274,7 @@ def create_http_server(
             if self.path == "/api/cache/clear":
                 import sqlite3 as _sql
                 with target_lock:
-                    with _sql.connect(target_agent.llm_cache.db_path) as conn:
+                    with managed_connection(_sql.connect(target_agent.llm_cache.db_path)) as conn:
                         conn.execute("DELETE FROM llm_cache")
                         conn.commit()
                     target_agent.llm_cache.hits = 0

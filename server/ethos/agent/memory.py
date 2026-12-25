@@ -8,6 +8,8 @@ import sqlite3
 from typing import Any, Dict, List, Optional
 import uuid
 
+from .db import managed_connection
+
 
 @dataclass
 class Message:
@@ -149,7 +151,7 @@ class SessionStore:
         return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """
@@ -196,7 +198,7 @@ class SessionStore:
     def new_session(self, title: str = "") -> str:
         sid = uuid.uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 "INSERT INTO sessions (session_id, created_at, title) VALUES (?, ?, ?)",
                 (sid, now, title),
@@ -207,7 +209,7 @@ class SessionStore:
     def log_message(self, session_id: str, message: Message) -> None:
         if not message.content or not message.content.strip():
             return
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 "INSERT INTO session_messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
                 (session_id, message.role, message.content, message.timestamp),
@@ -222,7 +224,7 @@ class SessionStore:
         q = query.strip()
         if not q:
             return []
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             try:
                 rows = conn.execute(
@@ -280,7 +282,7 @@ class SessionStore:
         return {"query": query, "recalled_count": len(selected), "used_chars": used, "items": selected}
 
     def get_session_meta(self, session_id: str) -> Dict[str, Any]:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT session_id, created_at, title, title_source, pinned, starred, archived, project_name FROM sessions WHERE session_id = ?",
@@ -291,7 +293,7 @@ class SessionStore:
             }
 
     def list_sessions(self, include_archived: bool = False) -> List[Dict[str, Any]]:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             # Upgrade legacy sessions created with the placeholder title. This
             # also repairs sessions made before titles were derived from the
@@ -333,7 +335,7 @@ class SessionStore:
         title = " ".join(str(content or "").split()).strip()[:120]
         if not title:
             return self.get_session_meta(session_id)
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 """UPDATE sessions SET title = ?
                    WHERE session_id = ? AND COALESCE(title_source, 'auto') != 'user'
@@ -348,7 +350,7 @@ class SessionStore:
         clean = " ".join(str(title or "").split()).strip()[:120]
         if not clean:
             return self.get_session_meta(session_id)
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute(
                 """UPDATE sessions SET title = ?, title_source = 'auto'
                    WHERE session_id = ? AND COALESCE(title_source, 'auto') != 'user'""",
@@ -386,13 +388,13 @@ class SessionStore:
             vals.append(project_name.strip())
         if updates:
             vals.append(session_id)
-            with self._connect() as conn:
+            with managed_connection(self._connect()) as conn:
                 conn.execute(f"UPDATE sessions SET {', '.join(updates)} WHERE session_id = ?", vals)
                 conn.commit()
         return self.get_session_meta(session_id)
 
     def delete_session(self, session_id: str) -> bool:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute("DELETE FROM session_messages_fts WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM session_messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM turn_presentations WHERE session_id = ?", (session_id,))
@@ -401,7 +403,7 @@ class SessionStore:
             return cur.rowcount > 0
 
     def get_collaborators(self, session_id: str) -> List[Dict[str, str]]:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             row = conn.execute(
                 "SELECT collaborators FROM sessions WHERE session_id = ?",
                 (session_id,),
@@ -421,7 +423,7 @@ class SessionStore:
         collabs = self.get_collaborators(session_id)
         if not any(c.get("email") == clean_email for c in collabs):
             collabs.append({"email": clean_email, "role": role.strip() or "Editor"})
-            with self._connect() as conn:
+            with managed_connection(self._connect()) as conn:
                 conn.execute(
                     "UPDATE sessions SET collaborators = ? WHERE session_id = ?",
                     (json.dumps(collabs, ensure_ascii=False), session_id),
@@ -430,17 +432,17 @@ class SessionStore:
         return collabs
 
     def save_presentation(self, session_id: str, timestamp: str, ui: Dict[str, Any]) -> None:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.execute("INSERT OR REPLACE INTO turn_presentations VALUES (?, ?, ?)",
                          (session_id, timestamp, json.dumps(ui, ensure_ascii=False)))
 
     def get_presentations(self, session_id: str) -> Dict[str, Any]:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             return {timestamp: json.loads(ui) for timestamp, ui in conn.execute(
                 "SELECT timestamp, ui_json FROM turn_presentations WHERE session_id = ?", (session_id,))}
 
     def get_session_messages(self, session_id: str) -> List[Dict[str, Any]]:
-        with self._connect() as conn:
+        with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT role, content, timestamp FROM session_messages WHERE session_id = ? ORDER BY id ASC",
