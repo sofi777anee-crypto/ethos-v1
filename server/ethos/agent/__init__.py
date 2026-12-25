@@ -21,6 +21,7 @@ from .search import ParallelDeepSearch
 from .profiles import CredentialPool, ProfileManager
 from .project_memory import ProjectMemoryStore
 from .server import create_http_server
+from .site_verifier import verify_site
 from .skills import SkillManager
 from .telemetry import SessionTelemetry
 from .tenant import SlidingWindowRateLimiter, TenantManager
@@ -76,4 +77,5 @@ __all__ = [
     "GameSandboxManager",
     "VideoTimelineManager",
     "WebAppHostManager",
+    "verify_site",
 ]

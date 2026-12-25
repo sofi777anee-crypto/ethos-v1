@@ -10,19 +10,46 @@ from typing import Any, Dict, List
 
 _PAIRED_TAGS = ("script", "style", "div", "table", "section", "main", "form")
 _REGEX_PREV_CHARS = frozenset("=(,[!&|?:;{}\n")
+_SCRIPT_TAG_RE = re.compile(r"<script(?P<attrs>\s[^>]*)?>(?P<body>.*?)</script\s*>", flags=re.IGNORECASE | re.DOTALL)
+_SCRIPT_TYPE_RE = re.compile(r"""\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""", flags=re.IGNORECASE)
+_JS_MIME_TYPES = frozenset({
+    "",
+    "text/javascript",
+    "application/javascript",
+    "application/ecmascript",
+    "text/ecmascript",
+})
 
 
-def _check_js_delimiters(code: str) -> List[str]:
+def _script_type(attrs: str) -> str:
+    match = _SCRIPT_TYPE_RE.search(attrs or "")
+    if not match:
+        return ""
+    return next((group.strip().lower() for group in match.groups() if group is not None), "")
+
+
+def _check_js_delimiters(code: str, module: bool = False) -> List[str]:
     node_bin = shutil.which("node")
     if node_bin:
+        suffix = ".mjs" if module else ".js"
         try:
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".js", encoding="utf-8", delete=True) as tf:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=suffix, encoding="utf-8", delete=True) as tf:
                 tf.write(code)
                 tf.flush()
-                proc = subprocess.run([node_bin, "--check", tf.name], capture_output=True, text=True, timeout=5)
+                cmd = [node_bin, "--check", tf.name]
+                if not module:
+                    # Modern Node auto-detects ESM syntax inside .js files, which
+                    # hides browser errors for classic <script> tags using import/export.
+                    cmd = [node_bin, "--no-experimental-detect-module", "--check", tf.name]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                if not module and proc.returncode != 0 and re.search(
+                    r"bad option|unknown option", (proc.stderr or "") + (proc.stdout or ""), flags=re.IGNORECASE
+                ):
+                    proc = subprocess.run([node_bin, "--check", tf.name], capture_output=True, text=True, timeout=5)
             if proc.returncode == 0:
                 return []
-            err_line = (proc.stderr or proc.stdout or "JS syntax error").strip().splitlines()[0]
+            lines = [line.strip() for line in (proc.stderr or proc.stdout or "").splitlines() if line.strip()]
+            err_line = next((line for line in lines if "Error" in line), lines[0] if lines else "JS syntax error")
             return [f"JS SyntaxError: {err_line[:180]}"]
         except Exception:
             pass
@@ -131,13 +158,12 @@ def _check_css_braces(css: str) -> List[str]:
     return []
 
 
-def verify_ui_file(path: Path) -> Dict[str, Any]:
-    """Validates HTML, CSS, or JS files for structural syntax errors before delivery."""
-    p = Path(path)
-    if not p.is_file():
-        return {"ok": True, "errors": []}
-    ext = p.suffix.lower()
-    text = p.read_text(encoding="utf-8", errors="replace")
+def verify_ui_content(text: str, ext: str, module: bool = False) -> List[str]:
+    """Validates in-memory HTML, CSS, or JS content for structural syntax errors."""
+    ext = (ext or "").lower()
+    if ext and not ext.startswith("."):
+        ext = "." + ext
+    text = text or ""
     errors: List[str] = []
 
     if ext in (".html", ".htm"):
@@ -151,13 +177,30 @@ def verify_ui_file(path: Path) -> Dict[str, Any]:
             closes = len(re.findall(rf"</{tag}\s*>", low))
             if opens != closes:
                 errors.append(f"Mismatched <{tag}> tags (open={opens}, close={closes})")
-        for m in re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", text, flags=re.IGNORECASE | re.DOTALL):
-            errors.extend(_check_js_delimiters(m.group(1)))
-        for m in re.finditer(r"<style[^>]*>(.*?)</style>", text, flags=re.IGNORECASE | re.DOTALL):
-            errors.extend(_check_css_braces(m.group(1)))
-    elif ext == ".js":
-        errors.extend(_check_js_delimiters(text))
+        for match in _SCRIPT_TAG_RE.finditer(text):
+            attrs = match.group("attrs") or ""
+            if re.search(r"\bsrc\s*=", attrs, flags=re.IGNORECASE):
+                continue
+            script_type = _script_type(attrs)
+            if script_type == "module":
+                errors.extend(_check_js_delimiters(match.group("body"), module=True))
+            elif script_type in _JS_MIME_TYPES:
+                errors.extend(_check_js_delimiters(match.group("body")))
+        for match in re.finditer(r"<style[^>]*>(.*?)</style>", text, flags=re.IGNORECASE | re.DOTALL):
+            errors.extend(_check_css_braces(match.group(1)))
+    elif ext in (".js", ".mjs"):
+        errors.extend(_check_js_delimiters(text, module=module or ext == ".mjs"))
     elif ext == ".css":
         errors.extend(_check_css_braces(text))
+    return errors
 
+
+def verify_ui_file(path: Path) -> Dict[str, Any]:
+    """Validates HTML, CSS, or JS files for structural syntax errors before delivery."""
+    p = Path(path)
+    if not p.is_file():
+        return {"ok": True, "errors": []}
+    ext = p.suffix.lower()
+    text = p.read_text(encoding="utf-8", errors="replace")
+    errors = verify_ui_content(text, ext)
     return {"ok": len(errors) == 0, "errors": errors, "path": str(p)}

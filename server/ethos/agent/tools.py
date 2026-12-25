@@ -41,6 +41,7 @@ from .policy import ToolPolicy, redact_secrets
 from .scratchpad import SpillManager
 from .search import ParallelDeepSearch
 from .security import SecurityGuard
+from .site_verifier import verify_site
 from .rl_export import TrajectoryStore
 from .self_improve import SelfImprover
 from .snapshots import SnapshotManager
@@ -161,7 +162,7 @@ class ToolRegistry:
         # Research signals take precedence over incidental mentions of Python or CSV;
         # explicit output format signals distinguish report and table jobs.
         if any(k in text for k in ("موقع", "انشر", "نشر", "رابط عام", "website", "landing page", "portfolio", "publish", "deploy", "index.html")):
-            names = ("run_linux_command", "write_workspace_file", "read_workspace_file", "verify_work", "webapp_publish", "webapp_list", "public_preview_start", "public_preview_list", "public_preview_stop")
+            names = ("run_linux_command", "write_workspace_file", "read_workspace_file", "verify_work", "webapp_publish", "webapp_verify", "webapp_list", "public_preview_start", "public_preview_list", "public_preview_stop")
         elif any(k in text for k in groups["research"]):
             names = ("web_search", "browse_url", "write_workspace_file", "read_workspace_file")
         elif any(k in text for k in groups["coding"]):
@@ -760,11 +761,45 @@ def create_default_registry(
             return json.dumps(public_previews.stop(preview_id), ensure_ascii=False)
 
     if webapp_host is not None:
+        def _verification_failure_message(verification: Dict[str, Any]) -> str:
+            errors = verification.get("errors", [])
+            samples = "; ".join(
+                f"{e.get('code', 'error')} [{e.get('path', '')}]: {str(e.get('message', ''))[:140]}"
+                for e in errors[:6]
+            )
+            more = "" if len(errors) <= 6 else f" (+{len(errors) - 6} أخطاء أخرى)"
+            return (
+                f"فشل التحقق الفعلي من الموقع ({len(errors)} خطأ): {samples}{more}. "
+                "أصلح الملفات في مساحة العمل ثم أعد النشر عبر webapp_publish، ولا تعرض الموقع للمستخدم كمكتمل قبل نجاح webapp_verify."
+            )
+
         @registry.register
         def webapp_publish(slug: str, title: str = "", html_content: str = "", source_dir: str = "") -> str:
-            """Publishes a live web project to /apps/<slug>/ with an isolated local SQLite database. Preferred for websites: build a multi-file project in workspace (index.html, css/, js/, assets/) and pass source_dir='projects/<slug>'. html_content is only for an explicitly requested single-file page."""
+            """Publishes a live web project to /apps/<slug>/ with an isolated local SQLite database. Runs real HTTP verification (pages, links, assets, CSS, JS, DOM wiring) and returns site_verification_failed with concrete errors when broken. Preferred for websites: build a multi-file project in workspace (index.html, css/, js/, assets/) and pass source_dir='projects/<slug>'. html_content is only for an explicitly requested single-file page."""
             files = {"index.html": html_content} if (html_content and html_content.strip()) else None
             res = webapp_host.publish_app(slug=slug, title=title or slug, files=files, source_dir=source_dir)
+            verification = verify_site(webapp_host, res.get("slug") or slug, webapp_host.data_dir / "verification")
+            if not verification.get("ok"):
+                return json.dumps({
+                    "error": "site_verification_failed",
+                    "slug": res.get("slug", slug),
+                    "message": _verification_failure_message(verification),
+                    "verification": verification,
+                }, ensure_ascii=False)
+            res["verification"] = verification
+            res["verified"] = True
+            return json.dumps(res, ensure_ascii=False)
+
+        @registry.register
+        def webapp_verify(slug: str) -> str:
+            """Runs real HTTP and behaviour verification on a hosted site: crawls all pages, checks CSS/JS/image/font references, JS syntax, DOM id wiring, forms/buttons/events, and renders with Playwright when available. Use it after fixes and before telling the user the site is ready."""
+            res = verify_site(webapp_host, slug, webapp_host.data_dir / "verification")
+            if res.get("error"):
+                return json.dumps({
+                    "error": res["error"],
+                    "message": (res.get("errors") or [{}])[0].get("message", res["error"]),
+                    "verification": res,
+                }, ensure_ascii=False)
             return json.dumps(res, ensure_ascii=False)
 
         @registry.register

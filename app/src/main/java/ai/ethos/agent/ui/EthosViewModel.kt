@@ -1308,7 +1308,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         val labels = mapOf(
             "write_workspace_file" to "Write file", "read_workspace_file" to "Read file",
             "run_linux_command" to "Run command", "run_python_code" to "Run Python",
-            "webapp_publish" to "Publish preview", "verify_work" to "Verify work",
+            "webapp_publish" to "Publish preview", "webapp_verify" to "Verify site",
+            "verify_work" to "Verify work",
             "deliver_file" to "Deliver file", "web_search" to "Search the web",
             "browse_url" to "Browse page", "browser_open" to "Open page",
         )

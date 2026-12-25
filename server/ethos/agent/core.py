@@ -96,9 +96,9 @@ def classify_user_intent(text: str) -> Dict[str, Any]:
     if any(k in t for k in ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "vimeo.com", "فيديو", "يوتيوب", "video", "audio", "transcribe")):
         return {"intent": "research_and_media", "fast_path": False, "hint": "Extract/transcribe media accurately and summarize key points."}
     if _is_website_project_request(t):
-        hint = "Build a real multi-file website project (index.html + separate CSS/JS/assets) in workspace, then publish via webapp_publish source_dir and verify files."
+        hint = "Build a real multi-file website project (index.html + separate CSS/JS/assets) in workspace, then publish via webapp_publish source_dir and verify via webapp_verify."
         if _requests_single_file_site(t):
-            hint = "The user explicitly requested a single-file page; inline CSS/JS in one HTML file is allowed."
+            hint = "The user explicitly requested a single-file page; inline CSS/JS in one HTML file is allowed, then verify via webapp_verify."
         return {"intent": "code_and_files", "fast_path": False, "hint": hint}
     if any(k in t for k in (".py", ".js", ".html", ".json", ".csv", ".pdf", "code", "build", "create", "write", "run", "app", "deploy", "backup", "sandbox", "كود", "ملف", "شغل", "انشئ", "أنشئ", "اصنع", "تطبيق", "موقع", "نسخ", "البيئة", "مساحة العمل", "مساحة التخزين", "المساحة المتاحة", "الموارد المتاحة", "linux", "docker", "systemd", "nginx", "server", "sql", "sqlite", "excel", "xlsx", "pptx", "slides", "email", "skill", "برمج", "خادم", "قاعدة", "أرسل", "ارسل", "ارسم", "صورة", "شعار", "انشر")):
         return {"intent": "code_and_files", "fast_path": False, "hint": "Execute tools, verify modified files, and deliver concrete outputs."}
@@ -656,7 +656,7 @@ class GeneralAIAgent:
                 )
             else:
                 extra_blocks.append(
-                    "<website_project_policy>هذا طلب إنشاء موقع: ابنِ مشروعاً متعدد الملفات في مجلد واحد داخل مساحة العمل (مثل projects/&lt;slug&gt;/) بملفات منفصلة: index.html للبنية، css/styles.css للتنسيق، js/app.js للتفاعل، ومجلد assets/ للصور والأصول عند الحاجة، مع مسارات نسبية صحيحة بين الملفات. اكتب كل ملف باستخدام write_workspace_file ثم انشر عبر webapp_publish(source_dir='projects/&lt;slug&gt;'). لا تستخدم html_content لنشر موقع كامل من ملف واحد ولا تكتفِ بوصف الخطة.</website_project_policy>"
+                    "<website_project_policy>هذا طلب إنشاء موقع: ابنِ مشروعاً متعدد الملفات في مجلد واحد داخل مساحة العمل (مثل projects/&lt;slug&gt;/) بملفات منفصلة: index.html للبنية، css/styles.css للتنسيق، js/app.js للتفاعل، ومجلد assets/ للصور والأصول عند الحاجة، مع مسارات نسبية صحيحة بين الملفات. اكتب كل ملف باستخدام write_workspace_file ثم انشر عبر webapp_publish(source_dir='projects/&lt;slug&gt;'). لا تستخدم html_content لنشر موقع كامل من ملف واحد ولا تكتفِ بوصف الخطة. بعد النشر يُشغّل webapp_publish تحققاً فعلياً (HTTP + فحص الروابط والأصول وJS وربط DOM)؛ إن فشل (site_verification_failed) فأصلح الأخطاء في verification.errors وأعد النشر، ولا تسلّم الموقع قبل ok=true، ويمكنك إعادة الفحص عبر webapp_verify(slug).</website_project_policy>"
                 )
         if profile_block:
             extra_blocks.append(profile_block)
