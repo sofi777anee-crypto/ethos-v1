@@ -26,6 +26,25 @@ def _auto_default_model() -> str:
     return "gemini-2.5-flash"
 
 
+def _opt_float_env(name: str) -> float | None:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _opt_int_env(name: str) -> int | None:
+    raw = (os.getenv(name) or "").strip()
+    if not raw or not raw.isdigit():
+        return None
+    value = int(raw)
+    return value if value > 0 else None
+
+
 @dataclass
 class AgentConfig:
     """Central configuration for the AI Agent."""
@@ -82,6 +101,9 @@ class AgentConfig:
     )
     max_reflection_rounds: int = 2
     auto_checkpoint: bool = True
+    task_budget_seconds: float | None = field(default_factory=lambda: _opt_float_env("AGENT_TASK_BUDGET_SECONDS"))
+    max_task_tool_calls: int | None = field(default_factory=lambda: _opt_int_env("AGENT_TASK_MAX_TOOL_CALLS"))
+    max_task_cost_usd: float | None = field(default_factory=lambda: _opt_float_env("AGENT_TASK_MAX_COST_USD"))
     enable_cache: bool = field(default_factory=lambda: os.getenv("AGENT_ENABLE_CACHE", "").lower() in ("1", "true", "yes"))
     auto_docker_sandbox: bool | None = field(
         default_factory=lambda: (

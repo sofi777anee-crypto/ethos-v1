@@ -32,6 +32,24 @@ jobs:
           PYTHONPATH: server/ethos
         run: python -W error::ResourceWarning -m unittest discover -s server/tests -v
 
+      - name: Run evaluation suite and reject regressions
+        env:
+          PYTHONPATH: server/ethos
+        run: |
+          python -W error::ResourceWarning -m agent.eval_harness \
+            --suite default \
+            --baseline server/eval_baselines/default.json \
+            --output-dir .eval_results
+
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ethos-eval-report
+          path: .eval_results/latest.html
+          if-no-files-found: ignore
+          retention-days: 14
+
   build-debug:
     name: Build debug APK
     runs-on: ubuntu-latest

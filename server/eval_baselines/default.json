@@ -1,0 +1,49 @@
+{
+  "schema": "ethos_eval_baseline_v1",
+  "suite": "default",
+  "saved_at": "2026-12-25T18:52:35.609794+00:00",
+  "accuracy_pct": 100.0,
+  "pass_rate_pct": 100.0,
+  "passed": 5,
+  "total": 5,
+  "avg_latency_ms": 692.26,
+  "total_cost_usd": 0.0,
+  "total_tool_calls": 15,
+  "results": [
+    {
+      "name": "multi_file_website_publish",
+      "category": "website",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "syntax_fix_with_gate_retry",
+      "category": "code",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "local_knowledge_search",
+      "category": "search",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "planner_failure_recovery",
+      "category": "planning",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "persistent_memory_write",
+      "category": "memory",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    }
+  ]
+}

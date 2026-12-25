@@ -34,7 +34,7 @@ from typing import Any, Dict, Iterable, Optional
 
 from .core import GeneralAIAgent
 from .cron import CronWorker
-from .site_verifier import verify_site
+from .delivery_gate import verify_hosted_site
 from .tenant import SlidingWindowRateLimiter, TenantManager
 
 
@@ -2099,7 +2099,7 @@ def create_http_server(
                             source_dir=str(body.get("source_dir") or ""),
                         )
                     try:
-                        res["verification"] = verify_site(target_agent.webapp_host, res.get("slug") or slug)
+                        res["verification"] = verify_hosted_site(target_agent.webapp_host, res.get("slug") or slug)
                     except Exception as exc:
                         res["verification"] = {
                             "ok": False,

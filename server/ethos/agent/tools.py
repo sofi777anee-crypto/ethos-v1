@@ -41,6 +41,7 @@ from .policy import ToolPolicy, redact_secrets
 from .scratchpad import SpillManager
 from .search import ParallelDeepSearch
 from .security import SecurityGuard
+from .delivery_gate import verify_hosted_site, verify_path, verify_paths
 from .site_verifier import verify_site
 from .rl_export import TrajectoryStore
 from .self_improve import SelfImprover
@@ -189,6 +190,17 @@ class ToolRegistry:
         names = tuple(dict.fromkeys((*names, "deliver_file")))
         if re.search(r"\b(?:صورة|صور|ارسم|أرسم|رسم|رسمة|رسومات|شعار|image|images|logo|illustration|svg)\b", text):
             names = tuple(dict.fromkeys((*names, "write_workspace_file", "run_python_code", "canvas_create", "canvas_add_element", "canvas_export")))
+        # Every task can plan explicitly, verify deliverables and run the mandatory gate.
+        names = tuple(dict.fromkeys((
+            *names,
+            "verify_work",
+            "verify_deliverable",
+            "plan_create",
+            "plan_update_step",
+            "plan_replan",
+            "plan_set_budget",
+            "plan_view",
+        )))
         scoped = ToolRegistry(policy=self.policy, spill_manager=self.spill_manager)
         scoped._tools = {name: self._tools[name] for name in names if name in self._tools}
         return scoped
@@ -437,15 +449,34 @@ def create_default_registry(
 
     @registry.register
     def deliver_file(path: str, caption: str = "") -> str:
-        """Prepares any workspace file (PDF, CSV, PNG, ZIP, DOCX, code, etc.) for direct user download/delivery."""
+        """Prepares any workspace file (PDF, CSV, PNG, ZIP, DOCX, code, etc.) for direct user download/delivery. Runs the mandatory delivery gate first and refuses broken files."""
         target = _safe_path(path)
         if not target.is_file():
             return json.dumps({"error": f"File not found: {path}"}, ensure_ascii=False)
         rel = str(target.relative_to(workspace_dir))
+        gate = verify_path(rel, workspace_dir)
+        if not gate.get("ok"):
+            errors = gate.get("errors", [])
+            summary = "; ".join(
+                f"{e.get('code', 'error')}: {str(e.get('message', ''))[:180]}" for e in errors[:5]
+            )
+            return json.dumps(
+                {
+                    "error": "delivery_verification_failed",
+                    "message": (
+                        f"تعذر تجهيز الملف {rel} لأن بوابة التحقق رفضته ({len(errors)} خطأ): {summary}. "
+                        "أصلح الملف ثم أعد المحاولة."
+                    ),
+                    "path": rel,
+                    "verification": gate,
+                },
+                ensure_ascii=False,
+            )
         mime, _ = mimetypes.guess_type(target.name)
         return json.dumps(
             {
                 "status": "ready",
+                "verified": True,
                 "file_name": target.name,
                 "path": rel,
                 "size": target.stat().st_size,
@@ -453,9 +484,21 @@ def create_default_registry(
                 "caption": caption,
                 "download_url": f"/api/files/download?name={urllib.parse.quote(rel)}",
                 "preview_url": f"/api/files/preview?name={urllib.parse.quote(rel)}" if (mime or "").startswith("image/") else "",
+                "verification": {
+                    "ok": True,
+                    "kind": gate.get("kind", ""),
+                    "warnings": gate.get("warnings", []),
+                },
             },
             ensure_ascii=False,
         )
+
+    @registry.register
+    def verify_deliverable(path: str = "", verify_command: str = "", run_tests: bool = False) -> str:
+        """Runs the unified delivery verification gate on a workspace file or website project folder (HTML/CSS/JS, source code, PDF/DOCX/XLSX/PPTX, images, CSV/data structure, archives) before delivery."""
+        target = (path or ".").strip() or "."
+        res = verify_path(target, workspace_dir, run_tests=run_tests, verify_command=verify_command)
+        return json.dumps(res, ensure_ascii=False)
 
     @registry.register
     def run_python_code(code: str) -> str:
@@ -778,7 +821,7 @@ def create_default_registry(
             """Publishes a live web project to /apps/<slug>/ with an isolated local SQLite database. Runs real HTTP verification (pages, links, assets, CSS, JS, DOM wiring) and returns site_verification_failed with concrete errors when broken. Preferred for websites: build a multi-file project in workspace (index.html, css/, js/, assets/) and pass source_dir='projects/<slug>'. html_content is only for an explicitly requested single-file page."""
             files = {"index.html": html_content} if (html_content and html_content.strip()) else None
             res = webapp_host.publish_app(slug=slug, title=title or slug, files=files, source_dir=source_dir)
-            verification = verify_site(webapp_host, res.get("slug") or slug, webapp_host.data_dir / "verification")
+            verification = verify_hosted_site(webapp_host, res.get("slug") or slug, webapp_host.data_dir / "verification")
             if not verification.get("ok"):
                 return json.dumps({
                     "error": "site_verification_failed",
@@ -793,7 +836,7 @@ def create_default_registry(
         @registry.register
         def webapp_verify(slug: str) -> str:
             """Runs real HTTP and behaviour verification on a hosted site: crawls all pages, checks CSS/JS/image/font references, JS syntax, DOM id wiring, forms/buttons/events, and renders with Playwright when available. Use it after fixes and before telling the user the site is ready."""
-            res = verify_site(webapp_host, slug, webapp_host.data_dir / "verification")
+            res = verify_hosted_site(webapp_host, slug, webapp_host.data_dir / "verification")
             if res.get("error"):
                 return json.dumps({
                     "error": res["error"],
@@ -1139,20 +1182,60 @@ def create_default_registry(
 
     if planner is not None:
         @registry.register
-        def plan_create(goal: str, steps_json: str) -> str:
-            """Creates a structured multi-step execution plan (todo.md). steps_json must be a JSON array of step strings."""
+        def plan_create(
+            goal: str,
+            steps_json: str,
+            budget_seconds: float = 0,
+            max_tool_calls: int = 0,
+            max_cost_usd: float = 0.0,
+        ) -> str:
+            """Creates a structured multi-step execution plan persisted to plan.json and todo.md. steps_json must be a JSON array of step strings or {"title", "depends_on"} objects. Optional budget_seconds/max_tool_calls/max_cost_usd cap the whole task."""
             steps = json.loads(steps_json) if isinstance(steps_json, str) else steps_json
-            return json.dumps(planner.create_plan(goal=goal, steps=steps), ensure_ascii=False)
+            return json.dumps(
+                planner.create_plan(
+                    goal=goal,
+                    steps=steps,
+                    budget_seconds=budget_seconds or None,
+                    max_tool_calls=max_tool_calls or None,
+                    max_cost_usd=max_cost_usd or None,
+                ),
+                ensure_ascii=False,
+            )
 
         @registry.register
         def plan_update_step(step_id: int, status: str, notes: str = "") -> str:
-            """Updates a plan step status ('pending', 'in_progress', 'completed', 'failed') and advances todo.md."""
+            """Updates a plan step status ('pending', 'in_progress', 'completed', 'failed', 'blocked') with dependency enforcement and advances todo.md."""
             return json.dumps(planner.update_step(step_id=step_id, status=status, notes=notes), ensure_ascii=False)
 
         @registry.register
+        def plan_replan(reason: str = "", remaining_steps_json: str = "") -> str:
+            """Re-plans after a failed step or repeated tool error, preserving completed steps. remaining_steps_json optionally supplies replacement steps (JSON array)."""
+            remaining = None
+            if isinstance(remaining_steps_json, str) and remaining_steps_json.strip():
+                remaining = json.loads(remaining_steps_json)
+            return json.dumps(planner.replan(reason=reason, remaining_steps=remaining), ensure_ascii=False)
+
+        @registry.register
+        def plan_set_budget(
+            max_seconds: float = 0,
+            max_tool_calls: int = 0,
+            max_cost_usd: float = 0.0,
+        ) -> str:
+            """Sets time/tool-call/cost budgets for the active plan."""
+            budget = planner.configure_budget(
+                max_seconds=max_seconds or None,
+                max_tool_calls=max_tool_calls or None,
+                max_cost_usd=max_cost_usd or None,
+            )
+            return json.dumps({"budget": budget, "plan": planner.get_plan_summary()}, ensure_ascii=False)
+
+        @registry.register
         def plan_view() -> str:
-            """Returns the current structured execution plan and step statuses."""
-            return json.dumps(planner.get_plan(), ensure_ascii=False)
+            """Returns the current structured execution plan, phase, revision, progress and step statuses."""
+            summary = planner.get_plan_summary()
+            if not summary:
+                return json.dumps({"goal": "", "steps": []}, ensure_ascii=False)
+            return json.dumps(summary, ensure_ascii=False)
 
     if parallel_subagent_runner is not None:
         @registry.register

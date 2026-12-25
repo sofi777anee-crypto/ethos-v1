@@ -13,3 +13,6 @@ captures/
 *.jks
 __pycache__/
 *.pyc
+
+# Agent evaluation run artifacts
+.eval_results/

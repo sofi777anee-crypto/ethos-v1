@@ -55,9 +55,9 @@ from .skills import SkillManager
 from .telemetry import SessionTelemetry
 from .persistent_cache import PersistentToolCache, SemanticQueryCache
 from .tool_cache import CrossSessionToolCache
-from .quality_gate import inspect_markdown_quality, inspect_python_quality, polish_final_output
+from .quality_gate import polish_final_output
 from .slash_commands import execute_instant_slash_command, parse_slash_command
-from .ui_verifier import verify_ui_file
+from .delivery_gate import verify_path
 from .tools import ToolRegistry, create_default_registry
 
 _READ_ONLY_TOOLS = frozenset({
@@ -601,6 +601,12 @@ class GeneralAIAgent:
                 fast_blocks.append(profile_block)
             if knowledge_block:
                 fast_blocks.append(knowledge_block)
+            try:
+                plan_block = self.planner.prompt_block()
+                if plan_block:
+                    fast_blocks.append(plan_block)
+            except Exception:
+                pass
             return base + "\n\n" + "\n\n".join(fast_blocks)
 
         def _run_cascade() -> Dict[str, Any]:
@@ -672,6 +678,12 @@ class GeneralAIAgent:
         # is already open. Inject only relevant enabled entries into this turn.
         if knowledge_block:
             extra_blocks.append(knowledge_block)
+        try:
+            plan_block = self.planner.prompt_block()
+            if plan_block:
+                extra_blocks.append(plan_block)
+        except Exception:
+            pass
 
         return base + "\n\n" + "\n\n".join(extra_blocks)
 
@@ -751,6 +763,10 @@ class GeneralAIAgent:
             )
         if "plan" in payload and isinstance(payload["plan"], dict) and payload["plan"].get("steps"):
             self.planner._save(payload["plan"])
+        try:
+            self.planner.reset_observations()
+        except Exception:
+            pass
         self.event_bus.emit("checkpoint_loaded", session_id=self.session_id)
 
     def resume_latest_checkpoint(self) -> bool:
@@ -1125,7 +1141,7 @@ class GeneralAIAgent:
             pass
 
     def verify_turn_modified_files(self) -> List[str]:
-        """Verifies syntax & integrity of files created/edited during the current turn."""
+        """Runs the mandatory unified delivery gate on every file created/edited this turn."""
         issues: List[str] = []
         ws = self.config.workspace_dir.resolve()
         for rel in list(dict.fromkeys(getattr(self, "_turn_modified_files", []) or [])):
@@ -1137,25 +1153,36 @@ class GeneralAIAgent:
                 if p.stat().st_size == 0:
                     issues.append(f"{rel}: file is empty")
                     continue
-                suf = p.suffix.lower()
-                if suf == ".py":
-                    for qi in inspect_python_quality(p):
-                        issues.append(f"{rel}: {qi}")
-                elif suf == ".md":
-                    for mi in inspect_markdown_quality(p):
-                        issues.append(f"{rel}: {mi}")
-                elif suf == ".json":
-                    json.loads(p.read_text(encoding="utf-8", errors="replace"))
-                elif suf in (".html", ".htm", ".css", ".js"):
-                    ui_res = verify_ui_file(p)
-                    if not ui_res.get("ok", True):
-                        for ue in ui_res.get("errors", []):
-                            issues.append(f"{rel}: {ue}")
-            except SyntaxError as exc:
-                issues.append(f"{rel}: Python SyntaxError line {exc.lineno}: {exc.msg}")
+                gate = verify_path(p.relative_to(ws), ws)
+                for err in gate.get("errors", []):
+                    msg = str(err.get("message") or err.get("code") or "verification error")
+                    if not msg.startswith(str(rel)):
+                        msg = f"{rel}: {msg}"
+                    issues.append(msg)
             except Exception as exc:
                 issues.append(f"{rel}: {str(exc)[:180]}")
         return issues
+
+    def verify_delivery_files(self, paths: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Returns the full unified delivery-gate report for modified or given files."""
+        targets = list(paths or getattr(self, "_turn_modified_files", []) or [])
+        ws = self.config.workspace_dir.resolve()
+        reports = []
+        for rel in list(dict.fromkeys(targets)):
+            try:
+                p = (ws / rel).resolve()
+                if p.is_relative_to(ws):
+                    reports.append(verify_path(p.relative_to(ws), ws))
+                else:
+                    reports.append({"ok": False, "path": str(rel), "errors": [{"code": "path_outside_workspace", "message": "outside workspace"}]})
+            except Exception as exc:
+                reports.append({"ok": False, "path": str(rel), "errors": [{"code": "verification_error", "message": str(exc)[:180]}]})
+        return {
+            "ok": all(r.get("ok") for r in reports),
+            "files": reports,
+            "errors": [e for r in reports for e in (r.get("errors") or [])],
+            "warnings": [w for r in reports for w in (r.get("warnings") or [])],
+        }
 
     def _finalize_reply(self, raw_content: str) -> str:
         check_cancelled()
@@ -1429,9 +1456,12 @@ class GeneralAIAgent:
             if runnable:
                 self.event_bus.emit("tool_call", tool=tc.name, arguments=tc.arguments)
 
+        directives: List[str] = []
+
         def _record_result(tc, preset, result_str):
             check_cancelled()
             state = "completed"
+            result_data = None
             try:
                 result_data = json.loads(result_str)
                 if isinstance(result_data, dict) and (result_data.get("error") or result_data.get("passed") is False or result_data.get("ok") is False or result_data.get("returncode", 0) != 0):
@@ -1488,6 +1518,28 @@ class GeneralAIAgent:
             self.conversation.add(
                 Message(role="tool", content=pruned_tool_str, tool_call_id=tc.id, name=tc.name)
             )
+            if preset is None and not self._is_subagent and self.planner is not None:
+                try:
+                    err_text = ""
+                    if isinstance(result_data, dict):
+                        err_text = str(result_data.get("error") or result_data.get("message") or "")
+                    signature = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+                    observation = self.planner.observe_action(
+                        signature,
+                        state == "completed",
+                        tool=tc.name,
+                        error=err_text,
+                    )
+                    if observation.get("directive"):
+                        directives.append(str(observation["directive"]))
+                        self.event_bus.emit(
+                            "planner_recovery",
+                            tool=tc.name,
+                            auto_replanned=bool(observation.get("auto_replanned")),
+                            directive=str(observation["directive"])[:300],
+                        )
+                except Exception:
+                    pass
             if vision_images:
                 img_path = vision_images[0].get("path", "screenshot.png")
                 self.event_bus.emit("vision_image_attached", tool=tc.name, path=img_path)
@@ -1589,6 +1641,8 @@ class GeneralAIAgent:
                     self.persistent_tool_cache.put(group_tc.name, group_tc.arguments, result)
                 _record_result(group_tc, None, result)
             index = end
+        for directive in directives:
+            self.conversation.add(Message(role="user", content=directive))
         return calls_used
 
     def _execute_timed_tool(self, call) -> str:
@@ -1599,12 +1653,18 @@ class GeneralAIAgent:
             self.event_bus.emit("tool_execution_timing", tool=call.name, call_id=call.id,
                                 elapsed_ms=round((time.perf_counter() - started) * 1000, 2))
 
-    def _synthesize_on_limit(self, stream: bool = False, on_token: Optional[Callable[[str], None]] = None) -> str:
-        """Attempts one tool-free synthesis turn when max_iterations is reached."""
+    def _synthesize_on_limit(
+        self,
+        stream: bool = False,
+        on_token: Optional[Callable[[str], None]] = None,
+        limit_note: str = "",
+    ) -> str:
+        """Attempts one tool-free synthesis turn when max_iterations or a task budget is reached."""
+        note = f" {limit_note.strip()}." if (limit_note or "").strip() else ""
         self.conversation.add(
             Message(
                 role="user",
-                content="تم الوصول إلى الحد الأقصى لخطوات الأدوات. لخّص ما أنجزته وقدّم أفضل إجابة نهائية ممكنة الآن بدون استدعاء أدوات.",
+                content=f"تم الوصول إلى الحد الأقصى لخطوات الأدوات.{note} لخّص ما أنجزته وقدّم أفضل إجابة نهائية ممكنة الآن بدون استدعاء أدوات.",
             )
         )
         try:
@@ -1739,6 +1799,19 @@ class GeneralAIAgent:
         )
         self._active_turn_t0 = time.perf_counter()
         self._turn_snapshot_id = None
+        try:
+            self.planner.begin_task_budget(
+                max_seconds=getattr(self.config, "task_budget_seconds", None),
+                max_tool_calls=getattr(self.config, "max_task_tool_calls", None),
+                max_cost_usd=getattr(self.config, "max_task_cost_usd", None),
+            )
+        except Exception:
+            pass
+        budget_turn_cost_base = max(0.0, float(getattr(self.telemetry, "estimated_cost_usd", 0.0) or 0.0))
+        budget_elapsed_seen = 0.0
+        budget_calls_seen = 0
+        budget_cost_seen = 0.0
+        plan_gate_retries = 0
         self.event_bus.emit("turn_started", user_input=user_input[:200], stream=stream, model=self.config.model)
         if intent_info.get("intent") in ("code_and_files", "research_and_media", "action_followup"):
             intro = self._generate_execution_intro(effective_task_for_tools)
@@ -1858,6 +1931,38 @@ class GeneralAIAgent:
                         continue
                     if not v_issues:
                         self.event_bus.emit("output_verification_passed", files=list(self._turn_modified_files))
+                    else:
+                        self.event_bus.emit("delivery_gate_blocked", issues=v_issues)
+                try:
+                    plan_summary = self.planner.get_plan_summary()
+                except Exception:
+                    plan_summary = {}
+                if (
+                    plan_gate_retries < 1
+                    and plan_summary
+                    and plan_summary.get("status") == "active"
+                    and (self.config.max_iterations is None or iteration < self.config.max_iterations - 1)
+                ):
+                    incomplete = [
+                        s for s in plan_summary.get("steps", [])
+                        if s.get("status") in ("pending", "in_progress")
+                    ]
+                    if incomplete:
+                        plan_gate_retries += 1
+                        current = plan_summary.get("current_step") or incomplete[0]
+                        self.event_bus.emit("plan_gate_nudge", remaining=len(incomplete))
+                        self.conversation.add(Message(role="assistant", content=response.content or ""))
+                        self.conversation.add(Message(
+                            role="user",
+                            content=(
+                                "[Plan Gate] ما زالت خطة المهمة نشطة وفيها خطوات غير مكتملة. "
+                                f"أكمل الخطوة الحالية #{current.get('step_id')} ({current.get('title')}) باستخدام الأدوات، "
+                                "وحدّث حالة كل خطوة عبر plan_update_step. إن تعذّر الإكمال فسجّل السبب عبر "
+                                "plan_update_step(status='failed') أو أعد التخطيط عبر plan_replan ثم قدّم النتيجة بصدق."
+                            ),
+                        ))
+                        iteration += 1
+                        continue
                 return self._finalize_reply(response.content)
             if not self._turn_ui["intro"] and not (response.content or "").strip():
                 # Even a short question can require execution (for example,
@@ -1886,6 +1991,33 @@ class GeneralAIAgent:
                 consecutive_tool_errors = 0
             if self.config.auto_checkpoint and not self._is_subagent:
                 self.save_checkpoint(name="latest")
+            now_elapsed = max(0.0, time.perf_counter() - self._active_turn_t0)
+            turn_cost = max(0.0, float(getattr(self.telemetry, "estimated_cost_usd", 0.0) or 0.0) - budget_turn_cost_base)
+            try:
+                self.planner.tick_budget(
+                    elapsed_seconds=max(0.0, now_elapsed - budget_elapsed_seen),
+                    tool_calls=max(0, calls_used - budget_calls_seen),
+                    cost_usd=max(0.0, turn_cost - budget_cost_seen),
+                )
+                budget_state = self.planner.check_budget(elapsed_seconds=now_elapsed)
+            except Exception:
+                budget_state = {"exceeded": False}
+            budget_elapsed_seen = now_elapsed
+            budget_calls_seen = calls_used
+            budget_cost_seen = turn_cost
+            if budget_state.get("exceeded"):
+                reasons = list(budget_state.get("reasons") or [])
+                self.event_bus.emit(
+                    "task_budget_exceeded",
+                    reasons=reasons,
+                    used=budget_state.get("used", {}),
+                    budget=budget_state.get("budget", {}),
+                )
+                return self._synthesize_on_limit(
+                    stream=stream,
+                    on_token=on_token,
+                    limit_note="تم استنفاد ميزانية المهمة (" + "؛ ".join(reasons) + ")",
+                )
             iteration += 1
 
         return self._synthesize_on_limit(stream=stream, on_token=on_token)

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .delivery_gate import verify_paths
 from .memory import Message
 from .planner import TaskPlanner
 
@@ -84,7 +85,19 @@ class CriticVerifier:
                 }
 
         cmd_ok = True if command_result is None else (command_result.get("returncode", 1) == 0)
-        passed = (len(incomplete) == 0) and (len(missing_files) == 0) and (len(syntax_errors) == 0) and cmd_ok
+        gate_result: Optional[Dict[str, Any]] = None
+        gate_ok = True
+        existing_files = [f for f in (expected_files or []) if f not in missing_files]
+        if existing_files:
+            gate_result = verify_paths(existing_files, self.workspace_dir)
+            gate_ok = bool(gate_result.get("ok"))
+        passed = (
+            (len(incomplete) == 0)
+            and (len(missing_files) == 0)
+            and (len(syntax_errors) == 0)
+            and cmd_ok
+            and gate_ok
+        )
         return {
             "passed": passed,
             "plan_goal": plan.get("goal", ""),
@@ -93,6 +106,7 @@ class CriticVerifier:
             "missing_files": missing_files,
             "syntax_errors": syntax_errors,
             "command_result": command_result,
+            "delivery_gate": gate_result,
         }
 
     def reflect_on_response(
