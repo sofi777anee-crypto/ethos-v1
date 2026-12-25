@@ -184,7 +184,14 @@ class WebAppHostManager:
                 )
                 apps.append(record)
             self._save(apps)
-            return asdict(record)
+            published_files = sorted(
+                str(p.relative_to(app_dir)) for p in app_dir.rglob("*") if p.is_file()
+            )
+            result = asdict(record)
+            result["files"] = published_files
+            result["file_count"] = len(published_files)
+            result["multi_file"] = len(published_files) > 1
+            return result
 
     def list_apps(self) -> List[Dict[str, Any]]:
         with self._lock:

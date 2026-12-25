@@ -67,11 +67,39 @@ _READ_ONLY_TOOLS = frozenset({
 
 
 
+_WEBSITE_PROJECT_KEYWORDS = (
+    "موقع", "مواقع", "صفحة هبوط", "صفحة ويب", "متجر إلكتروني", "متجر الكتروني",
+    "مدونة", "معرض أعمال", "بورتفوليو", "لاندنج", "website", "web site",
+    "landing page", "webapp", "web app", "web application", "portfolio site",
+    "e-commerce", "ecommerce", "storefront", "webpage", "web page",
+)
+_WEBSITE_SINGLE_FILE_KEYWORDS = (
+    "ملف واحد", "ملفاً واحداً", "ملفا واحدا", "صفحة واحدة", "صفحة html واحدة",
+    "single file", "single-file", "one file", "one-file", "one page html",
+    "single html", "inline html",
+)
+
+
+def _is_website_project_request(text: str) -> bool:
+    t = (text or "").lower()
+    return any(k in t for k in _WEBSITE_PROJECT_KEYWORDS)
+
+
+def _requests_single_file_site(text: str) -> bool:
+    t = (text or "").lower()
+    return any(k in t for k in _WEBSITE_SINGLE_FILE_KEYWORDS)
+
+
 def classify_user_intent(text: str) -> Dict[str, Any]:
     """Classifies user intent so the agent balances speed, depth, and tool selection."""
     t = (text or "").strip().lower()
     if any(k in t for k in ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "vimeo.com", "فيديو", "يوتيوب", "video", "audio", "transcribe")):
         return {"intent": "research_and_media", "fast_path": False, "hint": "Extract/transcribe media accurately and summarize key points."}
+    if _is_website_project_request(t):
+        hint = "Build a real multi-file website project (index.html + separate CSS/JS/assets) in workspace, then publish via webapp_publish source_dir and verify files."
+        if _requests_single_file_site(t):
+            hint = "The user explicitly requested a single-file page; inline CSS/JS in one HTML file is allowed."
+        return {"intent": "code_and_files", "fast_path": False, "hint": hint}
     if any(k in t for k in (".py", ".js", ".html", ".json", ".csv", ".pdf", "code", "build", "create", "write", "run", "app", "deploy", "backup", "sandbox", "كود", "ملف", "شغل", "انشئ", "أنشئ", "اصنع", "تطبيق", "موقع", "نسخ", "البيئة", "مساحة العمل", "مساحة التخزين", "المساحة المتاحة", "الموارد المتاحة", "linux", "docker", "systemd", "nginx", "server", "sql", "sqlite", "excel", "xlsx", "pptx", "slides", "email", "skill", "برمج", "خادم", "قاعدة", "أرسل", "ارسل", "ارسم", "صورة", "شعار", "انشر")):
         return {"intent": "code_and_files", "fast_path": False, "hint": "Execute tools, verify modified files, and deliver concrete outputs."}
     if any(k in t for k in ("http://", "https://", "search", "research", "analyze", "compare", "ابحث", "بحث", "حلل", "قارن")):
@@ -621,6 +649,15 @@ class GeneralAIAgent:
                 pass
 
         extra_blocks = [intent_block]
+        if intent_info.get("intent") == "code_and_files" and _is_website_project_request(q):
+            if _requests_single_file_site(q):
+                extra_blocks.append(
+                    "<website_project_policy>المستخدم طلب صراحةً صفحة من ملف واحد؛ يجوز تجميع HTML/CSS/JS في index.html واستخدام webapp_publish(html_content=...).</website_project_policy>"
+                )
+            else:
+                extra_blocks.append(
+                    "<website_project_policy>هذا طلب إنشاء موقع: ابنِ مشروعاً متعدد الملفات في مجلد واحد داخل مساحة العمل (مثل projects/&lt;slug&gt;/) بملفات منفصلة: index.html للبنية، css/styles.css للتنسيق، js/app.js للتفاعل، ومجلد assets/ للصور والأصول عند الحاجة، مع مسارات نسبية صحيحة بين الملفات. اكتب كل ملف باستخدام write_workspace_file ثم انشر عبر webapp_publish(source_dir='projects/&lt;slug&gt;'). لا تستخدم html_content لنشر موقع كامل من ملف واحد ولا تكتفِ بوصف الخطة.</website_project_policy>"
+                )
         if profile_block:
             extra_blocks.append(profile_block)
         if cascade_res.get("context_block"):
@@ -1287,6 +1324,38 @@ class GeneralAIAgent:
             return ""
         return value
 
+    def _website_multifile_guard(self, call) -> Optional[str]:
+        """Blocks publishing a whole website as one inline HTML file unless requested."""
+        if call.name != "webapp_publish" or not isinstance(call.arguments, dict):
+            return None
+        args = call.arguments
+        html_content = str(args.get("html_content") or "").strip()
+        source_dir = str(args.get("source_dir") or "").strip()
+        if not html_content or source_dir:
+            return None
+        user_text = getattr(self, "_active_user_input", "") or ""
+        if not _is_website_project_request(user_text) or _requests_single_file_site(user_text):
+            return None
+        raw_slug = str(args.get("slug") or "my-site").strip().lower()
+        slug = re.sub(r"[^a-z0-9_-]+", "-", raw_slug).strip("-_") or "my-site"
+        project_dir = f"projects/{slug}"
+        return json.dumps({
+            "error": "multi_file_website_required",
+            "message": (
+                "لا تنشر الموقع كملف HTML واحد يحتوي كل شيء. "
+                f"أنشئ مشروعاً منظماً داخل {project_dir}/ واكتب كل ملف على حدة بأداة write_workspace_file: "
+                "index.html للبنية، css/styles.css للتنسيق، js/app.js للتفاعل، وأي صور في assets/ مع روابط نسبية صحيحة. "
+                f"ثم أعد استدعاء webapp_publish مع source_dir='{project_dir}' وليس html_content."
+            ),
+            "source_dir": project_dir,
+            "suggested_files": [
+                f"{project_dir}/index.html",
+                f"{project_dir}/css/styles.css",
+                f"{project_dir}/js/app.js",
+                f"{project_dir}/assets/",
+            ],
+        }, ensure_ascii=False)
+
     def _execute_tool_calls(
         self,
         response,
@@ -1462,6 +1531,12 @@ class GeneralAIAgent:
                 continue
             if not _is_read_only(tc):
                 memo.clear()
+                guard = self._website_multifile_guard(tc)
+                if guard is not None:
+                    _notify_call(tc, False)
+                    _record_result(tc, None, guard)
+                    index += 1
+                    continue
                 _notify_call(tc, True)
                 result = self._execute_timed_tool(tc)
                 _record_result(tc, None, result)

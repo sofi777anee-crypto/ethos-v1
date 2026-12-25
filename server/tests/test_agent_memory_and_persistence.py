@@ -12,7 +12,7 @@ from pathlib import Path
 
 from agent.config import AgentConfig
 from agent.core import GeneralAIAgent, classify_user_intent
-from agent.llm import LLMResponse, MockLLMProvider
+from agent.llm import LLMResponse, MockLLMProvider, ToolCall
 from agent.tenant import TenantManager
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,6 +134,162 @@ class AgentPromptInjectionTests(unittest.TestCase):
         prompt = self.prompts[-1]
         self.assertNotIn("- Name: Local User", prompt)
         self.assertIn("soufyane@example.com", prompt)
+
+
+class WebsiteMultifileBehaviorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.workspace = self.root / "workspace"
+        self.data_dir = self.root / "data"
+        self.workspace.mkdir(parents=True)
+        self.data_dir.mkdir(parents=True)
+        self.agent = None
+
+    def tearDown(self):
+        if self.agent is not None:
+            self.agent.shutdown()
+        self.temp_dir.cleanup()
+
+    def _new_agent(self, handler):
+        config = AgentConfig(
+            provider="mock",
+            model="mock",
+            workspace_dir=self.workspace,
+            data_dir=self.data_dir,
+            enable_reflection=False,
+        )
+        self.agent = GeneralAIAgent(config=config, llm=MockLLMProvider(handler))
+        return self.agent
+
+    def test_website_intent_and_prompt_require_multifile_project(self):
+        self.agent = self._new_agent(lambda messages, system_prompt, tools: LLMResponse(content="ok"))
+        intent = classify_user_intent("أنشئ لي موقعاً جميلاً لمقهى")
+        self.assertEqual(intent["intent"], "code_and_files")
+        self.assertIn("multi-file", intent["hint"])
+        prompt = self.agent._build_turn_system_prompt("أنشئ لي موقعاً جميلاً لمقهى")
+        self.assertIn("<website_project_policy>", prompt)
+        self.assertIn("write_workspace_file", prompt)
+        self.assertIn("webapp_publish(source_dir=", prompt)
+        self.assertIn("css/styles.css", prompt)
+        self.assertIn("js/app.js", prompt)
+
+        single = classify_user_intent("أنشئ صفحة هبوط من ملف واحد")
+        self.assertEqual(single["intent"], "code_and_files")
+        self.assertIn("single-file", single["hint"])
+        single_prompt = self.agent._build_turn_system_prompt("أنشئ صفحة هبوط من ملف واحد")
+        self.assertIn("طلب صراحةً صفحة من ملف واحد", single_prompt)
+
+    def test_single_file_publish_is_blocked_until_multifile_project_is_built(self):
+        phase = {"stage": 0}
+        seen_guard = {"hit": False}
+
+        def handler(messages, system_prompt, tools):
+            if "[execution_intro]" in (system_prompt or ""):
+                return LLMResponse(content="سأبني لك موقعاً منظماً متعدد الملفات وأتحقق منه.")
+            tool_msgs = [m for m in messages if m.role == "tool"]
+            stage = phase["stage"]
+            if stage == 0:
+                phase["stage"] = 1
+                return LLMResponse(tool_calls=[ToolCall(
+                    id="call-1",
+                    name="webapp_publish",
+                    arguments={
+                        "slug": "cafe",
+                        "title": "مقهى",
+                        "html_content": "<!doctype html><html><head><meta charset='utf-8'><title>cafe</title><style>body{color:#111}</style></head><body><h1>cafe</h1><script>console.log('x')</script></body></html>",
+                    },
+                )])
+            if stage == 1:
+                guard_msg = next(
+                    (m.content or "" for m in tool_msgs if "multi_file_website_required" in (m.content or "")),
+                    "",
+                )
+                self.assertIn("multi_file_website_required", guard_msg)
+                self.assertIn("projects/cafe", guard_msg)
+                self.assertFalse((self.workspace / "hosted_apps" / "cafe" / "index.html").exists())
+                seen_guard["hit"] = True
+                phase["stage"] = 2
+                return LLMResponse(tool_calls=[
+                    ToolCall(id="call-2", name="write_workspace_file", arguments={
+                        "path": "projects/cafe/index.html",
+                        "content": "<!doctype html><html lang='ar'><head><meta charset='utf-8'><title>مقهى</title><link rel='stylesheet' href='css/styles.css'></head><body><main><h1>مقهى</h1></main><script src='js/app.js'></script></body></html>",
+                    }),
+                    ToolCall(id="call-3", name="write_workspace_file", arguments={
+                        "path": "projects/cafe/css/styles.css",
+                        "content": "body { font-family: sans-serif; color: #111; }",
+                    }),
+                    ToolCall(id="call-4", name="write_workspace_file", arguments={
+                        "path": "projects/cafe/js/app.js",
+                        "content": "console.log('cafe ready');",
+                    }),
+                ])
+            if stage == 2:
+                self.assertEqual(
+                    sum(1 for m in tool_msgs if m.name == "write_workspace_file"),
+                    3,
+                )
+                phase["stage"] = 3
+                return LLMResponse(tool_calls=[ToolCall(
+                    id="call-5",
+                    name="webapp_publish",
+                    arguments={
+                        "slug": "cafe",
+                        "title": "مقهى",
+                        "source_dir": "projects/cafe",
+                    },
+                )])
+            if stage == 3:
+                pub_msg = next(
+                    (m.content or "" for m in reversed(tool_msgs) if m.name == "webapp_publish"),
+                    "",
+                )
+                self.assertIn('"multi_file": true', pub_msg)
+                self.assertIn("css/styles.css", pub_msg)
+                self.assertIn("js/app.js", pub_msg)
+                phase["stage"] = 4
+                return LLMResponse(content="تم إنشاء موقع المقهى كمشروع متعدد الملفات ونشره بنجاح.")
+            return LLMResponse(content="تم.")
+
+        agent = self._new_agent(handler)
+        result = agent.run("أنشئ لي موقعاً جميلاً لمقهى")
+        self.assertTrue(seen_guard["hit"])
+        self.assertEqual(phase["stage"], 4)
+        self.assertIn("متعدد الملفات", result)
+        for rel in ("projects/cafe/index.html", "projects/cafe/css/styles.css", "projects/cafe/js/app.js"):
+            self.assertTrue((self.workspace / rel).is_file(), rel)
+        self.assertTrue((self.workspace / "hosted_apps" / "cafe" / "index.html").is_file())
+        self.assertTrue((self.workspace / "hosted_apps" / "cafe" / "css" / "styles.css").is_file())
+        self.assertTrue((self.workspace / "hosted_apps" / "cafe" / "js" / "app.js").is_file())
+        app = agent.webapp_host.get_app("cafe")
+        self.assertIsNotNone(app)
+        self.assertEqual(app["entry_url"], "/apps/cafe/")
+
+    def test_explicit_single_file_request_can_publish_inline_html(self):
+        phase = {"stage": 0}
+
+        def handler(messages, system_prompt, tools):
+            if "[execution_intro]" in (system_prompt or ""):
+                return LLMResponse(content="سأنشئ الصفحة المطلوبة من ملف واحد وأنشرها.")
+            if phase["stage"] == 0:
+                phase["stage"] = 1
+                return LLMResponse(tool_calls=[ToolCall(
+                    id="call-1",
+                    name="webapp_publish",
+                    arguments={
+                        "slug": "one-page",
+                        "title": "One Page",
+                        "html_content": "<!doctype html><html><head><meta charset='utf-8'><title>One</title></head><body><h1>One</h1></body></html>",
+                    },
+                )])
+            phase["stage"] = 2
+            return LLMResponse(content="تم نشر الصفحة من ملف واحد.")
+
+        agent = self._new_agent(handler)
+        agent.run("أنشئ صفحة هبوط من ملف واحد")
+        self.assertEqual(phase["stage"], 2)
+        self.assertTrue((self.workspace / "hosted_apps" / "one-page" / "index.html").is_file())
+        self.assertIsNotNone(agent.webapp_host.get_app("one-page"))
 
 
 class ServerDataRootIntegrationTests(unittest.TestCase):

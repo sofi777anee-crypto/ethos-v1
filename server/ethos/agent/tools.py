@@ -762,7 +762,7 @@ def create_default_registry(
     if webapp_host is not None:
         @registry.register
         def webapp_publish(slug: str, title: str = "", html_content: str = "", source_dir: str = "") -> str:
-            """Publishes a live web app to /apps/<slug>/ with an isolated local SQLite database."""
+            """Publishes a live web project to /apps/<slug>/ with an isolated local SQLite database. Preferred for websites: build a multi-file project in workspace (index.html, css/, js/, assets/) and pass source_dir='projects/<slug>'. html_content is only for an explicitly requested single-file page."""
             files = {"index.html": html_content} if (html_content and html_content.strip()) else None
             res = webapp_host.publish_app(slug=slug, title=title or slug, files=files, source_dir=source_dir)
             return json.dumps(res, ensure_ascii=False)
