@@ -14,6 +14,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, get_type_hints
 
@@ -43,7 +44,7 @@ from .planner import TaskPlanner
 from .policy import ToolPolicy, redact_secrets
 from .scratchpad import SpillManager
 from .search import ParallelDeepSearch
-from .security import SecurityGuard
+from .security import AuditLog, SecurityGuard
 from .delivery_gate import verify_hosted_site, verify_path, verify_paths
 from .site_verifier import verify_site
 from .rl_export import TrajectoryStore
@@ -78,10 +79,16 @@ class ToolRegistry:
         self,
         policy: Optional[ToolPolicy] = None,
         spill_manager: Optional[SpillManager] = None,
+        audit_log: Optional[AuditLog] = None,
+        workspace_dir: Optional[Path] = None,
+        session_id: str = "",
     ) -> None:
         self._tools: Dict[str, ToolDefinition] = {}
         self.policy = policy or ToolPolicy()
         self.spill_manager = spill_manager
+        self.audit_log = audit_log
+        self.workspace_dir = Path(workspace_dir).resolve() if workspace_dir is not None else None
+        self.session_id = session_id
 
     def register(
         self,
@@ -213,8 +220,22 @@ class ToolRegistry:
             "session_search",
             "project_memory_learn",
             "project_memory_recall",
+            "delegate_task",
+            "parallel_delegate",
+            "wide_research",
+            "multi_agent_pipeline",
+            "security_scan",
+            "observability_report",
+            "failure_lessons",
+            "audit_log_verify",
         )))
-        scoped = ToolRegistry(policy=self.policy, spill_manager=self.spill_manager)
+        scoped = ToolRegistry(
+            policy=self.policy,
+            spill_manager=self.spill_manager,
+            audit_log=self.audit_log,
+            workspace_dir=self.workspace_dir,
+            session_id=self.session_id,
+        )
         scoped._tools = {name: self._tools[name] for name in names if name in self._tools}
         return scoped
 
@@ -231,21 +252,91 @@ class ToolRegistry:
         return [{"functionDeclarations": declarations}] if declarations else []
 
     def execute(self, name: str, arguments: Dict[str, Any]) -> str:
-        allowed, reason = self.policy.is_allowed(name)
-        if not allowed:
-            return json.dumps({"error": reason}, ensure_ascii=False)
+        args = arguments if isinstance(arguments, dict) else {}
+        started = time.perf_counter()
+
+        def _audit(decision: str, error_code: str = "", preview: str = "", confirmation: str = "") -> None:
+            if self.audit_log is None:
+                return
+            try:
+                self.audit_log.append({
+                    "session_id": self.session_id,
+                    "tool": name,
+                    "decision": decision,
+                    "error_code": error_code,
+                    "confirmation": confirmation,
+                    "args": args,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "result_preview": (preview or "")[:300],
+                })
+            except Exception:
+                pass
+
+        decision = self.policy.evaluate_call(name, args, workspace_dir=self.workspace_dir)
+        if not decision.get("allowed"):
+            out = json.dumps(
+                {
+                    "ok": False,
+                    "error": decision.get("code") or "permission_denied",
+                    "message": decision.get("reason") or "Denied by security policy.",
+                    "tool": name,
+                },
+                ensure_ascii=False,
+            )
+            _audit("denied", str(decision.get("code") or "permission_denied"), out)
+            return out
+        confirmation_state = ""
+        if decision.get("requires_confirmation"):
+            reason = decision.get("reason") or "الإجراء يتطلب تأكيداً صريحاً."
+            handler = self.policy.confirmation_handler
+            if handler is None:
+                out = json.dumps(
+                    {
+                        "ok": False,
+                        "error": "confirmation_required",
+                        "message": reason + " لم يتم تنفيذ الإجراء؛ يلزم تأكيد المستخدم الصريح أولاً.",
+                        "reason": reason,
+                        "tool": name,
+                    },
+                    ensure_ascii=False,
+                )
+                _audit("confirmation_required", "confirmation_required", out)
+                return out
+            try:
+                approved = bool(handler(name, args, reason))
+            except Exception:
+                approved = False
+            if not approved:
+                out = json.dumps(
+                    {
+                        "ok": False,
+                        "error": "confirmation_denied",
+                        "message": "رفض المستخدم أو تعذر تأكيد الإجراء الخطير.",
+                        "reason": reason,
+                        "tool": name,
+                    },
+                    ensure_ascii=False,
+                )
+                _audit("confirmation_denied", "confirmation_denied", out)
+                return out
+            confirmation_state = "approved"
+
         tool = self._tools.get(name)
         if not tool:
-            return json.dumps({"error": f"Unknown tool: {name}"}, ensure_ascii=False)
-        call_args = dict(arguments)
+            out = json.dumps({"ok": False, "error": f"Unknown tool: {name}"}, ensure_ascii=False)
+            _audit("error", "unknown_tool", out, confirmation_state)
+            return out
+        call_args = dict(args)
         if "explanation" in call_args and "explanation" not in inspect.signature(tool.func).parameters:
             call_args.pop("explanation", None)
         missing = [req for req in tool.parameters.get("required", []) if req not in call_args]
         if missing:
-            return json.dumps(
-                {"error": f"Missing required arguments for '{name}': {missing}"},
+            out = json.dumps(
+                {"ok": False, "error": f"Missing required arguments for '{name}': {missing}"},
                 ensure_ascii=False,
             )
+            _audit("error", "missing_arguments", out, confirmation_state)
+            return out
         try:
             result = tool.func(**call_args)
             out_str = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
@@ -253,12 +344,22 @@ class ToolRegistry:
                 out_str = redact_secrets(out_str)
             if self.spill_manager is not None and name != "read_spill":
                 out_str = self.spill_manager.maybe_spill(name, out_str)
+            err_code = ""
+            try:
+                parsed = json.loads(out_str) if out_str.lstrip().startswith("{") else None
+                if isinstance(parsed, dict) and parsed.get("error"):
+                    err_code = str(parsed.get("error"))[:100]
+            except Exception:
+                pass
+            _audit("allowed", err_code, out_str, confirmation_state)
             return out_str
         except Exception as exc:
-            return json.dumps(
-                {"error": f"Tool '{name}' failed: {type(exc).__name__}: {exc}"},
+            out = json.dumps(
+                {"ok": False, "error": f"Tool '{name}' failed: {type(exc).__name__}: {redact_secrets(str(exc))}"},
                 ensure_ascii=False,
             )
+            _audit("error", type(exc).__name__, out, confirmation_state)
+            return out
 
 
 # --- Safe Math Evaluator ---
@@ -335,6 +436,8 @@ def create_default_registry(
     execution_backend: Optional[ExecutionBackend] = None,
     planner: Optional[TaskPlanner] = None,
     parallel_subagent_runner: Optional[Callable[[List[str]], List[Dict[str, str]]]] = None,
+    multi_agent_runner: Optional[Callable[..., Dict[str, Any]]] = None,
+    orchestrated_parallel_runner: Optional[Callable[..., Dict[str, Any]]] = None,
     knowledge_base: Optional[KnowledgeBase] = None,
     critic_verifier: Optional[CriticVerifier] = None,
     policy: Optional[ToolPolicy] = None,
@@ -347,11 +450,19 @@ def create_default_registry(
     trajectory_store: Optional[TrajectoryStore] = None,
     human_gate_handler: Optional[Any] = None,
     conversation_id: str = "",
+    audit_log: Optional[AuditLog] = None,
+    telemetry: Optional[Any] = None,
 ) -> ToolRegistry:
     """Creates a ToolRegistry preloaded with Hermes-class tools."""
-    registry = ToolRegistry(policy=policy, spill_manager=spill_manager)
     workspace_dir = workspace_dir.resolve()
     workspace_dir.mkdir(parents=True, exist_ok=True)
+    registry = ToolRegistry(
+        policy=policy,
+        spill_manager=spill_manager,
+        audit_log=audit_log,
+        workspace_dir=workspace_dir,
+        session_id=conversation_id,
+    )
     chrome = browser or ChromeBrowser(workspace_dir=workspace_dir)
     search_engine = deep_search or ParallelDeepSearch(browser=chrome)
     integrations = IntegrationClient(workspace_dir=workspace_dir)
@@ -1446,8 +1557,22 @@ def create_default_registry(
 
     if subagent_runner is not None:
         @registry.register
-        def delegate_task(task: str) -> str:
-            """Delegates a focused subtask to an isolated child subagent with its own context window."""
+        def delegate_task(task: str, role: str = "", budget_seconds: float = 0) -> str:
+            """Delegates a focused subtask to an isolated child subagent with its own context window; optional role (researcher/coder/reviewer/tester) and time budget."""
+            clean_role = (role or "").strip().lower()
+            budget = budget_seconds if float(budget_seconds or 0) > 0 else None
+            if clean_role or budget is not None:
+                from .multi_agent import BudgetTracker
+                try:
+                    out = subagent_runner(
+                        task,
+                        role=clean_role,
+                        budget=BudgetTracker(max_seconds=budget) if budget is not None else None,
+                    )
+                except TypeError:
+                    prefix = f"[Role: {clean_role}] " if clean_role else ""
+                    out = subagent_runner(prefix + task)
+                return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
             return subagent_runner(task)
 
         @registry.register
@@ -1457,7 +1582,7 @@ def create_default_registry(
             output_filename: str = "",
             max_workers: int = 4,
         ) -> str:
-            """Runs parallel isolated subagents across a list of items (Wide Research) and aggregates a unified report/table."""
+            """Runs parallel isolated subagents across a list of items (Wide Research) with budget, collective cancellation, and cross-verification; aggregates a unified report/table."""
             from concurrent.futures import ThreadPoolExecutor
             import csv as _csv
             import re as _re
@@ -1476,18 +1601,49 @@ def create_default_registry(
 
             cap_workers = max(1, min(int(max_workers or 4), 8))
             tpl = task_template or "Research {item}"
+            prompts = [tpl.replace("{item}", it) if "{item}" in tpl else f"{tpl}: {it}" for it in items]
+            verification: Dict[str, Any] = {}
+            if orchestrated_parallel_runner is not None:
+                outcome = orchestrated_parallel_runner(
+                    prompts, role="researcher", max_workers=cap_workers, verify="aggregate"
+                )
+                results = []
+                for idx, item in enumerate(items):
+                    row = next((r for r in outcome.get("results", []) if r.get("task_index") == idx), None)
+                    if row is None:
+                        results.append({
+                            "index": idx, "item": item, "status": "cancelled",
+                            "result": "", "verified": False, "error": "missing_result",
+                        })
+                        continue
+                    results.append({
+                        "index": idx,
+                        "item": item,
+                        "status": row.get("status", "failed"),
+                        "result": str(row.get("output") or row.get("error") or ""),
+                        "verified": bool(row.get("verified")),
+                        "error": row.get("error", ""),
+                    })
+                verification = {
+                    "ok": bool(outcome.get("ok")),
+                    "verified": bool(outcome.get("verified")),
+                    "cancelled": bool(outcome.get("cancelled")),
+                    "budget": outcome.get("budget", {}),
+                    "review": outcome.get("review", {}),
+                }
+            else:
+                def _run_item(idx_item):
+                    idx, it = idx_item
+                    prompt = prompts[idx]
+                    try:
+                        out = subagent_runner(prompt)
+                        return {"index": idx, "item": it, "status": "completed", "result": str(out), "verified": False}
+                    except Exception as exc:
+                        return {"index": idx, "item": it, "status": "failed", "result": str(exc), "verified": False}
 
-            def _run_item(idx_item):
-                idx, it = idx_item
-                prompt = tpl.replace("{item}", it) if "{item}" in tpl else f"{tpl}: {it}"
-                try:
-                    out = subagent_runner(prompt)
-                    return {"index": idx, "item": it, "status": "completed", "result": str(out)}
-                except Exception as exc:
-                    return {"index": idx, "item": it, "status": "failed", "result": str(exc)}
-
-            with ThreadPoolExecutor(max_workers=min(cap_workers, len(items))) as pool:
-                results = list(pool.map(_run_item, list(enumerate(items))))
+                with ThreadPoolExecutor(max_workers=min(cap_workers, len(items))) as pool:
+                    results = list(pool.map(_run_item, list(enumerate(items))))
+                verification = {"ok": all(r["status"] == "completed" for r in results), "verified": False}
 
             saved_path = ""
             if output_filename and output_filename.strip():
@@ -1496,22 +1652,46 @@ def create_default_registry(
                 if safe_out.suffix.lower() == ".csv":
                     with open(safe_out, "w", encoding="utf-8", newline="") as cf:
                         w = _csv.writer(cf)
-                        w.writerow(["item", "status", "result"])
+                        w.writerow(["item", "status", "verified", "result"])
                         for r in results:
-                            w.writerow([r["item"], r["status"], r["result"]])
+                            w.writerow([r["item"], r["status"], r.get("verified", False), r["result"]])
                 else:
                     md_lines = [f"# Wide Research Report ({len(results)} items)\n"]
                     for r in results:
-                        md_lines.append(f"## {r['item']} ({r['status']})\n{r['result']}\n")
+                        md_lines.append(f"## {r['item']} ({r['status']}, verified={r.get('verified', False)})\n{r['result']}\n")
                     safe_out.write_text("\n".join(md_lines), encoding="utf-8")
                 saved_path = str(safe_out.relative_to(workspace_dir.resolve()))
 
-            return json.dumps({
+            payload = {
+                "ok": bool(verification.get("ok")) if verification else True,
                 "total_items": len(results),
                 "completed": sum(1 for r in results if r["status"] == "completed"),
+                "verified": bool(verification.get("verified", False)),
+                "verification": verification,
                 "output_file": saved_path,
                 "results": results,
-            }, ensure_ascii=False)
+            }
+            if not payload["ok"]:
+                payload["error"] = "parallel_verification_failed"
+            return json.dumps(payload, ensure_ascii=False)
+
+    if multi_agent_runner is not None:
+        @registry.register
+        def multi_agent_pipeline(goal: str, roles_json: str = "") -> str:
+            """Runs a typed multi-agent pipeline (researcher -> coder -> reviewer + tester) with shared budget, collective cancellation, and mandatory cross-verification."""
+            roles = None
+            if (roles_json or "").strip():
+                try:
+                    parsed = json.loads(roles_json)
+                    if isinstance(parsed, list):
+                        roles = [str(r).strip() for r in parsed if str(r).strip()]
+                except Exception:
+                    roles = [r.strip() for r in roles_json.split(",") if r.strip()]
+            try:
+                res = multi_agent_runner(goal, roles=roles)
+            except TypeError:
+                res = multi_agent_runner(goal)
+            return json.dumps(res, ensure_ascii=False)
 
 
     if process_manager is not None:
@@ -1600,11 +1780,19 @@ def create_default_registry(
 
     if parallel_subagent_runner is not None:
         @registry.register
-        def parallel_delegate(tasks_json: str) -> str:
-            """Spawns multiple isolated subagents in parallel. tasks_json must be a JSON array of task strings."""
+        def parallel_delegate(tasks_json: str, role: str = "worker", verify: bool = True) -> str:
+            """Spawns multiple isolated subagents in parallel with shared budget, collective cancellation, and cross-verification. tasks_json must be a JSON array of task strings."""
             tasks = json.loads(tasks_json) if isinstance(tasks_json, str) else tasks_json
+            if orchestrated_parallel_runner is not None:
+                outcome = orchestrated_parallel_runner(
+                    list(tasks or []),
+                    role=(role or "worker"),
+                    max_workers=min(4, max(1, len(tasks or []))),
+                    verify=("aggregate" if verify else False),
+                )
+                return json.dumps(outcome, ensure_ascii=False)
             results = parallel_subagent_runner(tasks)
-            return json.dumps({"results": results}, ensure_ascii=False)
+            return json.dumps({"results": results, "verified": False}, ensure_ascii=False)
 
 
     if knowledge_base is not None:
@@ -1941,13 +2129,21 @@ def create_default_registry(
 
     if self_improver is not None:
         @registry.register
-        def self_improve_apply(target_path: str, new_content: str, reason: str = "") -> str:
-            """Tests a proposed code patch in an isolated copy and applies it only if all tests pass."""
+        def self_improve_apply(
+            target_path: str,
+            new_content: str,
+            reason: str = "",
+            test_command: str = "",
+            run_eval: bool = True,
+        ) -> str:
+            """Tests a proposed code patch in an isolated copy (tests + mandatory eval suite) and applies it only if verified; rolls back automatically on regression."""
             return json.dumps(
                 self_improver.propose_and_test_patch(
                     target_rel_path=target_path,
                     new_content=new_content,
                     reason=reason,
+                    test_command=test_command,
+                    run_eval=None if run_eval else False,
                 ),
                 ensure_ascii=False,
             )
@@ -1956,6 +2152,11 @@ def create_default_registry(
         def self_improve_rollback() -> str:
             """Rolls back the most recent self-improvement patch using its saved backup."""
             return json.dumps(self_improver.rollback_last(), ensure_ascii=False)
+
+        @registry.register
+        def self_improve_status() -> str:
+            """Returns the safe self-improvement engine status: eval availability, applied patches and recent history."""
+            return json.dumps(self_improver.status(), ensure_ascii=False)
 
 
     if human_gate_handler is not None:
@@ -1971,14 +2172,38 @@ def create_default_registry(
     if trajectory_store is not None:
         @registry.register
         def export_training_data(filename: str = "training_sft.jsonl", format: str = "sft") -> str:
-            """Exports recorded agent trajectories as SFT or DPO JSONL datasets for model fine-tuning."""
+            """Exports recorded agent trajectories as curated SFT, DPO, eval, failures, or curated JSONL datasets for fine-tuning/evaluation."""
             target = _safe_path(filename)
             return json.dumps(trajectory_store.export_dataset(target, format=format), ensure_ascii=False)
 
         @registry.register
         def replay_experience(query: str, limit: int = 3) -> str:
-            """Retrieves similar past solved task trajectories for few-shot guidance."""
+            """Retrieves similar past solved/failed task trajectories for few-shot guidance."""
             return json.dumps({"lessons": trajectory_store.retrieve_similar_lessons(query, limit=limit)}, ensure_ascii=False)
+
+        @registry.register
+        def dataset_stats() -> str:
+            """Returns counts and quality metrics for recorded SFT, DPO and failure trajectories."""
+            return json.dumps(trajectory_store.dataset_stats(), ensure_ascii=False)
+
+    if telemetry is not None:
+        @registry.register
+        def observability_report(limit: int = 10) -> str:
+            """Returns a full observability report: per-step/turn cost & time, failure dashboard, recurring errors, and extracted lessons."""
+            return json.dumps(telemetry.report(limit=limit), ensure_ascii=False)
+
+        @registry.register
+        def failure_lessons(limit: int = 5) -> str:
+            """Extracts deterministic operational lessons from recurring failures and failed tools to add to memory/skills."""
+            return json.dumps({"lessons": telemetry.extract_lessons(limit=limit)}, ensure_ascii=False)
+
+    if audit_log is not None:
+        @registry.register
+        def audit_log_verify(limit: int = 50) -> str:
+            """Verifies the tamper-evident hash chain of the tool-call audit log and returns recent entries."""
+            report = audit_log.verify()
+            report["entries_sample"] = audit_log.read(limit=limit)
+            return json.dumps(report, ensure_ascii=False)
 
 
     @registry.register

@@ -104,6 +104,12 @@ class AgentConfig:
     task_budget_seconds: float | None = field(default_factory=lambda: _opt_float_env("AGENT_TASK_BUDGET_SECONDS"))
     max_task_tool_calls: int | None = field(default_factory=lambda: _opt_int_env("AGENT_TASK_MAX_TOOL_CALLS"))
     max_task_cost_usd: float | None = field(default_factory=lambda: _opt_float_env("AGENT_TASK_MAX_COST_USD"))
+    multi_agent_max_seconds: float | None = field(default_factory=lambda: _opt_float_env("AGENT_MULTI_AGENT_BUDGET_SECONDS") or 180.0)
+    multi_agent_per_agent_seconds: float | None = field(default_factory=lambda: _opt_float_env("AGENT_SUBAGENT_BUDGET_SECONDS") or 90.0)
+    multi_agent_max_tool_calls: int | None = field(default_factory=lambda: _opt_int_env("AGENT_MULTI_AGENT_MAX_TOOL_CALLS"))
+    multi_agent_per_agent_tool_calls: int | None = field(default_factory=lambda: _opt_int_env("AGENT_SUBAGENT_MAX_TOOL_CALLS"))
+    multi_agent_max_cost_usd: float | None = field(default_factory=lambda: _opt_float_env("AGENT_MULTI_AGENT_MAX_COST_USD"))
+    multi_agent_max_workers: int = field(default_factory=lambda: _opt_int_env("AGENT_MULTI_AGENT_MAX_WORKERS") or 4)
     enable_cache: bool = field(default_factory=lambda: os.getenv("AGENT_ENABLE_CACHE", "").lower() in ("1", "true", "yes"))
     auto_docker_sandbox: bool | None = field(
         default_factory=lambda: (

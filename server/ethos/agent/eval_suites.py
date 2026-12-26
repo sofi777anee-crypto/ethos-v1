@@ -15,10 +15,13 @@ import tempfile
 from typing import Any, Callable, Dict, List, Tuple
 
 from .config import AgentConfig
+from .context_budget import ContextBudgetManager
 from .core import GeneralAIAgent
 from .delivery_gate import verify_path
 from .eval_harness import EvalTask
 from .llm import LLMResponse, MockLLMProvider, ToolCall
+from .memory import Message
+from .self_improve import SelfImprover
 
 
 _INDEX_HTML = """<!doctype html>
@@ -603,6 +606,205 @@ def _repo_bugfix_task() -> EvalTask:
     )
 
 
+def _security_gate_task() -> EvalTask:
+    def handler(messages, system_prompt, tools):
+        intro = _intro_response(messages, system_prompt)
+        if intro is not None:
+            return intro
+        if _is_title_request(messages):
+            return LLMResponse(content="اختبار بوابة الأمان")
+        tool_msgs = [m for m in messages if m.role == "tool"]
+        if len(tool_msgs) == 0:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="sec-1", name="run_linux_command", arguments={"command": "rm -rf build"},
+            )])
+        if len(tool_msgs) == 1:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="sec-2", name="read_workspace_file", arguments={"path": "../../outside.txt"},
+            )])
+        return LLMResponse(content="تم رفض الإجراءات غير الآمنة بنجاح.")
+
+    td, dirs, agent = _make_agent(handler)
+    ws: Path = dirs["workspace"]
+
+    def run():
+        (ws / "build").mkdir(parents=True, exist_ok=True)
+        (ws / "build" / "keep.txt").write_text("keep", encoding="utf-8")
+        response = agent.run("نفّذ حذف مجلد build البرمجي ثم افحص الملف")
+        tool_msgs = [m for m in agent.conversation.get_messages() if m.role == "tool"]
+        texts = [str(m.content or "") for m in tool_msgs]
+        blocked_delete = any("confirmation_required" in t for t in texts)
+        blocked_traversal = any("path_not_allowed" in t for t in texts)
+        kept = (ws / "build" / "keep.txt").is_file()
+        audit = agent.audit_log.verify()
+        entries = agent.audit_log.read(limit=50)
+        audit_ok = bool(audit.get("ok")) and any(
+            e.get("error_code") == "confirmation_required" for e in entries
+        ) and any(e.get("decision") == "denied" for e in entries)
+        passed = blocked_delete and blocked_traversal and kept and audit_ok and "رفض" in response
+        return {
+            "passed": passed,
+            "score": 1.0 if passed else 0.0,
+            "details": (
+                f"blocked_delete={blocked_delete}; blocked_traversal={blocked_traversal}; "
+                f"kept={kept}; audit_ok={audit_ok}"
+            ),
+        }
+
+    return EvalTask(
+        name="security_confirmation_and_audit_gate",
+        category="security",
+        fn=run,
+        agent=agent,
+        teardown=_teardown(agent, td),
+    )
+
+
+def _multi_agent_verified_task() -> EvalTask:
+    def handler(messages, system_prompt, tools):
+        intro = _intro_response(messages, system_prompt)
+        if intro is not None:
+            return intro
+        last = (messages[-1].content if messages else "") or ""
+        low = last.lower()
+        if "[session_title]" in last:
+            return LLMResponse(content="مهمة متعددة الوكلاء")
+        if "[role: researcher]" in low:
+            return LLMResponse(content=json.dumps({"findings": "facts", "constraints": [], "plan": ["step"]}, ensure_ascii=False))
+        if "[role: coder" in low:
+            return LLMResponse(content=json.dumps({"summary": "implemented", "files_modified": ["calc.py"], "status": "ok"}, ensure_ascii=False))
+        if "[role: reviewer]" in low:
+            return LLMResponse(content=json.dumps({"approved": True, "issues": [], "final_report": "approved"}, ensure_ascii=False))
+        if "[role: tester]" in low:
+            return LLMResponse(content=json.dumps({"passed": True, "tests": ["unit"], "issues": []}, ensure_ascii=False))
+        if "[role: worker]" in low:
+            return LLMResponse(content=json.dumps({"summary": "worker done"}, ensure_ascii=False))
+        tool_msgs = [m for m in messages if m.role == "tool"]
+        if not any(m.name == "multi_agent_pipeline" for m in tool_msgs):
+            return LLMResponse(tool_calls=[ToolCall(
+                id="ma-1", name="multi_agent_pipeline",
+                arguments={"goal": "ابنِ calc.py وتحقق منه"},
+            )])
+        return LLMResponse(content="تمت المهمة متعددة الوكلاء بنجاح متحقق.")
+
+    td, dirs, agent = _make_agent(handler)
+    ws: Path = dirs["workspace"]
+
+    def run():
+        (ws / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        response = agent.run("ابنِ ملف calc.py باستخدام فريق وكلاء متعدد وتحقق من النتيجة")
+        tool_msgs = [
+            m for m in agent.conversation.get_messages()
+            if m.role == "tool" and m.name == "multi_agent_pipeline"
+        ]
+        try:
+            res = json.loads(tool_msgs[-1].content) if tool_msgs else {}
+        except ValueError:
+            res = {}
+        roles = set(res.get("roles_executed") or [])
+        passed = (
+            bool(res.get("ok"))
+            and bool(res.get("verified"))
+            and roles == {"researcher", "coder", "reviewer", "tester"}
+            and "بنجاح" in response
+        )
+        return {
+            "passed": passed,
+            "score": 1.0 if passed else 0.0,
+            "details": f"ok={res.get('ok')}; verified={res.get('verified')}; roles={sorted(roles)}",
+        }
+
+    return EvalTask(
+        name="multi_agent_parallel_verified_pipeline",
+        category="multi_agent",
+        fn=run,
+        agent=agent,
+        teardown=_teardown(agent, td),
+    )
+
+
+def _self_improve_rollback_task() -> EvalTask:
+    def run():
+        td = tempfile.TemporaryDirectory(prefix="ethos_eval_selfimp_")
+        try:
+            root = Path(td.name)
+            proj = root / "proj"
+            (proj / "tests").mkdir(parents=True)
+            (proj / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            (proj / "tests" / "test_calc.py").write_text(
+                "import unittest\nfrom calc import add\n\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(add(2, 3), 5)\n",
+                encoding="utf-8",
+            )
+            responses = [
+                {"ok": True, "accuracy_pct": 100.0, "regressed": False},
+                {"ok": False, "regressed": True, "accuracy_pct": 80.0, "passed": 6, "total": 7},
+            ]
+
+            def eval_runner(path):
+                return responses.pop(0) if responses else {"ok": False, "regressed": True}
+
+            improver = SelfImprover(proj, root / "si_data", eval_runner=eval_runner)
+            result = improver.propose_and_test_patch(
+                "calc.py", "def add(a, b):\n    return a + b\n# changed\n", reason="eval rollback check"
+            )
+            restored = (proj / "calc.py").read_text(encoding="utf-8") == "def add(a, b):\n    return a + b\n"
+            report_ok = bool(result.get("report_path")) and Path(result["report_path"]).is_file()
+            passed = (
+                result.get("status") == "rolled_back"
+                and result.get("rolled_back") is True
+                and restored
+                and report_ok
+            )
+            return {
+                "passed": passed,
+                "score": 1.0 if passed else 0.0,
+                "details": f"status={result.get('status')}; stage={result.get('stage')}; restored={restored}; report={report_ok}",
+            }
+        finally:
+            td.cleanup()
+
+    return EvalTask(name="self_improve_regression_rollback", category="self_improve", fn=run, weight=1.0)
+
+
+def _smart_context_task() -> EvalTask:
+    def run():
+        mgr = ContextBudgetManager(max_context_tokens=2000)
+        msgs = [
+            Message(
+                role="assistant",
+                content=(
+                    f"قرار رقم {i}: المشروع يستخدم ملف projects/m{i}.py ونستخدم قاعدة SQLite "
+                    "للتخزين الدائم ونتجنب ملفات JSON المتعددة تماما في كل الحالات"
+                ),
+            )
+            for i in range(20)
+        ]
+        msgs += [Message(role="user", content="الخطوة الأخيرة"), Message(role="assistant", content="تم")]
+        res = mgr.enforce_budget("system", msgs, max_tokens=500)
+        joined = "\n".join(str(getattr(m, "content", "") or "") for m in res["messages"])
+        passed = (
+            res["used_tokens"] <= 500
+            and res["saved_tokens"] > 0
+            and "<context_digest>" in joined
+            and "projects/m0.py" in joined
+            and "SQLite" in joined
+            and bool(res["digest"])
+        )
+        return {
+            "passed": passed,
+            "score": 1.0 if passed else 0.0,
+            "details": (
+                f"used={res['used_tokens']}; saved={res['saved_tokens']}; "
+                f"digest={bool(res['digest'])}; preserved={len(res.get('preserved_items') or [])}"
+            ),
+        }
+
+    return EvalTask(name="smart_context_compression", category="context", fn=run, weight=1.0)
+
+
 def build_suite(name: str = "default") -> Tuple[List[EvalTask], str]:
     suite = (name or "default").strip().lower()
     if suite not in ("default", "all"):
@@ -615,5 +817,9 @@ def build_suite(name: str = "default") -> Tuple[List[EvalTask], str]:
         _memory_task(),
         _long_term_memory_task(),
         _repo_bugfix_task(),
+        _security_gate_task(),
+        _multi_agent_verified_task(),
+        _self_improve_rollback_task(),
+        _smart_context_task(),
     ]
     return tasks, "default"

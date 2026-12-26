@@ -169,7 +169,7 @@ class RepoEngineTests(unittest.TestCase):
             "repo_dir": "proj", "file_path": "../outside.py", "old_text": "a", "new_text": "b",
         })
         self.assertFalse(escape["ok"])
-        self.assertIn("escape", escape["error"].lower())
+        self.assertEqual(escape["error"], "path_not_allowed")
 
         # 2) Unified diff patch.
         diff = (

@@ -6,6 +6,18 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
+from .policy import redact_secrets
+
+
+def _redact_payload(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {str(k): _redact_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_payload(v) for v in value]
+    return value
+
 
 @dataclass
 class AgentEvent:
@@ -35,8 +47,15 @@ class EventBus:
                 self._subscribers.remove(fn)
         return unsubscribe
 
-    def emit(self, event_type: str, **payload: Any) -> AgentEvent:
-        evt = AgentEvent(event_type=event_type, session_id=self.session_id, payload=payload)
+    def emit(self, event_type: Any, **payload: Any) -> AgentEvent:
+        if isinstance(event_type, dict):
+            merged = dict(event_type)
+            etype = str(merged.pop("type", merged.pop("event_type", "event")))
+            payload = {**merged, **payload}
+        else:
+            etype = str(event_type)
+        safe_payload = _redact_payload(payload)
+        evt = AgentEvent(event_type=etype, session_id=self.session_id, payload=safe_payload)
         self._events.append(evt)
         with self.trace_file.open("a", encoding="utf-8") as f:
             f.write(json.dumps(asdict(evt), ensure_ascii=False, default=str) + "\n")

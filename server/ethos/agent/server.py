@@ -431,7 +431,7 @@ def create_http_server(
                 "/api/data-controls", "/api/computer", "/api/phone", "/api/wallet",
                 "/api/connectors", "/api/integrations", "/api/account",
                 "/api/email", "/api/mail-ethos", "/api/settings", "/api/usage",
-                "/api/google",
+                "/api/observability", "/api/security", "/api/google",
             )
             return any(path == prefix or path.startswith(prefix + "/") or path == prefix for prefix in prefixes)
 
@@ -1214,8 +1214,63 @@ def create_http_server(
                     turn_ms = float(summary.get("total_turn_ms", 0.0))
                     eff_ms = turn_ms if turn_ms > 0 else float(summary.get("total_llm_ms", 0.0))
                     summary["time_worked_sec"] = round(eff_ms / 1000.0, 2)
-                    summary["cache"] = target_agent.llm_cache.stats()
+                    summary["cache"] = (
+                        target_agent.cache_hub.stats()
+                        if hasattr(target_agent, "cache_hub")
+                        else target_agent.llm_cache.stats()
+                    )
+                    if hasattr(target_agent, "telemetry"):
+                        summary["failure_dashboard"] = target_agent.telemetry.failure_dashboard(limit=5)
+                        summary["route_counts"] = dict(target_agent.telemetry.summary().get("route_counts", {}))
                 self._send_json(200, summary)
+                return
+            if self.path == "/api/observability":
+                with target_lock:
+                    report = target_agent.telemetry.report(limit=10)
+                    cache = target_agent.cache_hub.stats() if hasattr(target_agent, "cache_hub") else {}
+                    audit = target_agent.audit_log.verify() if hasattr(target_agent, "audit_log") else {"ok": False}
+                    dataset = target_agent.trajectory_store.dataset_stats() if hasattr(target_agent, "trajectory_store") else {}
+                    si_status = target_agent.self_improver.status() if getattr(target_agent, "self_improver", None) is not None else {"enabled": False}
+                self._send_json(200, {
+                    "ok": True,
+                    "telemetry": report,
+                    "failure_dashboard": report.get("failure_dashboard", {}),
+                    "lessons": report.get("lessons", []),
+                    "cache": cache,
+                    "audit": audit,
+                    "dataset": dataset,
+                    "self_improve": si_status,
+                })
+                return
+            if self.path == "/api/security/audit":
+                params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                try:
+                    limit = max(1, min(500, int((params.get("limit") or ["100"])[0])))
+                except ValueError:
+                    limit = 100
+                with target_lock:
+                    audit_log = target_agent.audit_log
+                    entries = audit_log.read(limit=limit)
+                    verification = audit_log.verify()
+                self._send_json(200, {"ok": bool(verification.get("ok")), "entries": entries, "verification": verification})
+                return
+            if self.path == "/api/security/policy":
+                with target_lock:
+                    pol = target_agent.policy
+                    info = {
+                        "allowed_tools": sorted(pol.allowed_tools) if pol.allowed_tools is not None else None,
+                        "denied_tools": sorted(pol.denied_tools),
+                        "allowed_paths": sorted(pol.allowed_paths) if pol.allowed_paths is not None else None,
+                        "denied_paths": sorted(pol.denied_paths),
+                        "network_enabled": bool(pol.network_enabled),
+                        "allowed_domains": sorted(pol.allowed_domains) if pol.allowed_domains is not None else None,
+                        "denied_domains": sorted(pol.denied_domains),
+                        "allowed_env_vars": sorted(pol.allowed_env_vars) if pol.allowed_env_vars is not None else None,
+                        "denied_env_vars": sorted(pol.denied_env_vars),
+                        "require_confirmation": bool(pol.require_confirmation),
+                        "max_calls_per_turn": pol.max_calls_per_turn,
+                    }
+                self._send_json(200, {"ok": True, "policy": info})
                 return
             if self.path == "/api/environment":
                 backend = target_agent.execution_backend

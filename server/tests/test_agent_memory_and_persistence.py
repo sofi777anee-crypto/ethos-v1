@@ -526,6 +526,33 @@ class ServerDataRootIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200, search)
         self.assertEqual([f["id"] for f in search["facts"]], [new_id])
 
+    def test_observability_security_policy_and_audit_endpoints(self):
+        self._start_server()
+        status, chat = self._request("POST", "/api/chat", {"message": "مرحبا"})
+        self.assertEqual(status, 200, chat)
+        status, obs = self._request("GET", "/api/observability")
+        self.assertEqual(status, 200, obs)
+        self.assertTrue(obs["ok"], obs)
+        self.assertIn("telemetry", obs)
+        self.assertIn("failure_dashboard", obs)
+        self.assertIn("cache", obs)
+        self.assertIn("dataset", obs)
+        self.assertIn("self_improve", obs)
+        self.assertTrue(obs["audit"].get("ok"), obs)
+        status, audit = self._request("GET", "/api/security/audit")
+        self.assertEqual(status, 200, audit)
+        self.assertTrue(audit["verification"]["ok"], audit)
+        status, policy = self._request("GET", "/api/security/policy")
+        self.assertEqual(status, 200, policy)
+        pol = policy["policy"]
+        self.assertTrue(pol["require_confirmation"])
+        self.assertIn(".env", pol["denied_paths"])
+        self.assertIn("PATH", pol["denied_env_vars"])
+        status, usage = self._request("GET", "/api/usage")
+        self.assertEqual(status, 200, usage)
+        self.assertIn("cache", usage)
+        self.assertIn("failure_dashboard", usage)
+
 
 if __name__ == "__main__":
     unittest.main()

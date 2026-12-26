@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 from .backends import ExecutionBackend, LocalLinuxBackend, resolve_execution_backend
 from .cancellation import TurnControl, TurnCancelled, cancellation_scope, check_cancelled, current_control
 from .browser import ChromeBrowser
-from .cache import LLMCache
+from .cache import CacheHub, LLMCache, UnifiedCache
 from .config import AgentConfig
 from .automations import EventAutomationEngine
 from .design_canvas import DesignCanvasManager
@@ -34,9 +34,13 @@ from .webapp_host import WebAppHostManager
 from .cron import CronScheduler
 from .critic import CriticVerifier
 from .events import EventBus
-from .context_budget import ContextBudgetManager, prune_tool_output
+from .context_budget import ContextBudgetManager, extract_key_lines, is_important_line, prune_tool_output
 from .fts_memory import FTS5MemoryIndex
-from .multi_agent import MultiAgentOrchestrator
+from .multi_agent import (
+    BudgetTracker,
+    MultiAgentOrchestrator,
+    get_agent_context,
+)
 from .google_workspace import GoogleWorkspaceClient
 from .knowledge import KnowledgeBase
 from .llm import BaseLLMProvider, create_llm_provider
@@ -45,6 +49,7 @@ from .long_term_memory import LongTermMemoryStore, auto_summarize_session, extra
 from .planner import TaskPlanner
 from .plugins import PluginLoader
 from .policy import ToolPolicy, redact_secrets
+from .security import AuditLog
 from .rl_export import TrajectoryStore
 from .router import ModelRouter, MultiProviderRouter
 from .scratchpad import SpillManager
@@ -64,6 +69,7 @@ from .tools import ToolRegistry, create_default_registry
 _READ_ONLY_TOOLS = frozenset({
     "calculator", "read_workspace_file", "list_workspace_files", "web_search",
     "browse_url", "deep_research", "youtube_get_transcript", "media_extract_video_info",
+    "knowledge_search", "repo_inspect", "git_diff",
 })
 
 
@@ -248,6 +254,7 @@ class GeneralAIAgent:
         _is_subagent: bool = False,
         session_store: Optional[SessionStore] = None,
         initial_session_id: str = "",
+        audit_log: Optional[AuditLog] = None,
     ) -> None:
         self.config = config or AgentConfig()
         self.config.ensure_directories()
@@ -271,6 +278,7 @@ class GeneralAIAgent:
         self.connectors_hub = ConnectorsHub(self.config.data_dir)
         self.project_memory = ProjectMemoryStore(self.config.profile_dir)
         self.long_term_memory = LongTermMemoryStore(self.config.profile_dir / "long_term_memory.db")
+        self.audit_log = audit_log or AuditLog(self.config.profile_dir / "audit" / "audit.jsonl")
         self.mobile_builder = MobileAppBuilder(self.config.workspace_dir, self.config.data_dir, webapp_host=self.webapp_host)
         self.billing_portal = BillingPortalManager(self.config.data_dir)
         self.video_timeline = VideoTimelineManager(self.config.workspace_dir, self.config.data_dir)
@@ -324,7 +332,13 @@ class GeneralAIAgent:
         self.google_client = GoogleWorkspaceClient(self.config.data_dir)
         self.trajectory_store = TrajectoryStore(self.config.data_dir)
         self.llm_cache = LLMCache(self.config.data_dir / "llm_cache.db")
-        self.self_improver = None if _is_subagent else SelfImprover(Path(__file__).resolve().parent.parent, self.config.data_dir)
+        if _is_subagent:
+            self.self_improver = None
+        else:
+            _project_root = Path(__file__).resolve().parents[3]
+            if not (_project_root / "server" / "ethos").is_dir():
+                _project_root = Path(__file__).resolve().parents[1]
+            self.self_improver = SelfImprover(_project_root, self.config.data_dir)
         self.model_router: Optional[ModelRouter] = model_router
         self.multi_router: Optional[MultiProviderRouter] = multi_router
         self.conversation = ConversationMemory(max_messages=self.config.max_history_messages)
@@ -383,6 +397,8 @@ class GeneralAIAgent:
             execution_backend=self.execution_backend,
             planner=self.planner,
             parallel_subagent_runner=parallel_fn,
+            multi_agent_runner=None if _is_subagent else self.run_multi_agent_pipeline,
+            orchestrated_parallel_runner=None if _is_subagent else self._run_orchestrated_parallel,
             knowledge_base=self.knowledge_base,
             critic_verifier=self.critic,
             policy=self.policy,
@@ -395,6 +411,8 @@ class GeneralAIAgent:
             trajectory_store=self.trajectory_store,
             human_gate_handler=None if _is_subagent else self.wait_for_human_takeover,
             conversation_id=self.session_id,
+            audit_log=self.audit_log,
+            telemetry=self.telemetry,
         )
 
         self.on_tool_call = on_tool_call
@@ -407,6 +425,15 @@ class GeneralAIAgent:
         self.cross_session_tool_cache = CrossSessionToolCache()
         self.persistent_tool_cache = PersistentToolCache(self.config.data_dir / "tool_cache.db")
         self.semantic_cache = SemanticQueryCache(self.config.data_dir / "semantic_cache.db")
+        self.unified_cache = UnifiedCache(self.config.profile_dir / "unified_cache.db")
+        self.cache_hub = CacheHub(
+            self.config.profile_dir,
+            llm_cache=self.llm_cache,
+            persistent_tool_cache=self.persistent_tool_cache,
+            semantic_cache=self.semantic_cache,
+            unified_cache=self.unified_cache,
+        )
+        self._tool_elapsed: Dict[str, float] = {}
         self._base_model = self.config.model
         self._hooks: Dict[str, List[Callable[..., Any]]] = {
             "before_llm": [],
@@ -751,49 +778,225 @@ class GeneralAIAgent:
 
         return base + "\n\n" + "\n\n".join(extra_blocks)
 
-    def _run_subagent(self, task: str) -> str:
+    def _multi_agent_budget(self) -> BudgetTracker:
+        return BudgetTracker(
+            max_seconds=getattr(self.config, "multi_agent_max_seconds", None),
+            max_tool_calls=getattr(self.config, "multi_agent_max_tool_calls", None),
+            max_cost_usd=getattr(self.config, "multi_agent_max_cost_usd", None),
+        )
+
+    def _make_multi_agent_orchestrator(
+        self,
+        *,
+        verifier: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        budget: Optional[BudgetTracker] = None,
+        max_workers: Optional[int] = None,
+    ) -> MultiAgentOrchestrator:
+        orch = MultiAgentOrchestrator(
+            subagent_runner=lambda role, prompt: self._run_subagent(prompt, role=role),
+            verifier=verifier,
+            max_workers=max_workers or int(getattr(self.config, "multi_agent_max_workers", 4) or 4),
+            budget=budget or self._multi_agent_budget(),
+        )
+        orch.per_agent_seconds = getattr(self.config, "multi_agent_per_agent_seconds", None)
+        orch.per_agent_tool_calls = getattr(self.config, "multi_agent_per_agent_tool_calls", None)
+        return orch
+
+    def _verify_multi_agent_result(self, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Verification tool step for multi-agent pipelines: delivery gate on reported files or findings check."""
+        handoffs = context.get("handoffs") or {}
+        coder = handoffs.get("coder") if isinstance(handoffs, dict) else None
+        if isinstance(coder, dict):
+            files = [str(f) for f in (coder.get("files_modified") or []) if str(f).strip()]
+            if not files:
+                return {
+                    "passed": False,
+                    "reason": "no_files_reported_for_verification",
+                    "issues": ["لم يبلغ المنفذ عن أي ملفات معدلة للتحقق منها."],
+                }
+            report = self.verify_delivery_files(files)
+            return {
+                "passed": bool(report.get("ok")),
+                "files_checked": files,
+                "errors": report.get("errors", [])[:8],
+                "warnings": report.get("warnings", [])[:8],
+            }
+        researcher = handoffs.get("researcher") if isinstance(handoffs, dict) else None
+        if isinstance(researcher, dict) and (researcher.get("findings") or researcher.get("summary")):
+            return {"passed": True, "mode": "research_findings_present"}
+        results = context.get("results") if isinstance(context, dict) else None
+        if isinstance(results, list) and results:
+            passed = all(bool(item.get("ok")) and bool(str(item.get("output") or "").strip()) for item in results)
+            return {"passed": passed, "count": len(results), "mode": "parallel_outputs_present"}
+        result = context.get("result") if isinstance(context, dict) else None
+        if isinstance(result, dict):
+            return {
+                "passed": bool(result.get("ok")) and bool(str(result.get("output") or "").strip()),
+                "mode": "single_output_present",
+            }
+        return {"passed": False, "reason": "nothing_to_verify"}
+
+    def _run_subagent(
+        self,
+        task: str,
+        role: str = "",
+        budget: Optional[BudgetTracker] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        ctx = get_agent_context()
+        effective_role = (role or (ctx.role if ctx else "") or "").strip().lower()
+        effective_budget = budget or (ctx.budget if ctx else None)
+        effective_cancel = cancel_event or (ctx.cancel_event if ctx else None)
+        if effective_cancel is not None and effective_cancel.is_set():
+            raise TurnCancelled("cancelled_or_budget_exceeded")
+        if effective_budget is not None and effective_budget.exceeded():
+            raise TurnCancelled("cancelled_or_budget_exceeded")
+        prompt = task
+        if effective_role and not task.lstrip().startswith("[Role:"):
+            prompt = f"[Role: {effective_role}] {task}"
+        # Subagents inherit the parent's security policy but can never self-confirm dangerous actions.
+        child_policy = replace(self.policy, confirmation_handler=None)
         child = GeneralAIAgent(
             config=self.config,
             llm=self.llm,
             fallback_llm=self.fallback_llm,
             _is_subagent=True,
+            policy=child_policy,
+            audit_log=self.audit_log,
         )
         run_id = f"sub_{len(self.subagent_runs) + 1}"
-        rec = {"id": run_id, "task": task[:160], "status": "running", "result_preview": ""}
+        rec = {"id": run_id, "task": task[:160], "role": effective_role, "status": "running", "result_preview": ""}
         self.subagent_runs.append(rec)
         if hasattr(self, "event_bus"):
-            self.event_bus.emit({"type": "subagent_start", "id": run_id, "task": task[:160]})
+            self.event_bus.emit("subagent_start", id=run_id, task=task[:160], role=effective_role)
+        control = child.create_turn_control()
+        done_event = threading.Event()
+        watcher: Optional[threading.Thread] = None
+        started_wall = time.perf_counter()
+        remaining_at_start = effective_budget.remaining_seconds() if effective_budget is not None else None
+
+        def _watch() -> None:
+            while not done_event.wait(0.05):
+                wall_elapsed = time.perf_counter() - started_wall
+                timed_out = bool(remaining_at_start is not None and wall_elapsed >= remaining_at_start)
+                if effective_budget is not None and effective_budget.exceeded():
+                    timed_out = True
+                if (effective_cancel is not None and effective_cancel.is_set()) or timed_out:
+                    try:
+                        child.cancel_turn(control.request_id)
+                    except Exception:
+                        pass
+                    return
+
+        if effective_cancel is not None or effective_budget is not None:
+            watcher = threading.Thread(target=_watch, name=f"subagent-watch-{run_id}", daemon=True)
+            watcher.start()
+        t0 = started_wall
         try:
-            out = child._run_controlled(task, cancellation=current_control())
+            out = child._run_controlled(prompt, cancellation=control)
             rec["status"] = "completed"
             rec["result_preview"] = str(out)[:240]
             if hasattr(self, "event_bus"):
-                self.event_bus.emit({"type": "subagent_done", "id": run_id, "status": "completed", "preview": rec["result_preview"]})
+                self.event_bus.emit("subagent_done", id=run_id, status="completed", role=effective_role, preview=rec["result_preview"])
             return out
         except TurnCancelled:
             rec["status"] = "stopped"
+            rec["result_preview"] = "cancelled_or_budget_exceeded"
+            if hasattr(self, "event_bus"):
+                self.event_bus.emit("subagent_done", id=run_id, status="stopped", role=effective_role)
             raise
         except Exception as exc:
             rec["status"] = "failed"
             rec["result_preview"] = str(exc)[:200]
             if hasattr(self, "event_bus"):
-                self.event_bus.emit({"type": "subagent_done", "id": run_id, "status": "failed"})
+                self.event_bus.emit("subagent_done", id=run_id, status="failed", role=effective_role)
             raise
         finally:
+            done_event.set()
+            if watcher is not None:
+                watcher.join(timeout=1.0)
+            try:
+                child.release_turn_control(control)
+            except Exception:
+                pass
+            if effective_budget is not None:
+                try:
+                    summary = child.telemetry.summary()
+                    effective_budget.consume(
+                        seconds=time.perf_counter() - t0,
+                        tool_calls=int(summary.get("tool_calls", 0) or 0),
+                        cost_usd=float(summary.get("estimated_cost_usd", 0.0) or 0.0),
+                        tokens=int(summary.get("total_tokens", 0) or 0),
+                    )
+                except Exception:
+                    pass
             child.shutdown()
-
 
     def _run_parallel_subagents(self, tasks: List[str]) -> List[Dict[str, str]]:
         self.event_bus.emit("parallel_swarm_started", count=len(tasks))
-        def _run_one(idx_task):
-            idx, t = idx_task
-            out = self._run_subagent(t)
-            return {"task_index": idx, "task": t, "output": out}
-        with ThreadPoolExecutor(max_workers=min(4, max(1, len(tasks)))) as pool:
-            futures = [pool.submit(contextvars.copy_context().run, _run_one, item) for item in enumerate(tasks)]
-            results = [future.result() for future in futures]
-        self.event_bus.emit("parallel_swarm_completed", count=len(results))
+        orch = self._make_multi_agent_orchestrator(
+            verifier=self._verify_multi_agent_result,
+            max_workers=min(4, max(1, len(tasks))),
+        )
+        outcome = orch.run_parallel(
+            tasks,
+            role="researcher",
+            verify="aggregate",
+            max_workers=min(4, max(1, len(tasks))),
+            cancel_on_failure=True,
+        )
+        results: List[Dict[str, str]] = []
+        for item in outcome.get("results", []):
+            results.append({
+                "task_index": item.get("task_index", 0),
+                "task": item.get("task", ""),
+                "output": item.get("output", ""),
+                "status": "completed" if item.get("ok") else ("cancelled" if item.get("cancelled") else "failed"),
+                "verified": bool(item.get("verified")),
+                "error": item.get("error", ""),
+            })
+        self.event_bus.emit(
+            "parallel_swarm_completed",
+            count=len(results),
+            verified=bool(outcome.get("verified")),
+            cancelled=bool(outcome.get("cancelled")),
+        )
         return results
+
+    def _run_orchestrated_parallel(
+        self,
+        tasks: List[str],
+        *,
+        role: str = "researcher",
+        max_workers: int = 4,
+        verify: Any = "aggregate",
+    ) -> Dict[str, Any]:
+        orch = self._make_multi_agent_orchestrator(
+            verifier=self._verify_multi_agent_result,
+            max_workers=max_workers,
+        )
+        outcome = orch.run_parallel(
+            tasks, role=role, verify=verify, max_workers=max_workers, cancel_on_failure=True
+        )
+        compact = []
+        for item in outcome.get("results", []):
+            compact.append({
+                "task_index": item.get("task_index", 0),
+                "task": item.get("task", ""),
+                "status": "completed" if item.get("ok") else ("cancelled" if item.get("cancelled") else "failed"),
+                "output": item.get("output", ""),
+                "result": item.get("result", {}),
+                "verified": bool(item.get("verified")),
+                "error": item.get("error", ""),
+            })
+        return {
+            "ok": bool(outcome.get("ok")),
+            "verified": bool(outcome.get("verified")),
+            "cancelled": bool(outcome.get("cancelled")),
+            "results": compact,
+            "budget": outcome.get("budget", {}),
+            "review": outcome.get("review", {}),
+        }
 
     def save_checkpoint(self, name: str = "") -> Path:
         ckpt_dir = self.config.data_dir / "checkpoints"
@@ -847,33 +1050,186 @@ class GeneralAIAgent:
             return "لا توجد نقطة حفظ سابقة لاستئنافها."
         return self.run(instruction)
 
+    def _route_model(
+        self,
+        prompt: str,
+        phase: str = "execute",
+        iteration: int = 0,
+        context_tokens: int = 0,
+    ) -> str:
+        """Routes to fast/strong model by task complexity/phase and records the decision in telemetry."""
+        if self.model_router is None:
+            return self.config.model
+        try:
+            decision = self.model_router.route(
+                prompt, phase=phase, iteration=iteration, context_tokens=context_tokens
+            )
+        except Exception:
+            decision = {
+                "model": self.model_router.select_for_phase(prompt, phase=phase, iteration=iteration),
+                "tier": "strong" if phase in ("plan", "reflect", "critic") else "fast",
+                "reason": "fallback", "intent": "general",
+            }
+        self.config.model = str(decision.get("model") or self.config.model)
+        try:
+            self.telemetry.record_route(
+                self.config.model,
+                tier=str(decision.get("tier", "")),
+                reason=str(decision.get("reason", "")),
+                intent=str(decision.get("intent", "")),
+                prompt_preview=prompt[:120],
+            )
+            self.event_bus.emit(
+                "model_routed",
+                model=self.config.model,
+                tier=decision.get("tier", ""),
+                reason=decision.get("reason", ""),
+                intent=decision.get("intent", ""),
+                phase=phase,
+                iteration=iteration,
+            )
+        except Exception:
+            pass
+        return self.config.model
+
+    def _invalidate_workspace_caches(self, tool_name: str = "") -> None:
+        """Clears caches that may be stale after a mutating tool call."""
+        try:
+            cleared = self.cross_session_tool_cache.clear()
+        except Exception:
+            cleared = 0
+        try:
+            res = self.cache_hub.invalidate_after_mutation(tool_name=tool_name)
+            self.event_bus.emit("cache_invalidated", tool=tool_name, cleared=cleared, invalidated=res)
+        except Exception:
+            pass
+
+    def _persist_telemetry_lessons(self) -> List[Dict[str, Any]]:
+        """Stores new failure lessons from telemetry into long-term memory (deduplicated)."""
+        try:
+            lessons = self.telemetry.pending_lessons(limit=3)
+        except Exception:
+            return []
+        stored: List[Dict[str, Any]] = []
+        keys: List[str] = []
+        for lesson in lessons:
+            try:
+                self.long_term_memory.remember(
+                    lesson["content"],
+                    scope="user",
+                    session_id=self.session_id,
+                    category=lesson.get("category", "lesson"),
+                    key=lesson.get("key", ""),
+                    tags=lesson.get("tags"),
+                    source=lesson.get("source", "auto_telemetry"),
+                    confidence=float(lesson.get("confidence", 0.6)),
+                    importance=float(lesson.get("importance", 0.7)),
+                )
+                keys.append(lesson["key"])
+                stored.append(lesson)
+            except Exception:
+                continue
+        if keys:
+            self.telemetry.mark_lessons_emitted(keys)
+            self.event_bus.emit("lessons_extracted", count=len(keys), keys=keys)
+        return stored
+
     def compress_context(self, keep_last: int = 4, use_llm: bool = True) -> str:
-        """Compresses older conversation turns via LLM summarization (with deterministic fallback)."""
+        """Smart compression: preserves file paths, decisions, errors and plan state instead of blind truncation."""
         msgs = self.conversation.get_messages()
         if len(msgs) <= keep_last:
             return "المحادثة قصيرة بالفعل ولا تحتاج إلى ضغط."
         older = msgs[:-keep_last]
-        bullets = [f"- ({m.role}): {m.content[:200]}" for m in older if m.content]
-        summary = "\n".join(bullets[-12:])
+        bullets: List[str] = []
+        for m in older:
+            content = getattr(m, "content", "") or ""
+            if not content:
+                continue
+            if getattr(m, "role", "") == "tool":
+                snippet = prune_tool_output(getattr(m, "name", "") or "tool", content, max_chars=700)
+            elif len(content) > 500:
+                snippet = content[:260] + " … " + content[-160:]
+            else:
+                snippet = content
+            bullets.append(f"- ({m.role}): {snippet}")
+        plan_block = ""
+        try:
+            plan_summary = self.planner.get_plan_summary()
+            if plan_summary:
+                steps_txt = " | ".join(
+                    f"{s.get('step_id')}. {s.get('title', '')} [{s.get('status', '')}]"
+                    for s in (plan_summary.get("steps") or [])[:12]
+                )
+                plan_block = f"الخطة الحالية: {plan_summary.get('goal', '')} — {steps_txt}"
+        except Exception:
+            plan_block = ""
+        summary = "\n".join(bullets[-14:])
+        if plan_block:
+            summary = (summary + "\n" + plan_block).strip()
         if use_llm:
             prev_model = self.config.model
             if self.model_router is not None:
-                self.config.model = self.model_router.select_for_phase("", phase="compress")
+                self._route_model("", phase="compress")
             try:
                 transcript = "\n".join(bullets[-20:])
+                if plan_block:
+                    transcript += "\n" + plan_block
                 resp = self.llm.generate(
-                    messages=[Message(role="user", content=f"لخص نقاط الحوار التالية بإيجاز شديد مع حفظ الحقائق والأرقام:\n{transcript}")],
-                    system_prompt="أنت ملخص محادثات دقيق وموجز.",
+                    messages=[Message(
+                        role="user",
+                        content=(
+                            "لخص الحوار التالي بإيجاز شديد مع الحفاظ الحرفي على مسارات الملفات والقرارات "
+                            f"والأخطاء والخطوات والأرقام (لا تحذفها):\n{transcript}"
+                        ),
+                    )],
+                    system_prompt="أنت ملخص محادثات دقيق وموجز يحافظ على المسارات والقرارات والأخطاء.",
                     tools=ToolRegistry(),
                 )
                 if resp.content and resp.content.strip():
-                    summary = resp.content.strip()
+                    llm_summary = resp.content.strip()
+                    extras: List[str] = []
+                    if plan_block and plan_block not in llm_summary:
+                        extras.append(plan_block)
+                    # Merge any file paths that the LLM summary dropped.
+                    missing_paths = [
+                        p for p in dict.fromkeys(
+                            re.findall(r"[\w./-]+\.(?:py|js|ts|html|css|json|md|txt|yaml|yml|toml|sql|sh)", transcript)
+                        )
+                        if p not in llm_summary
+                    ][:12]
+                    if missing_paths:
+                        extras.append("ملفات محفوظة: " + ", ".join(missing_paths))
+                    # Preserve decisions/errors/URLs/commands that the LLM summary omitted.
+                    preserved_key_lines: List[str] = []
+                    seen_key: set[str] = set()
+                    for old_msg in older:
+                        for line in extract_key_lines(getattr(old_msg, "content", "") or "", limit=4):
+                            clean = " ".join(line.split())
+                            if not clean or clean in seen_key or clean in llm_summary or len(clean) < 8:
+                                continue
+                            if not is_important_line(clean):
+                                continue
+                            seen_key.add(clean)
+                            preserved_key_lines.append("- " + clean[:300])
+                            if len(preserved_key_lines) >= 6:
+                                break
+                        if len(preserved_key_lines) >= 6:
+                            break
+                    if preserved_key_lines:
+                        extras.append("نقاط محفوظة:\n" + "\n".join(preserved_key_lines))
+                    summary = llm_summary + (("\n" + "\n".join(extras)) if extras else "")
             except Exception:
                 pass
             finally:
                 self.config.model = prev_model
         self.conversation.replace_with_summary(summary, keep_last=keep_last)
-        return f"تم ضغط {len(older)} رسالة سابقة مع الإبقاء على آخر {keep_last} رسائل."
+        self.event_bus.emit(
+            "context_compressed", compressed=len(older), kept=keep_last,
+            preserved_plan=bool(plan_block), preserved_paths=len(re.findall(
+                r"[\w./-]+\.(?:py|js|ts|html|css|json|md|txt|yaml|yml|toml|sql|sh)", summary
+            )),
+        )
+        return f"تم ضغط {len(older)} رسالة سابقة مع الإبقاء على آخر {keep_last} رسائل وحفظ المسارات والقرارات."
 
     def _configure_fallback_candidates(self) -> None:
         """Builds the ordered fallback providers: explicit fallback plus alternate models."""
@@ -918,8 +1274,16 @@ class GeneralAIAgent:
         raw_msgs = self.conversation.get_messages() if context_messages is None else context_messages
         budget_res = self.context_budget.enforce_budget(system_prompt, raw_msgs)
         msgs = budget_res["messages"]
-        if budget_res["trimmed_count"] > 0:
-            self.event_bus.emit("context_budget_trimmed", trimmed=budget_res["trimmed_count"], used_tokens=budget_res["used_tokens"])
+        if budget_res["trimmed_count"] > 0 or int(budget_res.get("saved_tokens") or 0) > 0:
+            self.event_bus.emit(
+                "context_budget_trimmed",
+                trimmed=budget_res["trimmed_count"],
+                compressed=budget_res.get("compressed_count", 0),
+                pruned_tool_outputs=budget_res.get("pruned_tool_outputs", 0),
+                saved_tokens=budget_res.get("saved_tokens", 0),
+                used_tokens=budget_res["used_tokens"],
+                max_tokens=budget_res.get("max_tokens", self.context_budget.max_context_tokens),
+            )
         for hook in self._hooks["before_llm"]:
             hook(msgs, system_prompt)
         in_chars = len(system_prompt) + sum(len(m.content or "") for m in msgs)
@@ -955,18 +1319,34 @@ class GeneralAIAgent:
             cached = self.llm_cache.get(cache_key)
             if cached is not None:
                 self.event_bus.emit("llm_cache_hit", model=self.config.model)
+                try:
+                    self.telemetry.record_cache(True, "llm")
+                except Exception:
+                    pass
                 tcs = [ToolCall(id=tc["id"], name=tc["name"], arguments=tc["arguments"]) for tc in cached.get("tool_calls", [])]
                 return LLMResponse(content=cached.get("content", ""), tool_calls=tcs)
+            try:
+                self.telemetry.record_cache(False, "llm")
+            except Exception:
+                pass
         if is_fresh_qa:
             from .llm import LLMResponse
             sem_hit = self.semantic_cache.get(msgs[0].content or "", model=self.config.model)
             if sem_hit is not None:
                 cached_reply, sim_score = sem_hit
                 self.event_bus.emit("semantic_cache_hit", similarity=sim_score, model=self.config.model)
+                try:
+                    self.telemetry.record_cache(True, "semantic")
+                except Exception:
+                    pass
                 if stream and on_token is not None:
                     on_token(cached_reply)
                     self._last_streamed_text = cached_reply
                 return LLMResponse(content=cached_reply, tool_calls=[])
+            try:
+                self.telemetry.record_cache(False, "semantic")
+            except Exception:
+                pass
         streamed_parts: List[str] = []
         preparing_seen = False
 
@@ -1336,11 +1716,26 @@ class GeneralAIAgent:
         if not self._is_subagent:
             msgs = self.conversation.get_messages()
             first_user = getattr(self, "_active_user_input", "") or next((m.content for m in msgs if m.role == "user"), "")
+            cur_turn = getattr(self.telemetry, "_current_turn", None) or {}
+            fail_reasons = list(cur_turn.get("failure_reasons") or [])
+            meta = {
+                "turn_id": cur_turn.get("turn_id", ""),
+                "model": self.config.model,
+                "llm_calls": int(cur_turn.get("llm_calls", 0)),
+                "tool_calls": int(cur_turn.get("tool_calls", 0)),
+                "tool_errors": int(cur_turn.get("tool_errors", 0)),
+                "cache_hits": int(cur_turn.get("cache_hits", 0)),
+                "cost_usd": round(float(cur_turn.get("cost_usd", 0.0) or 0.0), 6),
+                "tokens": int(cur_turn.get("tokens", 0) or 0),
+            }
             self.trajectory_store.record_run(
                 user_input=first_user,
                 final_response=final_text,
                 messages=msgs,
                 reflections=self.critic.reflection_history,
+                had_errors=bool(int(cur_turn.get("tool_errors", 0) or 0) > 0 or fail_reasons),
+                metadata=meta,
+                failure_reason=fail_reasons[-1] if fail_reasons else "",
             )
         if hasattr(self, "_active_turn_t0") and self._active_turn_t0 is not None:
             self.telemetry.record_turn((time.perf_counter() - self._active_turn_t0) * 1000.0)
@@ -1593,7 +1988,14 @@ class GeneralAIAgent:
                     step["state"] = state
             if preset is None:
                 self.event_bus.emit("tool_result", tool=tc.name, preview=result_str[:200])
-            is_err = '"error"' in result_str[:60]
+            is_err = state == "failed" or '"error"' in result_str[:80]
+            error_text = ""
+            if isinstance(result_data, dict):
+                raw_err = result_data.get("error") or result_data.get("message") or ""
+                if raw_err and is_err:
+                    error_text = str(raw_err)[:160]
+            if is_err and not error_text:
+                error_text = result_str[:120]
             if not is_err and hasattr(self, "_turn_ui"):
                 try:
                     artifact = json.loads(result_str)
@@ -1603,7 +2005,12 @@ class GeneralAIAgent:
                         self._turn_ui["artifacts"].append({"site": artifact})
                 except (ValueError, AttributeError):
                     pass
-            self.telemetry.record_tool(tc.name, is_error=is_err)
+            elapsed_ms = 0.0
+            try:
+                elapsed_ms = float(self._tool_elapsed.pop(tc.id, 0.0) or 0.0)
+            except Exception:
+                elapsed_ms = 0.0
+            self.telemetry.record_tool(tc.name, is_error=is_err, elapsed_ms=elapsed_ms, error=error_text)
             if not is_err and tc.name in ("write_workspace_file", "write_file", "edit_file") and isinstance(tc.arguments, dict):
                 fpath = tc.arguments.get("path") or tc.arguments.get("filename")
                 if fpath and hasattr(self, "_turn_modified_files"):
@@ -1691,17 +2098,36 @@ class GeneralAIAgent:
 
         def _cached_read(tc):
             signature = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+            cacheable = CrossSessionToolCache.is_cacheable(tc.name)
             if signature in memo:
                 self.event_bus.emit("tool_memo_hit", tool=tc.name)
+                try:
+                    self.telemetry.record_cache(True, "memo")
+                except Exception:
+                    pass
                 return signature, memo[signature]
             value = self.cross_session_tool_cache.get(tc.name, tc.arguments)
             if value is not None:
                 self.event_bus.emit("conversation_tool_cache_hit", tool=tc.name)
-            else:
-                value = self.persistent_tool_cache.get(tc.name, tc.arguments)
+                try:
+                    self.telemetry.record_cache(True, "conversation")
+                except Exception:
+                    pass
+                return signature, value
+            if cacheable:
+                value = self.cache_hub.get_tool(tc.name, tc.arguments)
                 if value is not None:
                     self.event_bus.emit("persistent_tool_cache_hit", tool=tc.name)
                     self.cross_session_tool_cache.put(tc.name, tc.arguments, value)
+                    try:
+                        self.telemetry.record_cache(True, "tool")
+                    except Exception:
+                        pass
+                    return signature, value
+            try:
+                self.telemetry.record_cache(False, "tool")
+            except Exception:
+                pass
             return signature, value
 
         # Keep response order around mutations. Only contiguous, explicitly
@@ -1725,6 +2151,7 @@ class GeneralAIAgent:
                     continue
                 _notify_call(tc, True)
                 result = self._execute_timed_tool(tc)
+                self._invalidate_workspace_caches(tc.name)
                 _record_result(tc, None, result)
                 index += 1
                 continue
@@ -1772,7 +2199,8 @@ class GeneralAIAgent:
                 if '"error"' not in result[:60]:
                     memo[signature] = result
                     self.cross_session_tool_cache.put(group_tc.name, group_tc.arguments, result)
-                    self.persistent_tool_cache.put(group_tc.name, group_tc.arguments, result)
+                    if CrossSessionToolCache.is_cacheable(group_tc.name):
+                        self.cache_hub.put_tool(group_tc.name, group_tc.arguments, result)
                 _record_result(group_tc, None, result)
             index = end
         for directive in directives:
@@ -1784,8 +2212,15 @@ class GeneralAIAgent:
         try:
             return self.tools.execute(call.name, call.arguments)
         finally:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            try:
+                if not hasattr(self, "_tool_elapsed") or self._tool_elapsed is None:
+                    self._tool_elapsed = {}
+                self._tool_elapsed[call.id] = elapsed_ms
+            except Exception:
+                pass
             self.event_bus.emit("tool_execution_timing", tool=call.name, call_id=call.id,
-                                elapsed_ms=round((time.perf_counter() - started) * 1000, 2))
+                                elapsed_ms=elapsed_ms)
 
     def _synthesize_on_limit(
         self,
@@ -1891,7 +2326,7 @@ class GeneralAIAgent:
         tiered_fast = getattr(self.config, "fast_model", None) or os.getenv("ETHOS_FAST_MODEL", "").strip()
         tiered_strong = getattr(self.config, "strong_model", None) or os.getenv("ETHOS_STRONG_MODEL", "").strip()
         if self.model_router is not None:
-            self.config.model = self.model_router.select_model(user_input)
+            self._route_model(user_input, phase="execute", iteration=0)
         elif tiered_fast or tiered_strong:
             intent_cat = intent_info.get("intent", "general")
             if (slash_mode == "fast" or (slash_mode != "deep" and intent_cat == "casual_or_qa")) and tiered_fast:
@@ -1963,7 +2398,7 @@ class GeneralAIAgent:
         while self.config.max_iterations is None or iteration < self.config.max_iterations:
             check_cancelled()
             if self.model_router is not None:
-                self.config.model = self.model_router.select_for_phase(user_input, phase="execute", iteration=iteration)
+                self._route_model(user_input, phase="execute", iteration=iteration)
             if iteration > 0:
                 cur_msgs = self.conversation.get_messages()
                 cur_chars = sum(len(m.content or "") for m in cur_msgs)
@@ -2006,7 +2441,7 @@ class GeneralAIAgent:
                     reflection_rounds += 1
                     self.event_bus.emit("reflection_started", round=reflection_rounds)
                     if self.model_router is not None:
-                        self.config.model = self.model_router.select_for_phase(user_input, phase="reflect", iteration=iteration)
+                        self._route_model(user_input, phase="reflect", iteration=iteration)
                     auto_verify = None
                     if self._turn_modified_files:
                         auto_verify = self.critic.verify(
@@ -2147,6 +2582,10 @@ class GeneralAIAgent:
                     used=budget_state.get("used", {}),
                     budget=budget_state.get("budget", {}),
                 )
+                try:
+                    self.telemetry.record_failure_reason("task_budget_exceeded:" + ",".join(str(r) for r in reasons[:2]))
+                except Exception:
+                    pass
                 return self._synthesize_on_limit(
                     stream=stream,
                     on_token=on_token,
@@ -2180,12 +2619,30 @@ class GeneralAIAgent:
     def _run_controlled(self, user_input, stream=False, on_token=None, cancellation=None):
         control = cancellation or self.create_turn_control()
         started = False
+        turn_started = False
         try:
             with cancellation_scope(control):
                 started = True
                 self._turn_ui = {"intro": [], "steps": [], "artifacts": [], "timeline": []}
-                return self._run_loop(user_input, stream=stream, on_token=on_token)
+                try:
+                    self.telemetry.begin_turn(user_input)
+                    turn_started = True
+                except Exception:
+                    turn_started = False
+                result = self._run_loop(user_input, stream=stream, on_token=on_token)
+                if turn_started:
+                    try:
+                        self.telemetry.end_turn(True, "", result if isinstance(result, str) else "")
+                        self._persist_telemetry_lessons()
+                    except Exception:
+                        pass
+                return result
         except TurnCancelled:
+            if turn_started:
+                try:
+                    self.telemetry.end_turn(False, "cancelled")
+                except Exception:
+                    pass
             if not started:
                 raise
             # Preserve completed work and close outstanding tool protocol records.
@@ -2209,6 +2666,14 @@ class GeneralAIAgent:
             self.session_store.save_presentation(self.session_id, stopped.timestamp, self._turn_ui)
             self.event_bus.emit("turn_cancelled", request_id=control.request_id)
             raise
+        except Exception as exc:
+            if turn_started:
+                try:
+                    self.telemetry.end_turn(False, f"{type(exc).__name__}: {str(exc)[:120]}")
+                    self.telemetry.record_failure_reason(f"{type(exc).__name__}: {str(exc)[:120]}")
+                except Exception:
+                    pass
+            raise
         finally:
             self.release_turn_control(control)
 
@@ -2227,12 +2692,15 @@ class GeneralAIAgent:
 
 
     def run_multi_agent_pipeline(self, goal: str, roles: Optional[List[str]] = None) -> Dict[str, Any]:
-        """Executes a goal through typed isolated role handoffs (Researcher -> Coder -> Reviewer)."""
-        def _role_runner(role: str, prompt: str) -> str:
-            return self._run_subagent(prompt)
-        orch = MultiAgentOrchestrator(subagent_runner=_role_runner)
+        """Executes a goal through typed, budgeted and cross-verified role handoffs."""
+        orch = self._make_multi_agent_orchestrator(verifier=self._verify_multi_agent_result)
         res = orch.run_pipeline(goal=goal, roles=roles)
-        self.event_bus.emit("multi_agent_handoff_completed", roles=res["roles_executed"])
+        self.event_bus.emit(
+            "multi_agent_handoff_completed",
+            roles=res.get("roles_executed", []),
+            ok=bool(res.get("ok")),
+            verified=bool(res.get("verified")),
+        )
         return res
 
     def run_structured(self, prompt: str, required_keys: Optional[List[str]] = None) -> Dict[str, Any]:

@@ -14,6 +14,12 @@ _CACHEABLE_CROSS_SESSION_TOOLS = frozenset({
     "deep_research",
     "youtube_get_transcript",
     "media_extract_video_info",
+    # Workspace reads are cached too and invalidated by the core on every mutation.
+    "read_workspace_file",
+    "list_workspace_files",
+    "knowledge_search",
+    "repo_inspect",
+    "git_diff",
 })
 
 
@@ -62,3 +68,13 @@ class CrossSessionToolCache:
             self._store.move_to_end(key)
             while len(self._store) > self.max_entries:
                 self._store.popitem(last=False)
+
+    def clear(self) -> int:
+        with self._lock:
+            count = len(self._store)
+            self._store.clear()
+            return count
+
+    def stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {"entries": len(self._store), "max_entries": self.max_entries}

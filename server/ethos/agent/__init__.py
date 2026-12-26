@@ -21,6 +21,13 @@ from .search import ParallelDeepSearch
 from .profiles import CredentialPool, ProfileManager
 from .project_memory import ProjectMemoryStore
 from .long_term_memory import LongTermMemoryStore
+from .security import AuditLog, SecurityGuard
+from .policy import ToolPolicy
+from .cache import CacheHub, UnifiedCache
+from .multi_agent import BudgetTracker, MultiAgentOrchestrator
+from .rl_export import TrajectoryStore
+from .self_improve import SelfImprover
+from .router import ModelRouter, MultiProviderRouter
 from .server import create_http_server
 from .site_verifier import verify_site
 from .skills import SkillManager
@@ -54,6 +61,18 @@ __all__ = [
     "CredentialPool",
     "ProfileManager",
     "ProjectMemoryStore",
+    "LongTermMemoryStore",
+    "AuditLog",
+    "SecurityGuard",
+    "ToolPolicy",
+    "CacheHub",
+    "UnifiedCache",
+    "BudgetTracker",
+    "MultiAgentOrchestrator",
+    "TrajectoryStore",
+    "SelfImprover",
+    "ModelRouter",
+    "MultiProviderRouter",
     "TelegramGateway",
     "GoogleWorkspaceClient",
     "IntegrationClient",

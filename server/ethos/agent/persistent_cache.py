@@ -63,6 +63,31 @@ class PersistentToolCache:
             conn.execute("UPDATE tool_cache SET updated_at = ? WHERE cache_key = ?", (now, key))
             return str(val)
 
+    def invalidate(self, *, tool_name: str = "", all_: bool = False) -> int:
+        with self._lock, managed_connection(self._connect()) as conn:
+            if all_:
+                cur = conn.execute("DELETE FROM tool_cache")
+            elif tool_name:
+                cur = conn.execute("DELETE FROM tool_cache WHERE tool_name = ?", (tool_name,))
+            else:
+                return 0
+            return int(cur.rowcount or 0)
+
+    def cleanup_expired(self, now_ts: Optional[float] = None) -> int:
+        now = now_ts if now_ts is not None else time.time()
+        with self._lock, managed_connection(self._connect()) as conn:
+            cur = conn.execute("DELETE FROM tool_cache WHERE expires_at <= ?", (now,))
+            return int(cur.rowcount or 0)
+
+    def stats(self) -> Dict[str, Any]:
+        with self._lock, managed_connection(self._connect()) as conn:
+            total = conn.execute("SELECT COUNT(*) FROM tool_cache").fetchone()[0]
+            by_tool = {
+                row["tool_name"]: row["c"]
+                for row in conn.execute("SELECT tool_name, COUNT(*) AS c FROM tool_cache GROUP BY tool_name").fetchall()
+            }
+        return {"entries": int(total), "by_tool": by_tool}
+
     def put(
         self,
         tool_name: str,
@@ -209,6 +234,25 @@ class SemanticQueryCache:
             if best_resp is not None and best_score >= self.similarity_threshold:
                 return (best_resp, round(best_score, 4))
             return None
+
+    def invalidate(self, *, model: str = "", all_: bool = False) -> int:
+        with self._lock, managed_connection(self._connect()) as conn:
+            if all_:
+                cur = conn.execute("DELETE FROM semantic_qa_cache")
+            elif model:
+                cur = conn.execute("DELETE FROM semantic_qa_cache WHERE model = ?", (model,))
+            else:
+                return 0
+            return int(cur.rowcount or 0)
+
+    def stats(self) -> Dict[str, Any]:
+        with self._lock, managed_connection(self._connect()) as conn:
+            total = conn.execute("SELECT COUNT(*) FROM semantic_qa_cache").fetchone()[0]
+            by_model = {
+                row["model"]: row["c"]
+                for row in conn.execute("SELECT model, COUNT(*) AS c FROM semantic_qa_cache GROUP BY model").fetchall()
+            }
+        return {"entries": int(total), "by_model": by_model}
 
     def put(
         self,

@@ -1,14 +1,14 @@
 {
   "schema": "ethos_eval_baseline_v1",
   "suite": "default",
-  "saved_at": "2026-12-25T20:03:01.971909+00:00",
+  "saved_at": "2026-12-26T12:40:46.961815+00:00",
   "accuracy_pct": 100.0,
   "pass_rate_pct": 100.0,
-  "passed": 7,
-  "total": 7,
-  "avg_latency_ms": 1583.78,
+  "passed": 11,
+  "total": 11,
+  "avg_latency_ms": 1740.29,
   "total_cost_usd": 0.0,
-  "total_tool_calls": 24,
+  "total_tool_calls": 27,
   "results": [
     {
       "name": "multi_file_website_publish",
@@ -55,6 +55,34 @@
     {
       "name": "repo_bugfix_verified_commit",
       "category": "code",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "security_confirmation_and_audit_gate",
+      "category": "security",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "multi_agent_parallel_verified_pipeline",
+      "category": "multi_agent",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "self_improve_regression_rollback",
+      "category": "self_improve",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "smart_context_compression",
+      "category": "context",
       "passed": true,
       "score": 1.0,
       "weight": 1.0
