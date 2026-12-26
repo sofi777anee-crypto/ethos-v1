@@ -16,3 +16,6 @@ __pycache__/
 
 # Agent evaluation run artifacts
 .eval_results/
+
+# Local Gradle/Kotlin caches
+.kotlin/

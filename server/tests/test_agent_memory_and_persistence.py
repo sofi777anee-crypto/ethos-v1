@@ -473,6 +473,59 @@ class ServerDataRootIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200, search)
         self.assertTrue(search.get("results"), search)
 
+    def test_long_term_memory_api_conflict_search_and_restart_persistence(self):
+        self._start_server()
+        status, created = self._request("POST", "/api/memory", {
+            "action": "remember",
+            "content": "المحرر المفضل هو VS Code",
+            "category": "preference",
+            "key": "editor",
+            "scope": "user",
+            "confidence": 0.9,
+        })
+        self.assertEqual(status, 200, created)
+        self.assertEqual(created["result"]["status"], "added")
+        first_id = created["result"]["memory"]["id"]
+
+        status, updated = self._request("POST", "/api/memory", {
+            "action": "remember",
+            "content": "المحرر المفضل هو Neovim",
+            "category": "preference",
+            "key": "editor",
+            "scope": "user",
+        })
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["result"]["status"], "updated")
+        self.assertEqual(updated["result"]["superseded"][0]["id"], first_id)
+        new_id = updated["result"]["memory"]["id"]
+
+        status, search = self._request("GET", "/api/memory/search?q=" + urllib.parse.quote("المحرر"))
+        self.assertEqual(status, 200, search)
+        self.assertEqual([f["content"] for f in search["facts"]], ["المحرر المفضل هو Neovim"])
+        self.assertEqual(search["episodes"], [])
+
+        status, patched = self._request("POST", "/api/memory", {
+            "action": "patch",
+            "memory_id": new_id,
+            "content": "المحرر المفضل هو Helix",
+            "importance": 0.95,
+        })
+        self.assertEqual(status, 200, patched)
+        self.assertEqual(patched["result"]["memory"]["content"], "المحرر المفضل هو Helix")
+
+        # Restart the server: the SQLite long-term memory must survive and stay searchable.
+        self._stop_server()
+        self._start_server()
+        status, mem = self._request("GET", "/api/memory")
+        self.assertEqual(status, 200, mem)
+        contents = [f["content"] for f in mem["facts"]]
+        self.assertIn("المحرر المفضل هو Helix", contents)
+        self.assertNotIn("المحرر المفضل هو Neovim", contents)
+        self.assertGreaterEqual(mem["stats"]["memories_superseded"], 1)
+        status, search = self._request("GET", "/api/memory/search?q=Helix")
+        self.assertEqual(status, 200, search)
+        self.assertEqual([f["id"] for f in search["facts"]], [new_id])
+
 
 if __name__ == "__main__":
     unittest.main()

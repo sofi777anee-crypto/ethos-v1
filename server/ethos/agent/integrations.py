@@ -78,6 +78,7 @@ class IntegrationClient:
         message: str,
         branch: str = "",
         token_env: str = "GITHUB_TOKEN",
+        files: Optional[list] = None,
     ) -> Dict[str, Any]:
         dest = self._safe_dir(repo_dir)
         if not dest.is_dir():
@@ -89,18 +90,83 @@ class IntegrationClient:
         if branch.strip():
             chk = self._run_git(["checkout", "-B", branch.strip()], cwd=dest)
             if chk["returncode"] != 0:
-                return chk
+                return {"ok": False, "error": "checkout_failed", "checkout": chk}
 
-        add_res = self._run_git(["add", "-A"], cwd=dest)
+        clean_files = []
+        for rel in files or []:
+            clean = str(rel or "").strip()
+            if clean.startswith("./"):
+                clean = clean[2:]
+            if not clean:
+                continue
+            target = (dest / clean).resolve()
+            if not target.is_relative_to(dest):
+                return {"ok": False, "error": f"Path escapes repository: {rel}"}
+            clean_files.append(clean)
+
+        if clean_files:
+            add_res = self._run_git(["add", "-A", "--"] + clean_files, cwd=dest)
+        else:
+            # Stage everything except common generated/cache/secret artifacts so
+            # the commit stays clean even when the repo has no .gitignore.
+            excludes = [
+                ":(exclude).kotlin", ":(exclude).eval_results", ":(exclude)__pycache__",
+                ":(exclude)*.pyc", ":(exclude).pytest_cache", ":(exclude).mypy_cache",
+                ":(exclude)node_modules", ":(exclude).DS_Store", ":(exclude)*.tmp",
+                ":(exclude)*.log", ":(exclude).env", ":(exclude).venv", ":(exclude)venv",
+            ]
+            add_res = self._run_git(["add", "-A", "--", "."] + excludes, cwd=dest)
         if add_res["returncode"] != 0:
-            return add_res
+            return {"ok": False, "error": "git_add_failed", "add": add_res}
+
+        staged = self._run_git(["diff", "--cached", "--name-only"], cwd=dest)
+        staged_files = [line.strip() for line in (staged.get("stdout") or "").splitlines() if line.strip()]
+        if not staged_files:
+            return {
+                "ok": False,
+                "error": "nothing_to_commit",
+                "message": "لا توجد تغييرات مجهزة للالتزام (nothing to commit).",
+                "staged_files": [],
+            }
 
         commit_res = self._run_git(["commit", "-m", message.strip() or "Agent update"], cwd=dest)
-        target_branch = branch.strip() or "HEAD"
+        if commit_res["returncode"] != 0:
+            return {
+                "ok": False,
+                "error": "commit_failed",
+                "message": (commit_res.get("stderr") or commit_res.get("stdout") or "git commit failed")[:600],
+                "commit": commit_res,
+                "staged_files": staged_files,
+            }
+
+        branch_res = self._run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=dest)
+        current_branch = (branch_res.get("stdout") or "").strip()
+        target_branch = branch.strip() or current_branch
+        if not target_branch or target_branch == "HEAD":
+            return {
+                "ok": False,
+                "error": "detached_head",
+                "message": "المستودع في حالة detached HEAD؛ حدد اسم فرع للرفع.",
+                "commit": commit_res,
+                "committed_files": staged_files,
+            }
         push_res = self._run_git(["push", "-u", "origin", target_branch], cwd=dest, token=token)
+        if push_res["returncode"] != 0:
+            return {
+                "ok": False,
+                "error": "push_failed",
+                "message": (push_res.get("stderr") or push_res.get("stdout") or "git push failed")[:600],
+                "commit": commit_res,
+                "push": push_res,
+                "committed_files": staged_files,
+                "branch": target_branch,
+            }
         return {
+            "ok": True,
             "commit": commit_res,
             "push": push_res,
+            "committed_files": staged_files,
+            "branch": target_branch,
         }
 
     def http_api_request(

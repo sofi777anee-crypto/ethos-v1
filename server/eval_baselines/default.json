@@ -1,14 +1,14 @@
 {
   "schema": "ethos_eval_baseline_v1",
   "suite": "default",
-  "saved_at": "2026-12-25T18:52:35.609794+00:00",
+  "saved_at": "2026-12-25T20:03:01.971909+00:00",
   "accuracy_pct": 100.0,
   "pass_rate_pct": 100.0,
-  "passed": 5,
-  "total": 5,
-  "avg_latency_ms": 692.26,
+  "passed": 7,
+  "total": 7,
+  "avg_latency_ms": 1583.78,
   "total_cost_usd": 0.0,
-  "total_tool_calls": 15,
+  "total_tool_calls": 24,
   "results": [
     {
       "name": "multi_file_website_publish",
@@ -41,6 +41,20 @@
     {
       "name": "persistent_memory_write",
       "category": "memory",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "long_term_memory_conflict_and_recall",
+      "category": "memory",
+      "passed": true,
+      "score": 1.0,
+      "weight": 1.0
+    },
+    {
+      "name": "repo_bugfix_verified_commit",
+      "category": "code",
       "passed": true,
       "score": 1.0,
       "weight": 1.0

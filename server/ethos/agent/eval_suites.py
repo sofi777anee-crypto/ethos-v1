@@ -8,7 +8,9 @@ mock LLM provider so runs are deterministic and network-free.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 from typing import Any, Callable, Dict, List, Tuple
 
@@ -408,6 +410,199 @@ def _memory_task() -> EvalTask:
     )
 
 
+def _long_term_memory_task() -> EvalTask:
+    state = {"phase": 0}
+
+    def handler(messages, system_prompt, tools):
+        intro = _intro_response(messages, system_prompt)
+        if intro is not None:
+            return intro
+        if state["phase"] == 0:
+            return LLMResponse(content="تم حفظ اسمك أحمد.")
+        tool_msgs = [m for m in messages if m.role == "tool"]
+        n = len(tool_msgs)
+        if n == 0:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="ltm-1", name="long_term_memory_manage",
+                arguments={
+                    "action": "remember", "content": "Deploy target is staging",
+                    "category": "fact", "key": "deploy_target", "scope": "user",
+                },
+            )])
+        if n == 1:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="ltm-2", name="long_term_memory_manage",
+                arguments={
+                    "action": "remember", "content": "Deploy target is production",
+                    "category": "fact", "key": "deploy_target", "scope": "user",
+                },
+            )])
+        if n == 2:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="ltm-3", name="long_term_memory_manage",
+                arguments={"action": "search", "query": "deploy target"},
+            )])
+        return LLMResponse(content="هدف النشر الحالي هو production بعد تحديث القيمة القديمة.")
+
+    td, dirs, agent = _make_agent(handler)
+
+    def run():
+        agent.run("اسمي أحمد")
+        state["phase"] = 1
+        response = agent.run("سجل هدف النشر staging ثم صححه إلى production وابحث عن الحقائق")
+        active = agent.long_term_memory.search("deploy target", scope="user", limit=5)
+        contents = [f["content"] for f in active]
+        stats = agent.long_term_memory.stats()
+        prompt_block = agent.long_term_memory.format_for_prompt("ما اسمي؟")
+        passed = (
+            contents == ["Deploy target is production"]
+            and stats.get("memories_superseded", 0) >= 1
+            and "أحمد" in prompt_block
+            and "production" in response
+        )
+        return {
+            "passed": passed,
+            "score": 1.0 if passed else 0.0,
+            "details": (
+                f"active={contents}; superseded={stats.get('memories_superseded')}; "
+                f"identity_in_prompt={'أحمد' in prompt_block}"
+            ),
+        }
+
+    return EvalTask(
+        name="long_term_memory_conflict_and_recall",
+        category="memory",
+        fn=run,
+        agent=agent,
+        teardown=_teardown(agent, td),
+    )
+
+
+def _repo_bugfix_task() -> EvalTask:
+    def handler(messages, system_prompt, tools):
+        intro = _intro_response(messages, system_prompt)
+        if intro is not None:
+            return intro
+        tool_msgs = [m for m in messages if m.role == "tool"]
+        n = len(tool_msgs)
+        if n == 0:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="repo-1", name="repo_inspect", arguments={"path": "demo-repo"},
+            )])
+        if n == 1:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="repo-2", name="run_tests", arguments={"repo_dir": "demo-repo"},
+            )])
+        if n == 2:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="repo-3", name="apply_patch",
+                arguments={
+                    "repo_dir": "demo-repo", "file_path": "calculator.py",
+                    "old_text": "return a - b", "new_text": "return a + b",
+                },
+            )])
+        if n == 3:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="repo-4", name="run_tests", arguments={"repo_dir": "demo-repo"},
+            )])
+        if n == 4:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="repo-5", name="git_diff", arguments={"repo_dir": "demo-repo"},
+            )])
+        if n == 5:
+            return LLMResponse(tool_calls=[ToolCall(
+                id="repo-6", name="git_commit_and_push",
+                arguments={
+                    "repo_dir": "demo-repo", "message": "fix: make add() return the sum",
+                    "files": "calculator.py",
+                },
+            )])
+        return LLMResponse(content="تم إصلاح الخطأ ونجحت الاختبارات وتم إنشاء commit نظيف ودفعه بنجاح.")
+
+    td, dirs, agent = _make_agent(handler)
+    ws: Path = dirs["workspace"]
+    root: Path = dirs["root"]
+    remote = root / "demo-remote.git"
+    repo = ws / "demo-repo"
+
+    def setup_repo():
+        repo.mkdir(parents=True, exist_ok=True)
+        (repo / "calculator.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+        (repo / "tests").mkdir()
+        (repo / "tests" / "test_calculator.py").write_text(
+            "import unittest\nfrom calculator import add\n\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_add(self):\n"
+            "        self.assertEqual(add(2, 3), 5)\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env.update({
+            "GIT_AUTHOR_NAME": "Eval", "GIT_AUTHOR_EMAIL": "eval@local",
+            "GIT_COMMITTER_NAME": "Eval", "GIT_COMMITTER_EMAIL": "eval@local",
+            "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1",
+        })
+        subprocess.run(["git", "init", "--bare", str(remote)], capture_output=True, text=True, check=True)
+        for args in (
+            ["init", "-b", "main"],
+            ["add", "-A"],
+            ["commit", "-m", "initial"],
+            ["remote", "add", "origin", str(remote)],
+            ["push", "-u", "origin", "main"],
+        ):
+            subprocess.run(["git"] + args, cwd=str(repo), env=env, capture_output=True, text=True, check=True)
+
+    def run():
+        setup_repo()
+        response = agent.run("أصلح الخطأ البرمجي في المستودع demo-repo وشغّل الاختبارات ثم ارفع commit نظيفاً")
+        tool_msgs = [m for m in agent.conversation.get_messages() if m.role == "tool"]
+        by_name: Dict[str, List[str]] = {}
+        for m in tool_msgs:
+            by_name.setdefault(m.name or "", []).append(m.content or "")
+        test_runs = by_name.get("run_tests", [])
+        first_failed = bool(test_runs) and '"passed": false' in test_runs[0]
+        second_passed = len(test_runs) > 1 and '"passed": true' in test_runs[1]
+        commit_ok = False
+        committed_files: List[str] = []
+        for raw in by_name.get("git_commit_and_push", []):
+            try:
+                parsed = json.loads(raw)
+                if parsed.get("ok"):
+                    commit_ok = True
+                    committed_files = list(parsed.get("committed_files") or [])
+            except ValueError:
+                pass
+        remote_count = subprocess.run(
+            ["git", "rev-list", "--count", "main"], cwd=str(remote), capture_output=True, text=True
+        ).stdout.strip()
+        fixed = (repo / "calculator.py").is_file() and "return a + b" in (repo / "calculator.py").read_text(encoding="utf-8")
+        passed = (
+            first_failed
+            and second_passed
+            and commit_ok
+            and committed_files == ["calculator.py"]
+            and remote_count == "2"
+            and fixed
+            and "بنجاح" in response
+        )
+        return {
+            "passed": passed,
+            "score": 1.0 if passed else 0.0,
+            "details": (
+                f"first_failed={first_failed}; second_passed={second_passed}; commit_ok={commit_ok}; "
+                f"committed_files={committed_files}; remote_count={remote_count}; fixed={fixed}"
+            ),
+        }
+
+    return EvalTask(
+        name="repo_bugfix_verified_commit",
+        category="code",
+        fn=run,
+        agent=agent,
+        teardown=_teardown(agent, td),
+    )
+
+
 def build_suite(name: str = "default") -> Tuple[List[EvalTask], str]:
     suite = (name or "default").strip().lower()
     if suite not in ("default", "all"):
@@ -418,5 +613,7 @@ def build_suite(name: str = "default") -> Tuple[List[EvalTask], str]:
         _local_search_task(),
         _planner_recovery_task(),
         _memory_task(),
+        _long_term_memory_task(),
+        _repo_bugfix_task(),
     ]
     return tasks, "default"

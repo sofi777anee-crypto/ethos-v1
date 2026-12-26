@@ -35,6 +35,7 @@ from typing import Any, Dict, Iterable, Optional
 from .core import GeneralAIAgent
 from .cron import CronWorker
 from .delivery_gate import verify_hosted_site
+from .long_term_memory import auto_summarize_session
 from .tenant import SlidingWindowRateLimiter, TenantManager
 
 
@@ -1109,7 +1110,38 @@ def create_http_server(
             if self.path == "/api/memory":
                 with target_lock:
                     mem = target_agent.memory_store.format_for_prompt()
-                self._send_json(200, {"memory": mem})
+                    ltm = target_agent.long_term_memory
+                    payload = {
+                        "memory": mem,
+                        "facts": ltm.search("", limit=100),
+                        "episodes": ltm.list_episodes(limit=30),
+                        "stats": ltm.stats(),
+                    }
+                self._send_json(200, payload)
+                return
+            if urllib.parse.urlparse(self.path).path == "/api/memory/search":
+                parsed_mem = urllib.parse.urlparse(self.path)
+                params = urllib.parse.parse_qs(parsed_mem.query)
+                query = str((params.get("q") or [""])[0]).strip()
+                since = str((params.get("since") or [""])[0]).strip()
+                until = str((params.get("until") or [""])[0]).strip()
+                scope = str((params.get("scope") or [""])[0]).strip().lower()
+                project_id = str((params.get("project_id") or [""])[0]).strip()
+                try:
+                    limit = max(1, min(50, int((params.get("limit") or ["10"])[0])))
+                except ValueError:
+                    limit = 10
+                with target_lock:
+                    ltm = target_agent.long_term_memory
+                    facts = ltm.search(
+                        query, scope=scope, project_id=project_id if project_id else None,
+                        since=since, until=until, limit=limit, touch=True,
+                    )
+                    episodes = ltm.search_episodes(
+                        query, since=since, until=until,
+                        project_id=project_id if project_id else None, limit=limit,
+                    )
+                self._send_json(200, {"ok": True, "query": query, "facts": facts, "episodes": episodes})
                 return
             if urllib.parse.urlparse(self.path).path == "/api/knowledge/search":
                 params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -2563,6 +2595,65 @@ def create_http_server(
                     target.write_text(content, encoding="utf-8")
                 self._send_json(200, {"ok": True, "name": rel_name, "size": len(content)})
                 return
+            if self.path == "/api/memory":
+                action = str(body.get("action") or "remember").strip().lower()
+                try:
+                    with target_lock:
+                        ltm = target_agent.long_term_memory
+                        if action == "remember":
+                            sc = str(body.get("scope") or "user").strip().lower() or "user"
+                            pid = str(body.get("project_id") or "").strip()
+                            if sc == "project" and not pid:
+                                pid = target_agent._active_project_id()
+                            item = ltm.remember(
+                                str(body.get("content") or ""),
+                                scope=sc,
+                                project_id=pid,
+                                session_id=str(body.get("session_id") or target_agent.session_id),
+                                category=str(body.get("category") or "fact"),
+                                key=str(body.get("key") or ""),
+                                tags=body.get("tags"),
+                                source=str(body.get("source") or "api"),
+                                confidence=float(body.get("confidence", 0.85)),
+                                importance=float(body.get("importance", 0.7)),
+                                supersedes=str(body.get("supersedes") or ""),
+                            )
+                            self._send_json(200, {"ok": True, "result": item})
+                            return
+                        if action == "patch":
+                            patch_kwargs: Dict[str, Any] = {"memory_id": str(body.get("memory_id") or "")}
+                            for field in ("content", "category", "tags", "confidence", "importance"):
+                                if body.get(field) is not None:
+                                    patch_kwargs[field] = body[field]
+                            res = ltm.patch(**patch_kwargs)
+                            self._send_json(200 if not res.get("error") else 400, {"ok": not res.get("error"), "result": res})
+                            return
+                        if action == "forget":
+                            res = ltm.forget(
+                                memory_id=str(body.get("memory_id") or ""),
+                                key=str(body.get("key") or ""),
+                                content=str(body.get("content") or ""),
+                                scope=str(body.get("scope") or ""),
+                                project_id=body.get("project_id") if body.get("project_id") else None,
+                            )
+                            self._send_json(200, {"ok": True, "result": res})
+                            return
+                        if action == "summarize":
+                            sid = str(body.get("session_id") or target_agent.session_id)
+                            res = auto_summarize_session(
+                                target_agent.session_store,
+                                ltm,
+                                sid,
+                                min_messages=int(body.get("min_messages") or 1),
+                                project_id=str(body.get("project_id") or ""),
+                                force=bool(body.get("force", False)),
+                            )
+                            self._send_json(200, {"ok": True, "result": res})
+                            return
+                    self._send_json(400, {"ok": False, "error": f"Unknown memory action: {action}"})
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": _safe_err(exc)})
+                return
             if self.path.startswith("/api/projects/") and self.path.endswith("/memory"):
                 segs = [s for s in self.path.split("/") if s]
                 if len(segs) == 4 and segs[0] == "api" and segs[1] == "projects" and segs[3] == "memory":
@@ -2995,9 +3086,13 @@ def create_http_server(
                         last_args: Dict[str, Any] = {}
 
                         def _tool_icon(name: str) -> str:
-                            if name in ("run_linux_command", "run_python_code", "process_start", "process_input", "process_output", "git_clone", "git_commit_and_push"):
+                            if name in (
+                                "run_linux_command", "run_python_code", "process_start", "process_input", "process_output",
+                                "git_clone", "git_commit_and_push", "github_create_pr", "repo_inspect", "run_tests",
+                                "lint", "typecheck", "git_diff", "git_revert_change", "repo_verify",
+                            ):
                                 return "terminal"
-                            if name in ("write_workspace_file", "read_workspace_file", "deliver_file"):
+                            if name in ("write_workspace_file", "read_workspace_file", "deliver_file", "apply_patch"):
                                 return "editor"
                             if name in ("browse_url", "browser_open", "browser_elements", "browser_click", "browser_fill", "browser_select", "browser_upload", "chrome_interact", "chrome_screenshot", "browser_screenshot", "browser_click_xy", "browser_scroll", "web_search", "deep_research"):
                                 return "browser"
@@ -3013,12 +3108,16 @@ def create_http_server(
                             if n == "request_human_takeover":
                                 send_evt({"human_takeover": {"reason": str(a.get("reason", "")), "url": str(a.get("url", ""))}})
                             send_evt({"tool_step": {"name": n, "call_id": getattr(target_agent, "_ui_call_id", ""), "icon": _tool_icon(n), "explanation": explanation, "arguments": clean_args}})
-                            if n in ("run_linux_command", "run_python_code", "process_start", "git_clone", "git_commit_and_push"):
-                                cmd = a.get("command") or a.get("code") or a.get("repo_url") or n
+                            if n in (
+                                "run_linux_command", "run_python_code", "process_start", "git_clone",
+                                "git_commit_and_push", "github_create_pr", "repo_inspect", "run_tests",
+                                "lint", "typecheck", "git_diff", "git_revert_change", "repo_verify",
+                            ):
+                                cmd = a.get("command") or a.get("code") or a.get("repo_url") or a.get("repo_dir") or a.get("path") or n
                                 send_evt({"live_preview": {"tab": "terminal", "status": "running", "title": n, "command": str(cmd), "output": "جاري التنفيذ..."}})
-                            elif n in ("write_workspace_file", "read_workspace_file"):
-                                fpath = str(a.get("path", ""))
-                                content = str(a.get("content", "")) if n == "write_workspace_file" else "جاري القراءة..."
+                            elif n in ("write_workspace_file", "read_workspace_file", "apply_patch"):
+                                fpath = str(a.get("path") or a.get("file_path") or a.get("repo_dir") or "")
+                                content = str(a.get("content") or a.get("new_text") or a.get("patch") or "") if n in ("write_workspace_file", "apply_patch") else "جاري القراءة..."
                                 send_evt({"live_preview": {"tab": "editor", "status": "running", "title": fpath or n, "path": fpath, "content": content[:6000]}})
                             elif n in ("browse_url", "browser_open", "browser_click", "browser_fill", "browser_select", "chrome_interact", "chrome_screenshot", "browser_screenshot", "browser_click_xy", "browser_scroll", "web_search", "deep_research"):
                                 url = str(a.get("url") or a.get("query") or a.get("topic") or "")
@@ -3043,8 +3142,12 @@ def create_http_server(
                                         send_evt({"site": info})
                                 except (ValueError, AttributeError):
                                     pass
-                            elif n in ("run_linux_command", "run_python_code", "process_start", "process_output", "git_clone", "git_commit_and_push"):
-                                cmd = args.get("command") or args.get("code") or args.get("repo_url") or n
+                            elif n in (
+                                "run_linux_command", "run_python_code", "process_start", "process_output",
+                                "git_clone", "git_commit_and_push", "github_create_pr", "repo_inspect",
+                                "run_tests", "lint", "typecheck", "git_diff", "git_revert_change", "repo_verify",
+                            ):
+                                cmd = args.get("command") or args.get("code") or args.get("repo_url") or args.get("repo_dir") or args.get("path") or n
                                 out_txt = r[:6000]
                                 try:
                                     parsed = json.loads(r)
@@ -3053,9 +3156,9 @@ def create_http_server(
                                 except Exception:
                                     pass
                                 send_evt({"live_preview": {"tab": "terminal", "status": "done", "title": n, "command": str(cmd), "output": out_txt[:6000]}})
-                            elif n in ("write_workspace_file", "read_workspace_file"):
-                                fpath = str(args.get("path", ""))
-                                content = str(args.get("content", "")) if n == "write_workspace_file" else r[:6000]
+                            elif n in ("write_workspace_file", "read_workspace_file", "apply_patch"):
+                                fpath = str(args.get("path") or args.get("file_path") or args.get("repo_dir") or "")
+                                content = str(args.get("content") or args.get("new_text") or "") if n == "write_workspace_file" else r[:6000]
                                 send_evt({"live_preview": {"tab": "editor", "status": "done", "title": fpath or n, "path": fpath, "content": content[:6000]}})
                             elif n in ("plan_create", "plan_update_step"):
                                 send_evt({"plan": target_agent.planner.get_plan()})

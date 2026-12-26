@@ -8,7 +8,7 @@ from typing import Dict
 class SpillManager:
     """Spills oversized tool outputs to disk and returns compact previews + read_spill access."""
 
-    def __init__(self, spills_dir: Path, max_inline_chars: int = 4000) -> None:
+    def __init__(self, spills_dir: Path, max_inline_chars: int = 12000) -> None:
         self.spills_dir = spills_dir.resolve()
         self.spills_dir.mkdir(parents=True, exist_ok=True)
         self.max_inline_chars = max_inline_chars

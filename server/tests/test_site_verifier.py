@@ -419,7 +419,7 @@ class WebsiteLiveServerVerificationTests(unittest.TestCase):
             "slug": "live-demo",
             "title": "Live Demo",
             "files": valid_site_files(),
-        })
+        }, timeout=45.0)
         self.assertEqual(status, 200, published)
         app = published["app"]
         self.assertEqual(app["slug"], "live-demo")
@@ -478,7 +478,7 @@ class WebsiteLiveServerVerificationTests(unittest.TestCase):
                     "<link rel='stylesheet' href='css/none.css'></head><body><h1>Broken</h1></body></html>"
                 ),
             },
-        })
+        }, timeout=45.0)
         self.assertEqual(status, 200, broken)
         broken_verification = broken["app"]["verification"]
         self.assertFalse(broken_verification["ok"])

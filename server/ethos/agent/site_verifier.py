@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import posixpath
 import re
@@ -418,7 +419,10 @@ def _local_site_server(webapp_host: Any, slug: str) -> Iterator[str]:
         thread.join(timeout=5)
 
 
-def _playwright_available() -> bool:
+_PROOT_PW_CACHE: Optional[bool] = None
+
+
+def _local_playwright_available() -> bool:
     try:
         import playwright.sync_api  # noqa: F401
         return True
@@ -426,40 +430,344 @@ def _playwright_available() -> bool:
         return False
 
 
+def _map_proot_path(path_str: str) -> str:
+    p = str(path_str or "")
+    if p.startswith("/data/user/0/"):
+        return "/data/data/" + p[len("/data/user/0/"):]
+    return p
+
+
+def _unmap_proot_path(path_str: str) -> str:
+    p = str(path_str or "")
+    if p.startswith("/data/data/"):
+        return "/data/user/0/" + p[len("/data/data/"):]
+    return p
+
+
+def _proot_rootfs_dir() -> Optional[Path]:
+    import shutil as _shutil
+
+    exe = _shutil.which("proot-distro")
+    if not exe:
+        return None
+    prefix = Path(exe).resolve().parent.parent
+    base = prefix / "var" / "lib" / "proot-distro"
+    for candidate in (
+        base / "containers" / "ubuntu" / "rootfs",
+        base / "installed-rootfs" / "ubuntu",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _proot_playwright_available() -> bool:
+    """Detects Playwright + Chromium (and its shared libs) in the device's proot Ubuntu rootfs.
+
+    This inspects the rootfs files directly so it stays instantaneous and never
+    blocks HTTP handlers on a proot login.
+    """
+    global _PROOT_PW_CACHE
+    if _PROOT_PW_CACHE is not None:
+        return _PROOT_PW_CACHE
+    _PROOT_PW_CACHE = False
+    try:
+        rootfs = _proot_rootfs_dir()
+        if rootfs is None:
+            return False
+        has_pw = bool(
+            list(rootfs.glob("usr/local/lib/python*/dist-packages/playwright"))
+            + list(rootfs.glob("usr/lib/python*/dist-packages/playwright"))
+        )
+        has_chrome = bool(
+            list(rootfs.glob("root/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux-*/chrome-headless-shell"))
+            + list(rootfs.glob("root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"))
+        )
+        lib_dir = rootfs / "usr" / "lib" / "aarch64-linux-gnu"
+        required_libs = ("libatk-1.0.so.0", "libatk-bridge-2.0.so.0", "libnss3.so", "libgbm.so.1", "libxkbcommon.so.0", "libasound.so.2")
+        libs_ok = all((lib_dir / name).exists() for name in required_libs)
+        _PROOT_PW_CACHE = has_pw and has_chrome and libs_ok
+    except Exception:
+        _PROOT_PW_CACHE = False
+    return _PROOT_PW_CACHE
+
+
+def _playwright_available() -> bool:
+    return _local_playwright_available() or _proot_playwright_available()
+
+
+def _run_playwright_probe_via_proot(
+    base_url: str,
+    slug: str,
+    screenshot_dir: Optional[Path] = None,
+    page_paths: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Runs the Playwright probe inside proot Ubuntu when the host Python lacks Playwright."""
+    global _PROOT_PW_CACHE
+    try:
+        import shlex
+        import shutil as _shutil
+        import subprocess as _sp
+
+        if not _shutil.which("proot-distro"):
+            return {
+                "available": False, "checked": False, "reason": "playwright_not_installed",
+                "errors": [], "warnings": [],
+            }
+        server_ethos = _map_proot_path(str(Path(__file__).resolve().parents[2] / "ethos"))
+        payload = {
+            "base_url": base_url,
+            "slug": slug,
+            "screenshot_dir": _map_proot_path(str(screenshot_dir)) if screenshot_dir is not None else "",
+            "page_paths": list(page_paths or []),
+        }
+        inner = f"cd /tmp && PYTHONPATH={shlex.quote(server_ethos)} python3 -m agent.playwright_probe_runner"
+        proc = _sp.run(
+            ["proot-distro", "login", "ubuntu", "--", "sh", "-c", inner],
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True, text=True, timeout=150,
+        )
+        if proc.returncode != 0:
+            return {
+                "available": False, "checked": False, "reason": "playwright_bridge_failed",
+                "detail": ((proc.stderr or proc.stdout or "")[:300]), "errors": [], "warnings": [],
+            }
+        try:
+            data = json.loads(proc.stdout or "{}")
+        except ValueError:
+            return {
+                "available": False, "checked": False, "reason": "playwright_bridge_bad_output",
+                "detail": (proc.stdout or "")[:300], "errors": [], "warnings": [],
+            }
+        if isinstance(data, dict) and isinstance(data.get("screenshots"), list):
+            data["screenshots"] = [_unmap_proot_path(p) for p in data["screenshots"]]
+        if isinstance(data, dict) and data.get("reason") == "browser_launch_failed":
+            # Remember a broken Chromium launch for this process so later
+            # verifications go straight to the Node DOM fallback.
+            _PROOT_PW_CACHE = False
+        return data
+    except Exception as exc:
+        return {
+            "available": False, "checked": False, "reason": "playwright_bridge_failed",
+            "detail": str(exc)[:300], "errors": [], "warnings": [],
+        }
+
+
+_PW_METRICS_JS = r"""() => {
+  const doc = document;
+  const root = doc.documentElement;
+  const innerWidth = window.innerWidth || 0;
+  const scrollWidth = Math.max(root ? root.scrollWidth : 0, doc.body ? doc.body.scrollWidth : 0);
+  const overflowing = [];
+  if (scrollWidth > innerWidth + 2) {
+    for (const el of doc.querySelectorAll('body *')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && (r.right > innerWidth + 2 || r.left < -2)) {
+        const style = getComputedStyle(el);
+        if (style.visibility === 'hidden' || style.display === 'none') continue;
+        overflowing.push({
+          tag: el.tagName.toLowerCase(),
+          id: el.id || '',
+          cls: String(el.className || '').slice(0, 60),
+          left: Math.round(r.left),
+          right: Math.round(r.right),
+          width: Math.round(r.width),
+        });
+        if (overflowing.length >= 8) break;
+      }
+    }
+  }
+  const labelOf = (el) => (
+    el.getAttribute('aria-label') || el.getAttribute('title') ||
+    (el.innerText || '').trim() || (el.tagName === 'INPUT' ? (el.value || '') : '') ||
+    el.getAttribute('alt') || ''
+  ).trim();
+  const controlsWithoutName = [];
+  for (const el of doc.querySelectorAll('button, a[href], [role="button"], input[type="button"], input[type="submit"]')) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    if (!labelOf(el)) controlsWithoutName.push(el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''));
+    if (controlsWithoutName.length >= 8) break;
+  }
+  const inputsWithoutLabel = [];
+  for (const el of doc.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]), textarea, select')) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    let hasLabel = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') ||
+      el.getAttribute('placeholder') || el.getAttribute('title') || el.closest('label');
+    if (!hasLabel && el.id) {
+      try { hasLabel = doc.querySelector('label[for="' + CSS.escape(el.id) + '"]'); } catch (e) {}
+    }
+    if (!hasLabel) inputsWithoutLabel.push(el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''));
+    if (inputsWithoutLabel.length >= 8) break;
+  }
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  const imgsMissingAlt = imgs.filter((i) => !i.hasAttribute('alt')).map((i) => i.getAttribute('src') || '').slice(0, 8);
+  return {
+    title: doc.title || '',
+    lang: (root && root.getAttribute('lang')) || '',
+    text_length: doc.body ? (doc.body.innerText || '').trim().length : 0,
+    scroll_width: scrollWidth,
+    inner_width: innerWidth,
+    body_width: doc.body ? Math.round(doc.body.getBoundingClientRect().width) : 0,
+    buttons: doc.querySelectorAll('button').length,
+    inputs: doc.querySelectorAll('input, textarea, select').length,
+    links: doc.querySelectorAll('a[href]').length,
+    forms: doc.querySelectorAll('form').length,
+    overflowing: overflowing,
+    a11y: {
+      lang: (root && root.getAttribute('lang')) || '',
+      title: doc.title || '',
+      images: imgs.length,
+      images_missing_alt: imgsMissingAlt,
+      controls_without_name: controlsWithoutName,
+      inputs_without_label: inputsWithoutLabel,
+      headings: doc.querySelectorAll('h1,h2,h3,h4,h5,h6').length,
+    },
+  };
+}"""
+
+
+_PW_INTERACTIVE_JS = r"""() => {
+  const uniq = (el) => {
+    if (el.id) return '#' + CSS.escape(el.id);
+    const tag = el.tagName.toLowerCase();
+    for (const a of ['name', 'type', 'aria-label', 'role', 'data-toggle']) {
+      const v = el.getAttribute(a);
+      if (v) {
+        const sel = tag + '[' + a + '="' + String(v).replace(/"/g, '\\"') + '"]';
+        if (document.querySelectorAll(sel).length === 1) return sel;
+      }
+    }
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur !== document.body) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id) { parts.unshift('#' + CSS.escape(cur.id)); break; }
+      const sib = cur.parentElement ? Array.from(cur.parentElement.children).filter((c) => c.tagName === cur.tagName) : [];
+      if (sib.length > 1) part += ':nth-of-type(' + (sib.indexOf(cur) + 1) + ')';
+      parts.unshift(part);
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  };
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+  };
+  const buttons = [];
+  for (const el of document.querySelectorAll('button, [role="button"], input[type="button"], summary, [aria-expanded], [aria-haspopup], .menu-toggle, [data-toggle]')) {
+    if (!visible(el) || el.disabled) continue;
+    if (el.tagName.toLowerCase() === 'button' && (el.getAttribute('type') || '').toLowerCase() === 'submit' && el.closest('form')) continue;
+    const sel = uniq(el);
+    if (buttons.some((b) => b.selector === sel)) continue;
+    buttons.push({
+      selector: sel,
+      text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 60),
+      aria_expanded: el.hasAttribute('aria-expanded'),
+    });
+    if (buttons.length >= 6) break;
+  }
+  const links = [];
+  for (const el of document.querySelectorAll('a[href]')) {
+    if (!visible(el)) continue;
+    const href = el.getAttribute('href') || '';
+    if (!href || href.startsWith('#') || /^(https?:|mailto:|tel:|javascript:)/i.test(href)) continue;
+    const sel = uniq(el);
+    if (!links.some((l) => l.selector === sel)) links.push({ selector: sel, href: href.slice(0, 160) });
+    if (links.length >= 4) break;
+  }
+  const inputs = [];
+  for (const el of document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"]), textarea')) {
+    if (!visible(el) || el.disabled || el.readOnly) continue;
+    const sel = uniq(el);
+    if (!inputs.some((i) => i.selector === sel)) {
+      inputs.push({ selector: sel, type: (el.getAttribute('type') || el.tagName.toLowerCase()).toLowerCase() });
+    }
+    if (inputs.length >= 4) break;
+  }
+  const selects = [];
+  for (const el of document.querySelectorAll('select')) {
+    if (!visible(el) || el.disabled) continue;
+    selects.push({ selector: uniq(el) });
+    if (selects.length >= 2) break;
+  }
+  const forms = [];
+  for (const form of document.querySelectorAll('form')) {
+    if (!visible(form)) continue;
+    const fields = [];
+    for (const el of form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"]), textarea')) {
+      if (!visible(el) || el.disabled || el.readOnly) continue;
+      const sel = uniq(el);
+      if (!fields.some((f) => f.selector === sel)) {
+        fields.push({ selector: sel, type: (el.getAttribute('type') || el.tagName.toLowerCase()).toLowerCase() });
+      }
+      if (fields.length >= 6) break;
+    }
+    let submitSel = '';
+    const submitEl = form.querySelector('button[type="submit"], button:not([type]), input[type="submit"]');
+    if (submitEl && visible(submitEl)) submitSel = uniq(submitEl);
+    forms.push({ selector: uniq(form), fields: fields, submit: submitSel });
+    if (forms.length >= 2) break;
+  }
+  return { buttons: buttons, links: links, inputs: inputs, selects: selects, forms: forms };
+}"""
+
+
 def _run_playwright_probe(
     base_url: str,
     slug: str,
     screenshot_dir: Optional[Path] = None,
+    page_paths: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Renders the site in headless Chromium when Playwright is installed."""
+    """Renders the site in headless Chromium: console/network errors, overflow,
+    accessibility, desktop/mobile screenshots and real click/form/navigation interactions."""
     try:
         from playwright.sync_api import sync_playwright
     except Exception:
-        return {
-            "available": False, "checked": False, "reason": "playwright_not_installed",
-            "errors": [], "warnings": [],
-        }
+        return _run_playwright_probe_via_proot(base_url, slug, screenshot_dir, page_paths)
     errors: List[Dict[str, Any]] = []
     warnings: List[Dict[str, Any]] = []
     screenshots: List[str] = []
     metrics: Dict[str, Any] = {}
+    accessibility: Dict[str, Any] = {}
+    interactions: Dict[str, Any] = {
+        "clicks_tested": 0, "forms_tested": 0, "inputs_tested": 0,
+        "links_clicked": 0, "menus_toggled": 0, "skipped": 0,
+    }
     seen: Set[Tuple[str, str]] = set()
 
-    def add(target: List[Dict[str, Any]], code: str, path: str, message: str, viewport: str) -> None:
+    def add(target: List[Dict[str, Any]], code: str, path: str, message: str, viewport: str, **extra: Any) -> None:
         key = (code, f"{str(path)[:200]}|{message[:120]}")
-        if key in seen or len(target) >= 40:
+        if key in seen or len(target) >= 60:
             return
         seen.add(key)
-        target.append({
+        item: Dict[str, Any] = {
             "code": code, "path": str(path)[:300],
             "message": message[:300], "viewport": viewport,
-        })
+        }
+        item.update({k: v for k, v in extra.items() if v})
+        target.append(item)
 
     def is_local(url: str) -> bool:
         try:
             return urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost")
         except Exception:
             return False
+
+    def rel_from_url(url: str) -> str:
+        try:
+            path = urllib.parse.urlsplit(url).path.lstrip("/")
+            return path or "index.html"
+        except Exception:
+            return "index.html"
+
+    urls: List[Tuple[str, str]] = [("index.html", base_url)]
+    for rel in list(page_paths or []):
+        clean = str(rel or "").lstrip("/")
+        if clean and clean != "index.html" and len(urls) < 8:
+            urls.append((clean, urllib.parse.urljoin(base_url, urllib.parse.quote(clean, safe="/"))))
 
     try:
         with sync_playwright() as pw:
@@ -472,42 +780,59 @@ def _run_playwright_probe(
                     ("desktop", {"width": 1280, "height": 800}),
                     ("mobile", {"width": 390, "height": 844}),
                 ):
-                    context = browser.new_context(viewport=viewport)
+                    context = browser.new_context(viewport=viewport, locale="ar")
                     try:
                         page = context.new_page()
+                        state = {"phase": "load", "path": "index.html", "vp": name}
 
-                        def on_console(msg: Any, vp: str = name) -> None:
+                        def on_console(msg: Any) -> None:
                             try:
                                 if msg.type == "error":
-                                    add(errors, "browser_console_error", page.url, str(msg.text), vp)
+                                    text = str(msg.text)
+                                    if state["phase"] == "form" and "Failed to load resource" in text:
+                                        # A static site's form endpoint may not exist locally;
+                                        # only real JS errors matter during form interaction.
+                                        return
+                                    add(errors, "browser_console_error", state["path"], text, state["vp"], phase=state["phase"])
                             except Exception:
                                 pass
 
-                        def on_pageerror(exc: Any, vp: str = name) -> None:
+                        def on_pageerror(exc: Any) -> None:
                             try:
-                                add(errors, "browser_page_error", page.url, str(exc), vp)
+                                code = "browser_interaction_error" if state["phase"] in ("click", "form", "input") else "browser_page_error"
+                                add(errors, code, state["path"], str(exc), state["vp"], phase=state["phase"])
                             except Exception:
                                 pass
 
-                        def on_requestfailed(request: Any, vp: str = name) -> None:
+                        def on_requestfailed(request: Any) -> None:
                             try:
+                                if state["phase"] == "form":
+                                    return
                                 url = str(request.url)
                                 if is_local(url):
                                     failure = getattr(request, "failure", "") or "failed"
-                                    add(errors, "browser_request_failed", url, f"فشل تحميل المورد: {failure}", vp)
+                                    add(errors, "browser_request_failed", rel_from_url(url), f"فشل تحميل المورد: {failure}", state["vp"], phase=state["phase"])
                                 elif not url.startswith(("data:", "blob:")):
-                                    add(warnings, "external_resource_failed", url, "تعذر تحميل مورد خارجي (قد تكون الشبكة غير متاحة).", vp)
+                                    add(warnings, "external_resource_failed", rel_from_url(url), "تعذر تحميل مورد خارجي (قد تكون الشبكة غير متاحة).", state["vp"])
                             except Exception:
                                 pass
 
-                        def on_response(resp: Any, vp: str = name) -> None:
+                        def on_response(resp: Any) -> None:
                             try:
+                                if state["phase"] == "form":
+                                    return
                                 url = str(resp.url)
                                 if (
                                     resp.status >= 400 and is_local(url)
                                     and not url.split("?", 1)[0].rstrip("/").endswith("/favicon.ico")
                                 ):
-                                    add(errors, "browser_http_error", url, f"استجابة HTTP {resp.status} من الموقع.", vp)
+                                    add(errors, "browser_http_error", rel_from_url(url), f"استجابة HTTP {resp.status} من الموقع.", state["vp"], phase=state["phase"])
+                            except Exception:
+                                pass
+
+                        def on_dialog(dialog: Any) -> None:
+                            try:
+                                dialog.dismiss()
                             except Exception:
                                 pass
 
@@ -515,51 +840,166 @@ def _run_playwright_probe(
                         page.on("pageerror", on_pageerror)
                         page.on("requestfailed", on_requestfailed)
                         page.on("response", on_response)
-                        try:
-                            page.goto(base_url, wait_until="load", timeout=15000)
+                        page.on("dialog", on_dialog)
+
+                        def safe_goto(target_url: str, idle: bool = True) -> None:
+                            page.goto(target_url, wait_until="load", timeout=12000)
+                            if idle:
+                                try:
+                                    page.wait_for_load_state("networkidle", timeout=350)
+                                except Exception:
+                                    pass
+                            page.wait_for_timeout(60)
+
+                        for rel, url in urls:
+                            state["phase"] = "load"
+                            state["path"] = rel
                             try:
-                                page.wait_for_load_state("networkidle", timeout=4000)
-                            except Exception:
-                                pass
-                            page.wait_for_timeout(300)
-                        except Exception as exc:
-                            add(errors, "browser_load_failed", base_url, f"فشل تحميل الصفحة في المتصفح: {str(exc)[:160]}", name)
-                        try:
-                            info = page.evaluate(
-                                """() => {
-                                  const body = document.body;
-                                  return {
-                                    title: document.title || '',
-                                    text_length: body ? (body.innerText || '').trim().length : 0,
-                                    scroll_width: document.documentElement ? document.documentElement.scrollWidth : 0,
-                                    inner_width: window.innerWidth || 0,
-                                    buttons: document.querySelectorAll('button').length,
-                                    inputs: document.querySelectorAll('input, textarea, select').length,
-                                    links: document.querySelectorAll('a[href]').length,
-                                    forms: document.querySelectorAll('form').length,
-                                  };
-                                }"""
-                            )
-                            metrics[name] = info
-                            if info.get("text_length", 0) == 0:
-                                add(warnings, "browser_no_visible_text", base_url, "لا يظهر نص بعد معالجة JavaScript.", name)
-                            if int(info.get("inner_width") or 0) and int(info.get("scroll_width") or 0) > int(info["inner_width"]) + 2:
-                                add(
-                                    warnings, "layout_horizontal_overflow", base_url,
-                                    f"محتوى الصفحة أوسع من الشاشة ({info.get('scroll_width')}px > {info.get('inner_width')}px) مما يسبب تمريراً أفقياً.",
-                                    name,
-                                )
-                        except Exception as exc:
-                            add(warnings, "browser_metrics_failed", base_url, f"تعذر قياس الصفحة: {str(exc)[:120]}", name)
-                        if screenshot_dir is not None:
-                            try:
-                                out_dir = Path(screenshot_dir)
-                                out_dir.mkdir(parents=True, exist_ok=True)
-                                out_path = out_dir / f"{slug}-{name}.png"
-                                page.screenshot(path=str(out_path), full_page=True)
-                                screenshots.append(str(out_path))
+                                safe_goto(url, idle=(rel == "index.html"))
                             except Exception as exc:
-                                add(warnings, "browser_screenshot_failed", base_url, str(exc)[:120], name)
+                                add(errors, "browser_load_failed", rel, f"فشل تحميل الصفحة في المتصفح: {str(exc)[:160]}", name)
+                                continue
+                            try:
+                                info = page.evaluate(_PW_METRICS_JS)
+                            except Exception as exc:
+                                add(warnings, "browser_metrics_failed", rel, f"تعذر قياس الصفحة: {str(exc)[:120]}", name)
+                                info = {}
+                            if info:
+                                metrics[f"{name}:{rel}"] = info
+                                if info.get("text_length", 0) == 0:
+                                    add(warnings, "browser_no_visible_text", rel, "لا يظهر نص بعد معالجة JavaScript.", name)
+                                if int(info.get("inner_width") or 0) and int(info.get("scroll_width") or 0) > int(info["inner_width"]) + 2:
+                                    offenders = info.get("overflowing") or []
+                                    offender_text = ", ".join(
+                                        f"{o.get('tag', '')}{('#' + o['id']) if o.get('id') else ''}"
+                                        for o in offenders[:4]
+                                    )
+                                    add(
+                                        errors, "layout_horizontal_overflow", rel,
+                                        f"محتوى الصفحة أوسع من الشاشة ({info.get('scroll_width')}px > {info.get('inner_width')}px) مما يسبب تمريراً أفقياً."
+                                        + (f" العناصر: {offender_text}" if offender_text else ""),
+                                        name,
+                                        overflow_px=int(info.get("scroll_width", 0)) - int(info.get("inner_width", 0)),
+                                    )
+                                a11y = info.get("a11y") or {}
+                                accessibility.setdefault(rel, a11y)
+                                if not a11y.get("lang"):
+                                    add(warnings, "a11y_missing_lang", rel, "وسم <html> يفتقر إلى سمة lang لتحديد لغة الصفحة.", name)
+                                if not a11y.get("title"):
+                                    add(warnings, "a11y_missing_title", rel, "الصفحة تفتقر إلى عنوان <title> وصفي.", name)
+                                missing_alt = a11y.get("images_missing_alt") or []
+                                if missing_alt:
+                                    add(warnings, "a11y_image_missing_alt", rel, f"صور بدون نص بديل alt: {', '.join(str(x) for x in missing_alt[:4])}", name)
+                                unnamed = a11y.get("controls_without_name") or []
+                                if unnamed:
+                                    add(warnings, "a11y_control_without_name", rel, f"أزرار أو روابط بدون اسم وصول: {', '.join(str(x) for x in unnamed[:4])}", name)
+                                unlabeled = a11y.get("inputs_without_label") or []
+                                if unlabeled:
+                                    add(warnings, "a11y_input_without_label", rel, f"حقول إدخال بدون تسمية أو aria-label: {', '.join(str(x) for x in unlabeled[:4])}", name)
+                            if screenshot_dir is not None and rel == "index.html":
+                                try:
+                                    out_dir = Path(screenshot_dir)
+                                    out_dir.mkdir(parents=True, exist_ok=True)
+                                    out_path = out_dir / f"{slug}-{name}.png"
+                                    page.screenshot(path=str(out_path), full_page=True)
+                                    screenshots.append(str(out_path))
+                                except Exception as exc:
+                                    add(warnings, "browser_screenshot_failed", rel, str(exc)[:120], name)
+
+                        # Real interactions on the entry page (desktop viewport; mobile
+                        # still gets rendering, overflow and accessibility checks).
+                        if name != "desktop":
+                            continue
+                        state["phase"] = "load"
+                        state["path"] = "index.html"
+                        try:
+                            safe_goto(base_url)
+                            specs = page.evaluate(_PW_INTERACTIVE_JS) or {}
+                        except Exception as exc:
+                            add(warnings, "browser_interaction_discovery_failed", "index.html", str(exc)[:140], name)
+                            specs = {}
+
+                        def at_base() -> bool:
+                            try:
+                                return page.url.split("?", 1)[0].split("#", 1)[0] == base_url
+                            except Exception:
+                                return False
+
+                        def run_interaction(phase: str, fn: Any, *, reload_first: bool = False) -> bool:
+                            state["phase"] = phase
+                            state["path"] = "index.html"
+                            try:
+                                if reload_first or not at_base():
+                                    safe_goto(base_url, idle=False)
+                            except Exception:
+                                interactions["skipped"] += 1
+                                state["phase"] = "load"
+                                return False
+                            try:
+                                fn()
+                                page.wait_for_timeout(90)
+                                return True
+                            except Exception:
+                                interactions["skipped"] += 1
+                                return False
+                            finally:
+                                state["phase"] = "load"
+
+                        for btn in (specs.get("buttons") or []):
+                            selector = btn.get("selector")
+                            if not selector:
+                                continue
+                            ok = run_interaction("click", lambda s=selector: page.locator(s).first.click(timeout=1500))
+                            if ok:
+                                interactions["clicks_tested"] += 1
+                                if btn.get("aria_expanded"):
+                                    interactions["menus_toggled"] += 1
+
+                        for inp in (specs.get("inputs") or [])[:2]:
+                            selector = inp.get("selector")
+                            if not selector:
+                                continue
+                            value = "test@example.com" if inp.get("type") == "email" else "test"
+                            ok = run_interaction("input", lambda s=selector, v=value: page.locator(s).first.fill(v, timeout=1500))
+                            if ok:
+                                interactions["inputs_tested"] += 1
+
+                        for sel in (specs.get("selects") or [])[:1]:
+                            selector = sel.get("selector")
+                            if not selector:
+                                continue
+                            def pick(s: str = selector) -> None:
+                                loc = page.locator(s).first
+                                options = loc.locator("option")
+                                if options.count() > 1:
+                                    loc.select_option(index=1, timeout=1200)
+                            if run_interaction("input", pick):
+                                interactions["inputs_tested"] += 1
+
+                        for link in (specs.get("links") or [])[:2]:
+                            selector = link.get("selector")
+                            if not selector:
+                                continue
+                            ok = run_interaction(
+                                "click", lambda s=selector: page.locator(s).first.click(timeout=1500),
+                                reload_first=True,
+                            )
+                            if ok:
+                                interactions["links_clicked"] += 1
+
+                        for form in (specs.get("forms") or [])[:2]:
+                            def submit_form(spec: Dict[str, Any] = form) -> None:
+                                for field in spec.get("fields") or []:
+                                    ftype = field.get("type") or "text"
+                                    val = "test@example.com" if ftype == "email" else ("1234567890" if ftype == "tel" else "test")
+                                    page.locator(field["selector"]).first.fill(val, timeout=1200)
+                                submit_sel = spec.get("submit")
+                                if submit_sel:
+                                    page.locator(submit_sel).first.click(timeout=1500)
+                                else:
+                                    page.locator(spec["selector"]).first.evaluate("f => (f.requestSubmit ? f.requestSubmit() : f.submit())")
+                            if run_interaction("form", submit_form, reload_first=True):
+                                interactions["forms_tested"] += 1
                     finally:
                         try:
                             context.close()
@@ -576,9 +1016,53 @@ def _run_playwright_probe(
             "detail": str(exc)[:200], "errors": [], "warnings": [],
         }
     return {
-        "available": True, "checked": True, "engine": "playwright-chromium",
+        "available": True, "checked": True, "visual": True, "engine": "playwright-chromium",
         "errors": errors, "warnings": warnings, "screenshots": screenshots, "metrics": metrics,
+        "interactions": interactions, "accessibility": accessibility,
     }
+
+
+def _run_node_dom_probe(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Runs the dependency-free Node DOM interaction fallback when Playwright is absent."""
+    import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
+
+    node_bin = _shutil.which("node")
+    script = Path(__file__).with_name("dom_probe.mjs")
+    if not node_bin or not script.is_file():
+        return {
+            "available": False, "checked": False, "reason": "node_not_available",
+            "errors": [], "warnings": [],
+        }
+    try:
+        proc = _subprocess.run(
+            [node_bin, str(script)],
+            input=_json.dumps(payload, ensure_ascii=False),
+            capture_output=True, text=True, timeout=25,
+        )
+    except Exception as exc:
+        return {
+            "available": False, "checked": False, "reason": "node_probe_failed",
+            "detail": str(exc)[:160], "errors": [], "warnings": [],
+        }
+    if proc.returncode != 0:
+        return {
+            "available": False, "checked": False, "reason": "node_probe_failed",
+            "detail": (proc.stderr or proc.stdout or "")[:200], "errors": [], "warnings": [],
+        }
+    try:
+        data = _json.loads(proc.stdout or "{}")
+    except ValueError:
+        return {
+            "available": False, "checked": False, "reason": "node_probe_bad_output",
+            "detail": (proc.stdout or "")[:200], "errors": [], "warnings": [],
+        }
+    data.setdefault("available", True)
+    data.setdefault("checked", True)
+    data["visual"] = False
+    data["engine"] = "node-dom-fallback"
+    return data
 
 
 class _SiteVerifier:
@@ -918,29 +1402,79 @@ class _SiteVerifier:
             for err in errs:
                 self.add_error("js_syntax_error", rel, err)
 
+    def _dom_probe_payload(self) -> Dict[str, Any]:
+        """Collects the already-fetched site files for the dependency-free Node DOM fallback."""
+        def _text(rel: str) -> str:
+            res = self.files.get(rel)
+            if not res or res.get("status") != 200:
+                return ""
+            return (res.get("body") or b"").decode("utf-8", errors="replace")
+
+        pages = {rel: _text(rel) for rel in self.pages_info if _text(rel)}
+        scripts = {rel: _text(rel) for rel in self.scripts if _text(rel)}
+        styles = {rel: _text(rel) for rel in self.styles if _text(rel)}
+        data: Dict[str, str] = {}
+        for rel, res in self.files.items():
+            if rel in pages or rel in scripts or rel in styles:
+                continue
+            if res.get("status") != 200 or len(res.get("body") or b"") > 500_000:
+                continue
+            ext = posixpath.splitext(rel)[1].lower()
+            if ext in (".json", ".txt", ".xml", ".csv", ".svg", ""):
+                data[rel] = _text(rel)
+        return {
+            "slug": self.slug,
+            "entry": "index.html",
+            "viewport_width": 390,
+            "pages": pages,
+            "scripts": scripts,
+            "styles": styles,
+            "data": data,
+        }
+
     def _browser_check(self) -> Dict[str, Any]:
-        if not _playwright_available():
-            return {"available": False, "checked": False, "reason": "playwright_not_installed"}
-        probe = _run_playwright_probe(self.base_url, self.slug, self.screenshot_dir)
+        page_paths = list(self.pages_info.keys())
+        probe: Dict[str, Any] = {}
+        if _playwright_available():
+            probe = _run_playwright_probe(
+                self.base_url, self.slug, self.screenshot_dir, page_paths=page_paths
+            )
+        if not probe or not probe.get("checked"):
+            fallback = _run_node_dom_probe(self._dom_probe_payload())
+            if fallback.get("checked"):
+                if probe:
+                    fallback["fallback_reason"] = probe.get("reason") or probe.get("detail") or ""
+                probe = fallback
+        if not probe:
+            probe = {
+                "available": False, "checked": False, "reason": "browser_unavailable",
+                "errors": [], "warnings": [],
+            }
         for err in probe.pop("errors", []):
+            extra = {k: v for k, v in err.items() if k not in ("code", "path", "message")}
             self.add_error(
                 err.get("code", "browser_error"), err.get("path", "/"), err.get("message", ""),
-                viewport=err.get("viewport", ""),
+                **extra,
             )
         for warn in probe.pop("warnings", []):
+            extra = {k: v for k, v in warn.items() if k not in ("code", "path", "message")}
+            extra.setdefault("detail", warn.get("viewport", ""))
             self.add_warning(
                 warn.get("code", "browser_warning"), warn.get("path", "/"), warn.get("message", ""),
-                detail=warn.get("viewport", ""),
+                **extra,
             )
         return probe
 
     def _result(self, browser: Dict[str, Any]) -> Dict[str, Any]:
+        engine_suffix = ""
+        if browser.get("checked"):
+            engine_suffix = "+" + str(browser.get("engine") or "playwright-chromium")
         return {
             "ok": len(self.errors) == 0,
             "slug": self.slug,
             "entry_url": f"/apps/{self.slug}/",
             "checked_at": datetime.now(timezone.utc).isoformat(),
-            "engine": "http-crawl+static-analysis" + ("+playwright" if browser.get("checked") else ""),
+            "engine": "http-crawl+static-analysis" + engine_suffix,
             "summary": {
                 "pages": len(self.pages_info),
                 "assets": len(self.assets),
@@ -966,6 +1500,8 @@ class _SiteVerifier:
                 "scripts": sorted(self.scripts)[:100],
                 "external": self.external[:50],
                 "screenshots": list(browser.get("screenshots", [])),
+                "interactions": browser.get("interactions", {}),
+                "accessibility": browser.get("accessibility", {}),
             },
         }
 
@@ -1049,7 +1585,19 @@ def verify_site(
                 base_url,
                 screenshot_dir=Path(screenshot_dir) if screenshot_dir is not None else None,
             )
-            return verifier.run()
+            result = verifier.run()
+        if screenshot_dir is not None and isinstance(result, dict):
+            try:
+                out_dir = Path(screenshot_dir)
+                out_dir.mkdir(parents=True, exist_ok=True)
+                report_path = out_dir / f"{app['slug']}-verification.json"
+                report_path.write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                result.setdefault("details", {})["evidence_report"] = str(report_path)
+            except Exception:
+                pass
+        return result
     except Exception as exc:
         return _early_failure(
             app["slug"], "verifier_error",

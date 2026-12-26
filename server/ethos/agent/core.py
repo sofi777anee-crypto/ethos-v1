@@ -41,6 +41,7 @@ from .google_workspace import GoogleWorkspaceClient
 from .knowledge import KnowledgeBase
 from .llm import BaseLLMProvider, create_llm_provider
 from .memory import ConversationMemory, MarkdownMemoryStore, Message, SessionStore
+from .long_term_memory import LongTermMemoryStore, auto_summarize_session, extract_durable_facts
 from .planner import TaskPlanner
 from .plugins import PluginLoader
 from .policy import ToolPolicy, redact_secrets
@@ -268,7 +269,8 @@ class GeneralAIAgent:
         self.desktop_daemon = DesktopDaemonBridge(self.config.data_dir)
         self.browser_ext_bridge = BrowserExtensionBridge(self.config.data_dir)
         self.connectors_hub = ConnectorsHub(self.config.data_dir)
-        self.project_memory = ProjectMemoryStore(self.config.data_dir)
+        self.project_memory = ProjectMemoryStore(self.config.profile_dir)
+        self.long_term_memory = LongTermMemoryStore(self.config.profile_dir / "long_term_memory.db")
         self.mobile_builder = MobileAppBuilder(self.config.workspace_dir, self.config.data_dir, webapp_host=self.webapp_host)
         self.billing_portal = BillingPortalManager(self.config.data_dir)
         self.video_timeline = VideoTimelineManager(self.config.workspace_dir, self.config.data_dir)
@@ -370,6 +372,8 @@ class GeneralAIAgent:
             browser_ext_bridge=self.browser_ext_bridge,
             connectors_hub=self.connectors_hub,
             project_memory=self.project_memory,
+            long_term_memory=self.long_term_memory,
+            repo_backup_dir=self.config.data_dir / "repo_backups",
             mobile_builder=self.mobile_builder,
             billing_portal=self.billing_portal,
             video_timeline=self.video_timeline,
@@ -427,6 +431,25 @@ class GeneralAIAgent:
             except Exception:
                 pass
         return {}
+
+    def _active_project_id(self, pstate: Optional[Dict[str, Any]] = None, hint: str = "") -> str:
+        """Resolves the active project: explicit session binding, else inferred from workspace.
+
+        Workspace inference makes project memory load automatically when the user
+        works inside a repository/site folder even without manually assigning a
+        project first.
+        """
+        try:
+            state = pstate if pstate is not None else self._load_profile_state()
+            explicit = str((state.get("session_projects") or {}).get(self.session_id) or "").strip()
+            if explicit:
+                return explicit
+        except Exception:
+            pass
+        try:
+            return self.project_memory.detect_active_project(self.config.workspace_dir, hint=hint or "")
+        except Exception:
+            return ""
 
     def _build_user_profile_block(self, pstate: Dict[str, Any]) -> str:
         prefs = pstate.get("preferences")
@@ -602,6 +625,14 @@ class GeneralAIAgent:
             if knowledge_block:
                 fast_blocks.append(knowledge_block)
             try:
+                ltm_block = self.long_term_memory.format_for_prompt(
+                    q, project_id=self._active_project_id(pstate, hint=q), max_chars=900, limit=4
+                )
+                if ltm_block:
+                    fast_blocks.append(ltm_block)
+            except Exception:
+                pass
+            try:
                 plan_block = self.planner.prompt_block()
                 if plan_block:
                     fast_blocks.append(plan_block)
@@ -614,11 +645,40 @@ class GeneralAIAgent:
                 q, disabled_skills=disabled, max_skills=2, max_chars=2400
             )
 
+        active_project_id = self._active_project_id(pstate, hint=q)
+
         def _run_proj() -> str:
-            proj_id = pstate.get("session_projects", {}).get(self.session_id)
-            if proj_id:
-                return self.project_memory.format_for_prompt(proj_id, query=q) or ""
+            if active_project_id:
+                return self.project_memory.format_for_prompt(active_project_id, query=q) or ""
             return ""
+
+        def _run_ltm() -> str:
+            blocks: List[str] = []
+            try:
+                ltm_block = self.long_term_memory.format_for_prompt(
+                    q, project_id=active_project_id, max_chars=1100, limit=5
+                )
+                if ltm_block:
+                    blocks.append(ltm_block)
+            except Exception:
+                pass
+            try:
+                episodes = self.long_term_memory.search_episodes(q, limit=2)
+                ep_lines: List[str] = []
+                for ep in episodes:
+                    summary = " ".join(str(ep.get("summary") or "").split())
+                    if not summary:
+                        continue
+                    when = str(ep.get("ended_at") or ep.get("updated_at") or "")[:10]
+                    ep_lines.append(
+                        f"- [{when}|ثقة={float(ep.get('confidence', 0.6)):.2f}|{str(ep.get('session_id') or '')[:8]}] "
+                        f"{ep.get('title', '')}: {summary[:280]}"
+                    )
+                if ep_lines:
+                    blocks.append("<episodic_memory>\n" + "\n".join(ep_lines) + "\n</episodic_memory>")
+            except Exception:
+                pass
+            return "\n".join(blocks)
 
         def _run_fts() -> str:
             try:
@@ -630,12 +690,14 @@ class GeneralAIAgent:
                 pass
             return ""
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             f_cas = pool.submit(_run_cascade)
             f_prj = pool.submit(_run_proj)
+            f_ltm = pool.submit(_run_ltm)
             f_fts = pool.submit(_run_fts)
             cascade_res = f_cas.result()
             pm_block = f_prj.result()
+            ltm_block = f_ltm.result()
             fts_block = f_fts.result()
 
         self.last_cascade_report = {
@@ -670,6 +732,8 @@ class GeneralAIAgent:
             extra_blocks.append(cascade_res["context_block"])
         if pm_block:
             extra_blocks.append(pm_block)
+        if ltm_block:
+            extra_blocks.append(ltm_block)
         if fts_block:
             extra_blocks.append(fts_block)
 
@@ -1105,37 +1169,93 @@ class GeneralAIAgent:
         if self._is_subagent:
             return
         modified = getattr(self, "_turn_modified_files", None) or []
+        u_in = (getattr(self, "_active_user_input", "") or "").strip()
+        proj_id = ""
         try:
             pstate = self._load_profile_state()
-            proj_id = pstate.get("session_projects", {}).get(self.session_id)
-            if proj_id:
-                u_in = getattr(self, "_active_user_input", "") or ""
+            proj_id = self._active_project_id(pstate, hint=u_in)
+        except Exception:
+            proj_id = ""
+
+        # 1) Project-scoped distillation (preferences, updated files, lessons).
+        if proj_id:
+            try:
                 self.project_memory.distill_turn(
                     project_id=proj_id,
                     user_input=u_in,
                     final_text=final_text,
                     modified_files=modified,
                 )
+            except Exception:
+                pass
+
+        # 2) Durable user facts / preferences with conflict-aware storage.
+        try:
+            for fact in extract_durable_facts(u_in):
+                self.long_term_memory.remember(
+                    fact["content"],
+                    scope=fact.get("scope", "user"),
+                    session_id=self.session_id,
+                    category=fact.get("category", "fact"),
+                    key=fact.get("key", ""),
+                    tags=fact.get("tags"),
+                    source=fact.get("source", "auto_distill"),
+                    confidence=float(fact.get("confidence", 0.65)),
+                    importance=float(fact.get("importance", 0.65)),
+                )
         except Exception:
             pass
-        if not modified:
-            return
+
         try:
             unique_files = sorted({Path(p).name for p in modified if p})[:5]
-            note = f"Workspace files updated ({', '.join(unique_files)})"
-            existing = self.memory_store.read_entries("memory")
-            if note not in existing:
-                self.memory_store.add("memory", note)
+            if unique_files:
+                note = f"Workspace files updated ({', '.join(unique_files)})"
+                existing = self.memory_store.read_entries("memory")
+                if note not in existing:
+                    self.memory_store.add("memory", note)
+                if proj_id:
+                    self.long_term_memory.remember(
+                        note,
+                        scope="project",
+                        project_id=proj_id,
+                        session_id=self.session_id,
+                        category="files",
+                        key="updated_files",
+                        source="auto_distill",
+                        confidence=0.8,
+                        importance=0.6,
+                        tags=["files"],
+                    )
         except Exception:
             pass
+
         try:
-            u_in = getattr(self, "_active_user_input", "").strip()
             if u_in and final_text and len(final_text) > 15:
                 self.fts_memory.index_document(
                     doc_id=f"turn_{self.session_id}_{int(time.time()*1000)}",
                     namespace="turns",
                     title=u_in[:120],
                     content=final_text[:1000],
+                )
+        except Exception:
+            pass
+
+        # 3) Automatic episodic summary once the session is long enough.
+        try:
+            summarized = auto_summarize_session(
+                self.session_store,
+                self.long_term_memory,
+                self.session_id,
+                min_messages=6,
+                project_id=proj_id,
+            )
+            if not summarized.get("skipped"):
+                ep = summarized.get("episode") or {}
+                self.event_bus.emit(
+                    "session_summarized",
+                    session_id=self.session_id,
+                    confidence=ep.get("confidence", 0),
+                    message_count=ep.get("message_count", 0),
                 )
         except Exception:
             pass
@@ -1407,7 +1527,7 @@ class GeneralAIAgent:
         # Pre-flight budget & loop checks in deterministic order
         plan_items = []
         if not self._is_subagent and self._turn_snapshot_id is None:
-            if any(tc.name in ("write_workspace_file", "write_file", "edit_file") for tc in response.tool_calls):
+            if any(tc.name in ("write_workspace_file", "write_file", "edit_file", "apply_patch") for tc in response.tool_calls):
                 try:
                     snap = self.snapshot_manager.create(label=f"auto_{self.session_id}")
                     sid = snap.get("snapshot_id") or snap.get("id")
@@ -1488,6 +1608,20 @@ class GeneralAIAgent:
                 fpath = tc.arguments.get("path") or tc.arguments.get("filename")
                 if fpath and hasattr(self, "_turn_modified_files"):
                     self._turn_modified_files.append(str(fpath))
+            if not is_err and tc.name in ("apply_patch", "git_revert_change") and hasattr(self, "_turn_modified_files"):
+                try:
+                    changed = json.loads(result_str)
+                    if isinstance(changed, dict):
+                        paths = changed.get("files") if tc.name == "apply_patch" else changed.get("reverted_files")
+                        if isinstance(paths, list):
+                            for rel in paths:
+                                if not rel:
+                                    continue
+                                if tc.name == "git_revert_change" and not (self.config.workspace_dir / str(rel)).is_file():
+                                    continue
+                                self._turn_modified_files.append(str(rel))
+                except (ValueError, TypeError):
+                    pass
             for hook in self._hooks["after_tool"]:
                 hook(tc.name, result_str)
             if self.on_tool_result:

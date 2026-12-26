@@ -3,6 +3,7 @@
 import ast
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import inspect
 import json
 import re
@@ -26,6 +27,7 @@ from .connectors_hub import ConnectorsHub
 from .billing_portal import BillingPortalManager
 from .mobile_builder import MobileAppBuilder
 from .project_memory import ProjectMemoryStore
+from .repo_engine import RepoEngine
 from .desktop_daemon import DesktopDaemonBridge
 from .game_sandbox import GameSandboxManager
 from .video_timeline import VideoTimelineManager
@@ -36,6 +38,7 @@ from .google_workspace import GoogleWorkspaceClient
 from .integrations import IntegrationClient
 from .knowledge import KnowledgeBase
 from .memory import MarkdownMemoryStore, SessionStore
+from .long_term_memory import LongTermMemoryStore, auto_summarize_session
 from .planner import TaskPlanner
 from .policy import ToolPolicy, redact_secrets
 from .scratchpad import SpillManager
@@ -155,7 +158,7 @@ class ToolRegistry:
         """
         text = (task or "").lower()
         groups = {
-            "coding": ("اختبار", "اختبارات", "أصلح", "برمج", "كود", "python", "code", "bug", "test", "function"),
+            "coding": ("اختبار", "اختبارات", "أصلح", "برمج", "كود", "python", "code", "bug", "test", "function", "repo", "مستودع", "git", "lint", "typecheck", "commit", "patch", "pull request", "خطأ"),
             "research": ("ابحث", "بحث", "الويب", "مصدر", "وثائق", "مراجع", "search", "research", "source", "docs", "citation", "url"),
             "report": ("تقرير", "report", "html", "pdf", "sections", "ملخص تنفيذي"),
             "table": ("جدول", "csv", "xlsx", "spreadsheet", "inventory", "منتج", "منتجات", "صفوف", "table"),
@@ -167,7 +170,11 @@ class ToolRegistry:
         elif any(k in text for k in groups["research"]):
             names = ("web_search", "browse_url", "write_workspace_file", "read_workspace_file")
         elif any(k in text for k in groups["coding"]):
-            names = ("run_linux_command", "run_python_code", "write_workspace_file", "read_workspace_file", "verify_work")
+            names = (
+                "run_linux_command", "run_python_code", "write_workspace_file", "read_workspace_file",
+                "verify_work", "repo_inspect", "apply_patch", "run_tests", "lint", "typecheck",
+                "git_diff", "git_revert_change", "git_clone", "git_commit_and_push", "github_create_pr",
+            )
         elif any(k in text for k in groups["report"]):
             names = ("export_report", "calculator", "read_workspace_file")
         elif any(k in text for k in groups["table"]):
@@ -200,6 +207,12 @@ class ToolRegistry:
             "plan_replan",
             "plan_set_budget",
             "plan_view",
+            "memory_manage",
+            "long_term_memory_manage",
+            "recall_memory",
+            "session_search",
+            "project_memory_learn",
+            "project_memory_recall",
         )))
         scoped = ToolRegistry(policy=self.policy, spill_manager=self.spill_manager)
         scoped._tools = {name: self._tools[name] for name in names if name in self._tools}
@@ -311,6 +324,8 @@ def create_default_registry(
     browser_ext_bridge: Optional[BrowserExtensionBridge] = None,
     connectors_hub: Optional[ConnectorsHub] = None,
     project_memory: Optional[ProjectMemoryStore] = None,
+    long_term_memory: Optional[LongTermMemoryStore] = None,
+    repo_backup_dir: Optional[Path] = None,
     mobile_builder: Optional[MobileAppBuilder] = None,
     billing_portal: Optional[BillingPortalManager] = None,
     video_timeline: Optional[VideoTimelineManager] = None,
@@ -341,12 +356,22 @@ def create_default_registry(
     search_engine = deep_search or ParallelDeepSearch(browser=chrome)
     integrations = IntegrationClient(workspace_dir=workspace_dir)
     backend = execution_backend or LocalLinuxBackend(workspace_dir=workspace_dir)
+    repo_engine = RepoEngine(workspace_dir, backup_dir=repo_backup_dir)
 
     def _safe_path(relative_path: str) -> Path:
         target = (workspace_dir / relative_path).resolve()
         if not target.is_relative_to(workspace_dir):
             raise PermissionError("Access outside workspace directory is not allowed.")
         return target
+
+    def _resolve_project_id(project_id: str = "") -> str:
+        pid = (project_id or "").strip()
+        if pid:
+            return pid
+        detected = ProjectMemoryStore.detect_active_project(workspace_dir)
+        if detected:
+            return detected
+        return "ws_" + hashlib.sha1(str(workspace_dir).encode("utf-8")).hexdigest()[:10]
 
     @registry.register
     def get_current_time() -> str:
@@ -401,6 +426,112 @@ def create_default_registry(
         target.write_text(content, encoding="utf-8")
         return json.dumps({"status": "saved", "path": path, "bytes": len(content.encode("utf-8"))})
 
+    def _parse_path_list(raw: str) -> List[str]:
+        text = (raw or "").strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except (ValueError, TypeError):
+            pass
+        return [x.strip() for x in re.split(r"[\n,]", text) if x.strip()]
+
+    def _verification_failure_payload(verification: Dict[str, Any]) -> Dict[str, Any]:
+        errors = verification.get("errors") or []
+        tests = verification.get("tests") or {}
+        parts = [str(x) for x in errors if x]
+        if not parts and verification.get("message"):
+            parts.append(str(verification["message"]))
+        if not parts and verification.get("error"):
+            parts.append(str(verification["error"]))
+        if tests.get("ran") and not tests.get("passed"):
+            tail = (tests.get("output_tail") or "").strip()
+            if tail and not any(tail[-120:] in p for p in parts):
+                parts.append("اختبارات فاشلة: " + tail[-400:])
+        return {
+            "error": "repo_verification_failed",
+            "message": "فشل التحقق الإلزامي قبل الرفع: " + " | ".join(parts)[:1200],
+            "verification": verification,
+        }
+
+    @registry.register
+    def repo_inspect(path: str = ".", max_files: int = 200) -> str:
+        """Inspects a repository/folder in the workspace: tree, languages, manifests, git status/branch, and detected test/lint/typecheck commands."""
+        return json.dumps(repo_engine.inspect(path, max_files=max_files), ensure_ascii=False)
+
+    @registry.register
+    def apply_patch(
+        patch: str = "",
+        repo_dir: str = ".",
+        file_path: str = "",
+        old_text: str = "",
+        new_text: str = "",
+        replace_all: bool = False,
+        create: bool = False,
+    ) -> str:
+        """Applies a precise code change inside the workspace: either a unified diff in patch, or file_path + old_text/new_text (unique match unless replace_all) or create=true for a new file."""
+        return json.dumps(
+            repo_engine.apply_patch(
+                patch=patch,
+                repo_dir=repo_dir,
+                file_path=file_path,
+                old_text=old_text,
+                new_text=new_text,
+                replace_all=replace_all,
+                create=create,
+            ),
+            ensure_ascii=False,
+        )
+
+    @registry.register
+    def run_tests(repo_dir: str = ".", command: str = "", timeout: int = 180) -> str:
+        """Runs the repository's detected test command (or an explicit command) and returns exit code, output and a parsed summary."""
+        return json.dumps(
+            repo_engine.run_tests(repo_dir=repo_dir, command=command, timeout=timeout),
+            ensure_ascii=False,
+        )
+
+    @registry.register
+    def lint(repo_dir: str = ".", command: str = "", files: str = "") -> str:
+        """Runs the configured linter or a built-in syntax check over repository files (optional comma/newline or JSON list of paths)."""
+        return json.dumps(
+            repo_engine.lint(repo_dir=repo_dir, command=command, files=files),
+            ensure_ascii=False,
+        )
+
+    @registry.register
+    def typecheck(repo_dir: str = ".", command: str = "") -> str:
+        """Runs the configured type checker (TypeScript/mypy) when present, otherwise reports that none is configured."""
+        return json.dumps(
+            repo_engine.typecheck(repo_dir=repo_dir, command=command),
+            ensure_ascii=False,
+        )
+
+    @registry.register
+    def git_diff(repo_dir: str = ".", staged: bool = False, base: str = "", paths: str = "", max_chars: int = 20000) -> str:
+        """Reviews git diff, changed/untracked files and status for a repository in the workspace before committing or creating a PR."""
+        return json.dumps(
+            repo_engine.git_diff(
+                repo_dir=repo_dir, staged=staged, base=base, paths=paths, max_chars=max_chars
+            ),
+            ensure_ascii=False,
+        )
+
+    @registry.register
+    def git_revert_change(repo_dir: str = ".", patch_id: str = "", file_path: str = "") -> str:
+        """Reverts the last (or specified) apply_patch change using its backup; falls back to git restore for a file path."""
+        return json.dumps(
+            repo_engine.revert_change(repo_dir=repo_dir, patch_id=patch_id, file_path=file_path),
+            ensure_ascii=False,
+        )
+
+    @registry.register
+    def repo_verify(repo_dir: str = ".", base: str = "") -> str:
+        """Runs the mandatory pre-push verification (changed-file syntax gate + detected tests) without committing; returns a detailed report."""
+        return json.dumps(repo_engine.verify_before_push(repo_dir=repo_dir, base=base), ensure_ascii=False)
+
     @registry.register
     def git_clone(repo_url: str, target_dir: str = "", branch: str = "", token_env: str = "GITHUB_TOKEN") -> str:
         """Clones a Git repository (GitHub, GitLab, etc.) into workspace using a server-side token env var."""
@@ -410,20 +541,65 @@ def create_default_registry(
         )
 
     @registry.register
-    def git_commit_and_push(repo_dir: str, message: str, branch: str = "", token_env: str = "GITHUB_TOKEN") -> str:
-        """Commits all changes in a workspace Git repo and pushes to origin using a server-side token env var."""
-        return json.dumps(
-            integrations.git_commit_and_push(repo_dir=repo_dir, message=message, branch=branch, token_env=token_env),
-            ensure_ascii=False,
+    def git_commit_and_push(
+        repo_dir: str,
+        message: str,
+        branch: str = "",
+        token_env: str = "GITHUB_TOKEN",
+        files: str = "",
+    ) -> str:
+        """Commits and pushes a workspace repo ONLY after mandatory verification passes (changed-file syntax gate + detected tests). Optionally pass files (comma/newline/JSON list) to commit only intended paths; generated caches/secrets are excluded."""
+        verification = repo_engine.verify_before_push(repo_dir=repo_dir)
+        if not verification.get("ok"):
+            return json.dumps(_verification_failure_payload(verification), ensure_ascii=False)
+        file_list = _parse_path_list(files)
+        if not file_list:
+            touched = repo_engine.touched_files(repo_dir)
+            if touched:
+                # Prefer files edited through apply_patch plus tracked
+                # modifications; leave unrelated untracked files alone.
+                auto_files = list(touched)
+                diff_info = repo_engine.git_diff(repo_dir=repo_dir)
+                for line in diff_info.get("status") or []:
+                    if len(line) < 4:
+                        continue
+                    code = line[:2]
+                    raw = line[3:].strip().strip('"')
+                    if " -> " in raw:
+                        raw = raw.split(" -> ", 1)[1].strip()
+                    if code.strip() != "??" and raw not in auto_files:
+                        auto_files.append(raw)
+                file_list = auto_files
+        res = integrations.git_commit_and_push(
+            repo_dir=repo_dir,
+            message=message,
+            branch=branch,
+            token_env=token_env,
+            files=file_list or None,
         )
+        res["verification"] = verification
+        return json.dumps(res, ensure_ascii=False)
 
     @registry.register
-    def github_create_pr(repo: str, title: str, head: str, base: str = "main", body: str = "", token_env: str = "GITHUB_TOKEN") -> str:
-        """Creates a GitHub Pull Request (repo='owner/name') using a server-side token env var."""
-        return json.dumps(
-            integrations.github_create_pr(repo=repo, title=title, head=head, base=base, body=body, token_env=token_env),
-            ensure_ascii=False,
+    def github_create_pr(
+        repo: str,
+        title: str,
+        head: str,
+        base: str = "main",
+        body: str = "",
+        token_env: str = "GITHUB_TOKEN",
+        repo_dir: str = "",
+    ) -> str:
+        """Creates a GitHub Pull Request (repo='owner/name') ONLY after mandatory verification of the local repo (repo_dir, or a workspace folder named after the repo) passes."""
+        local_dir = (repo_dir or "").strip() or repo.strip("/").split("/")[-1]
+        verification = repo_engine.verify_before_push(repo_dir=local_dir, base=base)
+        if not verification.get("ok"):
+            return json.dumps(_verification_failure_payload(verification), ensure_ascii=False)
+        res = integrations.github_create_pr(
+            repo=repo, title=title, head=head, base=base, body=body, token_env=token_env
         )
+        res["verification"] = verification
+        return json.dumps(res, ensure_ascii=False)
 
     @registry.register
     def http_api_request(
@@ -698,11 +874,134 @@ def create_default_registry(
                 return json.dumps(memory_store.remove(target=target, old_text=old_text), ensure_ascii=False)
             return json.dumps({"error": f"Unknown memory action: {action}"})
 
+    if long_term_memory is not None:
+        @registry.register
+        def long_term_memory_manage(
+            action: str,
+            content: str = "",
+            memory_id: str = "",
+            query: str = "",
+            category: str = "",
+            scope: str = "",
+            project_id: str = "",
+            key: str = "",
+            tags: str = "",
+            source: str = "tool",
+            confidence: float = -1.0,
+            importance: float = -1.0,
+            since: str = "",
+            until: str = "",
+            session_id: str = "",
+            limit: int = 8,
+            force: bool = False,
+        ) -> str:
+            """Durable long-term memory with conflict resolution, time/topic search and session summaries. action: remember, search, patch, forget, history, stats, episodes, summarize."""
+            act = (action or "").strip().lower()
+            scope_norm = (scope or "").strip().lower()
+            try:
+                if act == "remember":
+                    sc = scope_norm or "user"
+                    pid = (project_id or "").strip()
+                    if sc == "project":
+                        pid = _resolve_project_id(pid)
+                    return json.dumps(
+                        long_term_memory.remember(
+                            content,
+                            scope=sc,
+                            project_id=pid,
+                            session_id=session_id or conversation_id,
+                            category=category or "fact",
+                            key=key,
+                            tags=tags,
+                            source=source or "tool",
+                            confidence=0.85 if confidence < 0 else confidence,
+                            importance=0.7 if importance < 0 else importance,
+                        ),
+                        ensure_ascii=False,
+                    )
+                if act == "search":
+                    items = long_term_memory.search(
+                        query,
+                        scope="" if scope_norm in ("", "any", "all") else scope_norm,
+                        project_id=project_id if project_id else None,
+                        category=category,
+                        tags=tags,
+                        since=since,
+                        until=until,
+                        limit=limit,
+                        touch=True,
+                    )
+                    return json.dumps({"query": query, "count": len(items), "items": items}, ensure_ascii=False)
+                if act == "patch":
+                    patch_kwargs: Dict[str, Any] = {"memory_id": memory_id}
+                    if content:
+                        patch_kwargs["content"] = content
+                    if category:
+                        patch_kwargs["category"] = category
+                    if tags:
+                        patch_kwargs["tags"] = tags
+                    if confidence >= 0:
+                        patch_kwargs["confidence"] = confidence
+                    if importance >= 0:
+                        patch_kwargs["importance"] = importance
+                    return json.dumps(long_term_memory.patch(**patch_kwargs), ensure_ascii=False)
+                if act == "forget":
+                    return json.dumps(
+                        long_term_memory.forget(
+                            memory_id=memory_id,
+                            key=key,
+                            content=content,
+                            scope="" if scope_norm in ("", "any", "all") else scope_norm,
+                            project_id=project_id if project_id else None,
+                        ),
+                        ensure_ascii=False,
+                    )
+                if act == "history":
+                    return json.dumps(long_term_memory.history(memory_id), ensure_ascii=False)
+                if act == "stats":
+                    return json.dumps(long_term_memory.stats(), ensure_ascii=False)
+                if act == "episodes":
+                    eps = long_term_memory.search_episodes(
+                        query,
+                        since=since,
+                        until=until,
+                        project_id=project_id if project_id else None,
+                        session_id=session_id,
+                        limit=limit,
+                    )
+                    return json.dumps({"query": query, "count": len(eps), "episodes": eps}, ensure_ascii=False)
+                if act == "summarize":
+                    if session_store is None:
+                        return json.dumps({"error": "Session store is unavailable."}, ensure_ascii=False)
+                    sid = (session_id or conversation_id or "").strip()
+                    res = auto_summarize_session(
+                        session_store,
+                        long_term_memory,
+                        sid,
+                        min_messages=1,
+                        project_id=project_id,
+                        force=force,
+                    )
+                    return json.dumps(res, ensure_ascii=False)
+            except Exception as exc:
+                return json.dumps({"error": str(exc)[:240]}, ensure_ascii=False)
+            return json.dumps({"error": f"Unknown long-term memory action: {action}"}, ensure_ascii=False)
+
     if session_store is not None:
         @registry.register
-        def session_search(query: str) -> str:
-            """Searches this conversation's messages using SQLite FTS5 full-text search."""
-            return json.dumps({"results": session_store.search_sessions(query=query, session_id=conversation_id)}, ensure_ascii=False)
+        def session_search(query: str, since: str = "", until: str = "", limit: int = 8) -> str:
+            """Searches conversation messages plus summarized sessions and durable facts by topic and optional ISO time range."""
+            payload: Dict[str, Any] = {
+                "results": session_store.search_sessions(query=query, limit=limit, session_id=conversation_id)
+            }
+            if long_term_memory is not None:
+                payload["episodes"] = long_term_memory.search_episodes(
+                    query, since=since, until=until, limit=limit
+                )
+                payload["facts"] = long_term_memory.search(
+                    query, since=since, until=until, limit=limit, touch=False
+                )
+            return json.dumps(payload, ensure_ascii=False)
 
     if skill_manager is not None:
         @registry.register
@@ -816,6 +1115,42 @@ def create_default_registry(
                 "أصلح الملفات في مساحة العمل ثم أعد النشر عبر webapp_publish، ولا تعرض الموقع للمستخدم كمكتمل قبل نجاح webapp_verify."
             )
 
+        def _compact_verification_failure(verification: Dict[str, Any]) -> Dict[str, Any]:
+            """Keeps the publish-failure payload actionable and below the tool spill threshold."""
+            browser = verification.get("browser") or {}
+            details = verification.get("details") or {}
+            return {
+                "ok": False,
+                "slug": verification.get("slug", ""),
+                "entry_url": verification.get("entry_url", ""),
+                "engine": verification.get("engine", ""),
+                "summary": verification.get("summary", {}),
+                "errors": [
+                    {
+                        "code": e.get("code", "error"),
+                        "path": e.get("path", ""),
+                        "message": str(e.get("message", ""))[:260],
+                        **({k: e[k] for k in ("viewport", "phase", "overflow_px") if e.get(k)}),
+                    }
+                    for e in (verification.get("errors") or [])[:12]
+                ],
+                "warnings": [
+                    {"code": w.get("code", "warning"), "path": w.get("path", ""), "message": str(w.get("message", ""))[:200]}
+                    for w in (verification.get("warnings") or [])[:8]
+                ],
+                "browser": {
+                    k: browser.get(k)
+                    for k in ("available", "checked", "engine", "visual", "reason", "fallback_reason", "interactions", "screenshots")
+                    if k in browser
+                },
+                "details": {
+                    "screenshots": list(details.get("screenshots") or []),
+                    "evidence_report": details.get("evidence_report", ""),
+                },
+                "errors_total": len(verification.get("errors") or []),
+                "hint": "Run webapp_verify(slug) for the full verification report after fixing.",
+            }
+
         @registry.register
         def webapp_publish(slug: str, title: str = "", html_content: str = "", source_dir: str = "") -> str:
             """Publishes a live web project to /apps/<slug>/ with an isolated local SQLite database. Runs real HTTP verification (pages, links, assets, CSS, JS, DOM wiring) and returns site_verification_failed with concrete errors when broken. Preferred for websites: build a multi-file project in workspace (index.html, css/, js/, assets/) and pass source_dir='projects/<slug>'. html_content is only for an explicitly requested single-file page."""
@@ -827,7 +1162,7 @@ def create_default_registry(
                     "error": "site_verification_failed",
                     "slug": res.get("slug", slug),
                     "message": _verification_failure_message(verification),
-                    "verification": verification,
+                    "verification": _compact_verification_failure(verification),
                 }, ensure_ascii=False)
             res["verification"] = verification
             res["verified"] = True
@@ -985,18 +1320,44 @@ def create_default_registry(
 
     if project_memory is not None:
         @registry.register
-        def project_memory_learn(project_id: str, category: str = "fact", content: str = "") -> str:
-            """Saves a learned fact, preference, or decision into a project's persistent memory."""
+        def project_memory_learn(
+            project_id: str = "",
+            category: str = "fact",
+            content: str = "",
+            key: str = "",
+            confidence: float = -1.0,
+        ) -> str:
+            """Saves a learned fact, preference, or decision into project memory (auto-detects the active workspace project if project_id is empty)."""
+            pid = _resolve_project_id(project_id)
             return json.dumps(
-                project_memory.learn(project_id=project_id, category=category, content=content, source="tool"),
+                project_memory.learn(
+                    project_id=pid,
+                    category=category,
+                    content=content,
+                    source="tool",
+                    key=key,
+                    confidence=0.78 if confidence < 0 else confidence,
+                ),
                 ensure_ascii=False,
             )
 
         @registry.register
-        def project_memory_recall(project_id: str, query: str = "", limit: int = 8) -> str:
-            """Recalls relevant learned memories for a specific project."""
+        def project_memory_recall(
+            project_id: str = "",
+            query: str = "",
+            limit: int = 8,
+            since: str = "",
+            until: str = "",
+        ) -> str:
+            """Recalls learned project memories with conflict-aware active facts (auto-detects project when project_id is empty)."""
+            pid = _resolve_project_id(project_id)
             return json.dumps(
-                {"project_id": project_id, "items": project_memory.recall(project_id=project_id, query=query, limit=limit)},
+                {
+                    "project_id": pid,
+                    "items": project_memory.recall(
+                        project_id=pid, query=query, limit=limit, since=since, until=until
+                    ),
+                },
                 ensure_ascii=False,
             )
 
@@ -1717,9 +2078,30 @@ def create_default_registry(
 
     if session_store is not None:
         @registry.register
-        def recall_memory(query: str, max_chars: int = 3000) -> str:
-            """Recalls messages from this conversation within a token/character budget."""
-            return json.dumps(session_store.recall_within_budget(query=query, max_chars=max_chars, session_id=conversation_id), ensure_ascii=False)
+        def recall_memory(query: str, max_chars: int = 3000, include_long_term: bool = True) -> str:
+            """Recalls conversation messages plus durable facts and episodic summaries relevant to a query within a character budget."""
+            res = session_store.recall_within_budget(query=query, max_chars=max_chars, session_id=conversation_id)
+            if long_term_memory is not None and include_long_term:
+                remaining = max(0, int(max_chars) - int(res.get("used_chars", 0)))
+                facts_sel: List[Dict[str, Any]] = []
+                episodes_sel: List[Dict[str, Any]] = []
+                added_chars = 0
+                for fact in long_term_memory.search(query, limit=8, touch=True):
+                    cost = len(str(fact.get("content") or "")) + 40
+                    if added_chars + cost > remaining:
+                        break
+                    facts_sel.append(fact)
+                    added_chars += cost
+                for ep in long_term_memory.search_episodes(query, limit=4):
+                    cost = len(str(ep.get("summary") or "")) + 60
+                    if added_chars + cost > remaining:
+                        break
+                    episodes_sel.append(ep)
+                    added_chars += cost
+                res["facts"] = facts_sel
+                res["episodes"] = episodes_sel
+                res["used_chars"] = int(res.get("used_chars", 0)) + added_chars
+            return json.dumps(res, ensure_ascii=False)
 
     @registry.register
     def validate_json_schema(raw_json: str, required_keys_json: str = "[]") -> str:
