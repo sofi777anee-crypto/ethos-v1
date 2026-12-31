@@ -86,8 +86,10 @@ class EthosApi(
         method: String,
         path: String,
         body: JsonElement? = null,
+        headers: Map<String, String> = emptyMap(),
     ): JsonObject {
         val builder = requestBuilder(path)
+        headers.forEach { (key, value) -> builder.header(key, value) }
         val requestBody = when {
             body != null -> body.toString().toRequestBody(jsonMedia)
             method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonMedia)
@@ -245,6 +247,28 @@ class EthosApi(
                 if (currentPassword != null) put("current_password", currentPassword)
             }
             executeJson("POST", "/api/account/update", body)
+        }
+
+    suspend fun adminOverview(adminToken: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "GET",
+            "/api/admin/overview",
+            headers = mapOf("X-Admin-Token" to adminToken),
+        )
+    }
+
+    suspend fun adminSetPlan(adminToken: String, accountId: String, plan: String): JsonObject =
+        withContext(Dispatchers.IO) {
+            executeJson(
+                "POST",
+                "/api/admin/billing",
+                buildJsonObject {
+                    put("action", "set_plan")
+                    put("account_id", accountId)
+                    put("plan", plan)
+                },
+                headers = mapOf("X-Admin-Token" to adminToken),
+            )
         }
 
     suspend fun skills(): JsonObject = withContext(Dispatchers.IO) {

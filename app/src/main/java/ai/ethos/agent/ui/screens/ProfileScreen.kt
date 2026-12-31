@@ -169,6 +169,8 @@ fun ProfileScreen(
     onRunScheduledTask: (JsonObject) -> Unit,
     onDeleteScheduledTask: (JsonObject) -> Unit,
     onOpenScheduledResult: (String, String) -> Unit,
+    onLoadAdminBilling: (String) -> Unit,
+    onSetAccountPlan: (String, String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     var logoutConfirm by remember { mutableStateOf(false) }
@@ -277,6 +279,7 @@ fun ProfileScreen(
                         ProfileMenuItem("Skills", Icons.Default.Settings, subpage = "skills"),
                         ProfileMenuItem("Connectors", Icons.Default.Build, subpage = "connectors"),
                         ProfileMenuItem("Integrations", Icons.Default.Send, subpage = "integrations"),
+                        ProfileMenuItem("Admin & Billing", Icons.Default.Lock, subpage = "admin-billing"),
                         ProfileMenuItem("Evaluation & Training Data", Icons.Default.Info, subpage = "eval"),
                     ), onOpenSubpage)
                 }
@@ -375,6 +378,8 @@ fun ProfileScreen(
                 onAddProjectMemory = { project -> memoryProjectId = project.str("id") },
                 onClearProjectMemory = onClearProjectMemory,
                 onOpenTask = onOpenTask,
+                onLoadAdminBilling = onLoadAdminBilling,
+                onSetAccountPlan = onSetAccountPlan,
             )
         }
     }
@@ -642,6 +647,8 @@ private fun ColumnScope.ProfileSubpage(
     onAddProjectMemory: (JsonObject) -> Unit,
     onClearProjectMemory: (String) -> Unit,
     onOpenTask: (TaskSummary) -> Unit,
+    onLoadAdminBilling: (String) -> Unit,
+    onSetAccountPlan: (String, String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     val profile = state.profileState
@@ -763,6 +770,94 @@ private fun ColumnScope.ProfileSubpage(
                 Text(ethosUiText("Profile color"), color = colors.muted, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 PillLightButton("Change profile color", onClick = onCycleAvatar)
+            }
+            "admin-billing" -> {
+                var token by remember { mutableStateOf(state.adminToken) }
+                Text(
+                    ethosUiText("Enter the server's ETHOS_ADMIN_TOKEN. Plans applied to a registered account update its real token quota and login plan."),
+                    color = colors.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                CardGroup(contentPadding = PaddingValues(14.dp)) {
+                    EthosTextField(
+                        value = token,
+                        onValueChange = { token = it },
+                        placeholder = "Admin token (ETHOS_ADMIN_TOKEN)",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    PillDarkButton(
+                        "Load admin overview",
+                        onClick = { onLoadAdminBilling(token) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                val adminData = state.adminData
+                if (adminData == null) {
+                    EmptyMessage(ethosUiText("Enter the admin token to load accounts and billing."))
+                } else {
+                    val overview = adminData.obj("overview")
+                    val accounts = overview?.arr("registered_accounts")?.mapNotNull { it as? JsonObject }.orEmpty()
+                    val planNames = overview?.obj("plans")?.keys?.toList()?.ifEmpty { listOf("free", "pro", "enterprise") }
+                        ?: listOf("free", "pro", "enterprise")
+                    Text(ethosUiText("Registered accounts"), color = colors.muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    if (accounts.isEmpty()) {
+                        EmptyMessage(ethosUiText("No registered accounts yet."))
+                    }
+                    accounts.forEach { account ->
+                        val userId = account.str("user_id")
+                        val currentPlan = account.str("plan").ifBlank { "free" }
+                        CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
+                            Text(
+                                account.str("email").ifBlank { userId },
+                                color = colors.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "$userId · ${account.int("tokens_used")} / ${account.int("token_quota")}",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                planNames.forEach { plan ->
+                                    SmallActionInline(
+                                        text = plan,
+                                        tint = if (plan == currentPlan) colors.blue else colors.muted,
+                                    ) { onSetAccountPlan(userId, plan) }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val localBilling = adminData.obj("default_billing")
+                    val localPlan = localBilling?.str("plan").orEmpty().ifBlank { "free" }
+                    Text(ethosUiText("Local portal"), color = colors.muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    CardGroup(contentPadding = PaddingValues(14.dp)) {
+                        Text(
+                            "$localPlan · ${localBilling?.int("tokens_used") ?: 0} tokens",
+                            color = colors.text,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            planNames.forEach { plan ->
+                                SmallActionInline(
+                                    text = plan,
+                                    tint = if (plan == localPlan) colors.blue else colors.muted,
+                                ) { onSetAccountPlan("default", plan) }
+                            }
+                        }
+                    }
+                }
             }
             "language" -> {
                 CardGroup {

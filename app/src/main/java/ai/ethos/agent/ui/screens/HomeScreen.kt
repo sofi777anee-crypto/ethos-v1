@@ -89,6 +89,7 @@ fun HomeScreen(
         HomeShortcut("Scheduled", Icons.Default.DateRange, subpage = "scheduled"),
         HomeShortcut("Task Templates", Icons.Default.Send, subpage = "templates"),
         HomeShortcut("Connectors", Icons.Default.Build, subpage = "connectors"),
+        HomeShortcut("Admin & Billing", Icons.Default.Lock, subpage = "admin-billing"),
         HomeShortcut("Account", Icons.Default.AccountCircle, opensProfile = true),
     )
     val filteredTasks = if (query.isBlank()) {

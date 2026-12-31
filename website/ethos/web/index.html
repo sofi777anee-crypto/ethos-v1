@@ -1626,7 +1626,7 @@
         <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="M21 15l-5-5L5 21"></path></svg>
         <span>Design Studio</span>
       </div>
-      <div class="home-card" onclick="window.open('/admin','_blank')">
+      <div class="home-card" onclick="openAdminBillingModal()">
         <svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 9.5-8 10-4.5-.5-8-5-8-10V6l8-4z"></path></svg>
         <span>Admin &amp; Billing</span>
       </div>
@@ -4690,6 +4690,7 @@
 
 
     let _profileName = "";
+    let adminBillingData = null;
     function syncProfileNameUI() {
       const name = (profileState.preferences || {}).name || _profileName || savedUserIdentity().email.split("@")[0] || "Account";
       document.getElementById("prof-name").textContent = name;
@@ -5003,7 +5004,20 @@
       "Email updated": "تم تحديث البريد الإلكتروني",
       "Password updated": "تم تحديث كلمة المرور",
       "Could not update account": "تعذّر تحديث الحساب",
-      "Email is required": "البريد الإلكتروني مطلوب"
+      "Email is required": "البريد الإلكتروني مطلوب",
+      "Admin & Billing": "الإدارة والفواتير",
+      "Admin token (ETHOS_ADMIN_TOKEN)": "رمز المشرف (ETHOS_ADMIN_TOKEN)",
+      "Admin token is required.": "رمز المشرف مطلوب.",
+      "Admin access required.": "صلاحية المشرف مطلوبة.",
+      "Load admin overview": "تحميل نظرة المشرف",
+      "Registered accounts": "الحسابات المسجّلة",
+      "No registered accounts yet.": "لا توجد حسابات مسجّلة بعد.",
+      "Local portal": "البوابة المحلية",
+      "Plan updated": "تم تحديث الخطة",
+      "Could not update plan": "تعذّر تحديث الخطة",
+      "Enter the server's ETHOS_ADMIN_TOKEN. Plans applied to a registered account update its real token quota and login plan.": "أدخل رمز ETHOS_ADMIN_TOKEN الخاص بالخادم. تطبيق الخطة على حساب مسجّل يحدّث حصة الرموز الحقيقية وخطة تسجيل الدخول.",
+      "Enter the admin token to load accounts and billing.": "أدخل رمز المشرف لتحميل الحسابات والفواتير.",
+      "Loading...": "جارٍ التحميل..."
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
     function _webTx(text) {
@@ -6538,6 +6552,126 @@
     }, '#ef4444');
   }
 
+  function openAdminBillingModal() {
+    const modal = document.getElementById('admin-billing-modal');
+    if (!modal) return;
+    const tokenInput = document.getElementById('admin-billing-token');
+    if (tokenInput) tokenInput.value = sessionStorage.getItem('ethos_admin_token') || '';
+    modal.classList.add('open');
+    const body = document.getElementById('admin-billing-body');
+    if (body) body.innerHTML = `<div style="font-size:13px;color:var(--muted);">${escapeHtml(_webTx('Enter the admin token to load accounts and billing.'))}</div>`;
+    if (sessionStorage.getItem('ethos_admin_token')) loadAdminBilling();
+  }
+
+  function closeAdminBillingModal() {
+    const modal = document.getElementById('admin-billing-modal');
+    if (modal) modal.classList.remove('open');
+  }
+
+  async function loadAdminBilling() {
+    const tokenInput = document.getElementById('admin-billing-token');
+    const token = ((tokenInput && tokenInput.value) || sessionStorage.getItem('ethos_admin_token') || '').trim();
+    const body = document.getElementById('admin-billing-body');
+    if (!token) {
+      sessionStorage.removeItem('ethos_admin_token');
+      if (body) body.innerHTML = `<div style="color:var(--danger);font-size:13px;">${escapeHtml(_webTx('Admin token is required.'))}</div>`;
+      return;
+    }
+    sessionStorage.setItem('ethos_admin_token', token);
+    if (body) body.innerHTML = `<div style="font-size:13px;color:var(--muted);">${escapeHtml(_webTx('Loading...'))}</div>`;
+    try {
+      const res = await fetch('/api/admin/overview', { headers: { 'X-Admin-Token': token } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Admin access required.');
+      adminBillingData = data;
+      renderAdminBilling();
+    } catch (e) {
+      adminBillingData = null;
+      if (body) body.innerHTML = `<div style="color:var(--danger);font-size:13px;">${escapeHtml(e.message || _webTx('Admin access required.'))}</div>`;
+    }
+  }
+
+  function renderAdminBilling() {
+    const wrap = document.getElementById('admin-billing-body');
+    if (!wrap) return;
+    const data = adminBillingData || {};
+    const ov = data.overview || {};
+    const accounts = Array.isArray(ov.registered_accounts) ? ov.registered_accounts : [];
+    const plans = ov.plans && typeof ov.plans === 'object' ? ov.plans : {};
+    const planNames = Object.keys(plans);
+    const local = data.default_billing || {};
+    const accountRows = accounts.map(account => {
+      const id = String(account.user_id || '');
+      const selectedPlan = String(account.plan || 'free');
+      const options = planNames.map(p => `<option value="${escapeHtml(p)}" ${p === selectedPlan ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('');
+      return `<div class="card-row" style="flex-wrap:wrap;gap:8px;">
+        <div style="min-width:180px;flex:1;">
+          <strong>${escapeHtml(account.email || id)}</strong>
+          <div style="font-size:12px;color:var(--muted);">${escapeHtml(id)} &middot; ${Number(account.tokens_used || 0)} / ${Number(account.token_quota || 0)} tokens</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select id="admin-plan-${escapeHtml(id)}" class="ethos-field" style="width:auto;margin:0;padding:6px 8px;">${options}</select>
+          <button type="button" class="ethos-btn" style="width:auto;padding:7px 12px;" onclick="adminSetPlan(${jsArg(id)})">${escapeHtml(_webTx('Apply'))}</button>
+        </div>
+      </div>`;
+    }).join('');
+    const localOptions = planNames.map(p => `<option value="${escapeHtml(p)}" ${p === String(local.plan || 'free') ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('');
+    wrap.innerHTML = `
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px;">${escapeHtml(_webTx('Registered accounts'))}: ${accounts.length}</div>
+      <div class="card-group" style="margin-bottom:12px;">${accountRows || `<div class="sub-caption" style="padding:12px 14px;">${escapeHtml(_webTx('No registered accounts yet.'))}</div>`}</div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px;">${escapeHtml(_webTx('Local portal'))}</div>
+      <div class="card-group">
+        <div class="card-row" style="flex-wrap:wrap;gap:8px;">
+          <div><strong>${escapeHtml(_webTx('Local portal'))}</strong><div style="font-size:12px;color:var(--muted);">${escapeHtml(String(local.plan || 'free'))} &middot; ${Number(local.tokens_used || 0)} tokens</div></div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="admin-local-plan" class="ethos-field" style="width:auto;margin:0;padding:6px 8px;">${localOptions}</select>
+            <button type="button" class="ethos-btn" style="width:auto;padding:7px 12px;" onclick="adminSetLocalPlan()">${escapeHtml(_webTx('Apply'))}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function adminSetPlan(accountId) {
+    const select = document.getElementById('admin-plan-' + accountId);
+    const plan = select ? select.value : 'free';
+    const token = (sessionStorage.getItem('ethos_admin_token') || '').trim();
+    if (!token) { showToast(_webTx('Admin token is required.')); return; }
+    try {
+      const res = await fetch('/api/admin/billing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
+        body: JSON.stringify({ action: 'set_plan', account_id: accountId, plan })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not update plan');
+      showToast(_webTx('Plan updated'));
+      await loadAdminBilling();
+    } catch (e) {
+      showToast(_webTx(e.message || 'Could not update plan'));
+    }
+  }
+
+  async function adminSetLocalPlan() {
+    const select = document.getElementById('admin-local-plan');
+    const plan = select ? select.value : 'free';
+    const token = (sessionStorage.getItem('ethos_admin_token') || '').trim();
+    if (!token) { showToast(_webTx('Admin token is required.')); return; }
+    try {
+      const res = await fetch('/api/admin/billing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
+        body: JSON.stringify({ action: 'set_plan', account_id: 'default', plan })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not update plan');
+      showToast(_webTx('Plan updated'));
+      await loadAdminBilling();
+    } catch (e) {
+      showToast(_webTx(e.message || 'Could not update plan'));
+    }
+  }
+
   function openModal(title, bodyHtml, confirmLabel, onConfirm, btnColor) {
     const bd = document.getElementById('modal-backdrop');
     const mc = document.getElementById('modal-content');
@@ -7135,6 +7269,21 @@
       <button type="button" class="ethos-tab" onclick="loadHubTab('system', this)">Storage &amp; Backup</button>
     </div>
     <div id="ethos-hub-body" style="min-height:180px;"></div>
+  </div>
+</div>
+
+<div id="admin-billing-modal" class="ethos-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="admin-billing-title">
+  <div class="ethos-modal wide">
+    <h3>
+      <span id="admin-billing-title">Admin &amp; Billing</span>
+      <button type="button" onclick="closeAdminBillingModal()" style="background:none;border:none;color:#94a3b8;font-size:20px;cursor:pointer;">&times;</button>
+    </h3>
+    <div style="font-size:12.5px;color:var(--muted);line-height:1.5;margin-bottom:10px;">Enter the server's ETHOS_ADMIN_TOKEN. Plans applied to a registered account update its real token quota and login plan.</div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;">
+      <input id="admin-billing-token" class="ethos-field" type="password" placeholder="Admin token (ETHOS_ADMIN_TOKEN)" autocomplete="off" style="margin:0;" />
+      <button type="button" class="ethos-btn" onclick="loadAdminBilling()" style="width:auto;white-space:nowrap;">Load</button>
+    </div>
+    <div id="admin-billing-body" style="min-height:120px;"></div>
   </div>
 </div>
 

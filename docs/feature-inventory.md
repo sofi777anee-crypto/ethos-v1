@@ -34,7 +34,7 @@
 | Email Gateway (SMTP/IMAP) | CONFIG_REQUIRED | إرسال واستقبال حقيقيان عبر بريدك وكلمة مرور تطبيق |
 | Google Workspace | CONFIG_REQUIRED | OAuth حقيقي مع `GOOGLE_CLIENT_ID/SECRET` |
 | Integrations (Slack/Telegram/Cue) | CONFIG_REQUIRED | إرسال عبر tokens/webhooks؛ webhooks الواردة تحتاج إعداد auth |
-| Billing portal / Admin | PARTIAL | خطط/فواتير محلية فقط، بلا بوابة دفع؛ لا تغيّر حصص الحسابات الحقيقية |
+| Billing portal / Admin | REAL (بلا بوابة دفع) | خطط/فواتير محلية؛ `set_plan` يحدّث خطة وحصة `AccountManager` للحسابات المسجّلة (user_id/email) ويبقي `default` بوابة محلية |
 | Wallet / budget | REAL | `/api/wallet/budget` + فرض الميزانية على الخادم (402) في chat/stream/completions، و`/api/wallet` يعرض المتبقي/التجاوز |
 | Browser extension bridge | CONFIG_REQUIRED | يحتاج إضافة متصفح خارجية غير موجودة في المستودع |
 | Knowledge / skills / templates | REAL | حفظ، تفعيل، بحث، إنشاء SKILL.md |
@@ -66,9 +66,9 @@
 | Computers card | REAL | عارض traces حقيقي، ليس كونسول حاسوب |
 | Projects card | REAL | `/api/projects` |
 | Design Studio card | REAL | `/design-studio` + `/api/canvas` (SVG/HTML export) |
-| Admin & Billing card | PARTIAL | يتطلب `ETHOS_ADMIN_TOKEN`؛ الخطة تُغيّر حساب `default` فقط |
+| Admin & Billing card | REAL (CONFIG_REQUIRED) | نافذة داخل الموقع بإدخال `ETHOS_ADMIN_TOKEN` (بدل فتح `/admin` بلا header)؛ تعرض الحسابات المسجّلة وتغيّر خططها/حصصها الحقيقية |
 | Library card | REAL | صفحة الملفات |
-| Scheduled card | PARTIAL | CRUD حقيقي؛ خيارات متقدمة تُتجاهل |
+| Scheduled card | REAL | CRUD حقيقي مع خيارات interval/المشروع/الوكيل/sandbox/run option المطبّقة |
 | Account card | REAL | نافذة المصادقة |
 | Workspace Hub card | PARTIAL | Apps/Games وStorage/Backup تعمل؛ تبويب Automations & Connectors فارغ دائماً بسبب mismatch في أسماء الحقول |
 | Task Templates card | REAL | `/api/templates` تملأ الـ prompt فقط |
@@ -134,7 +134,7 @@
 | Workspace Hub: Apps & Games | REAL عرض/فتح | لا واجهة إنشاء؛ الإنشاء عبر أدوات الوكيل |
 | Workspace Hub: Automations & Connectors | PARTIAL / مكسور العرض | مفاتيح استجابة غير متطابقة |
 | Workspace Hub: Storage & Backup | REAL | `/api/system/storage-stats`, `/api/system/backup` (بدون تنزيل/استرجاع) |
-| /admin | PARTIAL / CONFIG_REQUIRED | `ETHOS_ADMIN_TOKEN`؛ خطط منفصلة عن الحسابات الحقيقية |
+| /admin | PARTIAL / CONFIG_REQUIRED | يتطلب `ETHOS_ADMIN_TOKEN` في header؛ صفحته المستقلة لا تزال تطبّق الخطة على `default` المحلي فقط. إدارة الحسابات الحقيقية متاحة عبر نافذة Admin & Billing في الموقع والتطبيق وAPI |
 
 ### قدرات خلفية غير مُتاحة من واجهة الموقع
 
@@ -168,7 +168,7 @@
 | Profile icon | REAL | يفتح البروفايل ويحمّل الحالة |
 | Search | PARTIAL | فلترة محلية فوق المهام المحمّلة |
 | Task item / New task / FAB | REAL | `/api/session/switch`, `/api/sessions/reset` |
-| Shortcuts Models / Computers / Projects / Library / Scheduled / Task Templates / Connectors / Account | REAL | تفتح صفحات/شاشات حقيقية؛ أزيلت الاختصارات الوهمية (Design Studio / Admin & Billing / Workspace Hub) |
+| Shortcuts Models / Computers / Projects / Library / Scheduled / Task Templates / Connectors / Admin & Billing / Account | REAL | تفتح صفحات/شاشات حقيقية؛ أزيلت الاختصارات الوهمية (Design Studio / Workspace Hub) |
 
 ### المحادثة
 
@@ -239,9 +239,9 @@
 - المشاركة عبر رابط عام قراءة فقط وإرسال نص المحادثة لنظام المشاركة؛ لا صلاحيات تعاون.
 - Connectors/Integrations/Email/Phone/My computer مربوطة الآن بنماذج إعداد وخادم حقيقي (مع بقاء الحاجة لتهيئة الخدمات).
 - Preset النماذج يحافظ على المزوّد الحالي؛ BYOK مدعوم.
-- Home shortcuts كلها حقيقية؛ أزيلت الاختصارات غير المدعومة (Design Studio / Admin & Billing / Workspace Hub) ولا توجد صفحات Templates/Sandboxes مستقلة في التطبيق.
+- Home shortcuts كلها حقيقية؛ أزيلت الاختصارات غير المدعومة (Design Studio / Workspace Hub) ولا توجد صفحات Templates/Sandboxes مستقلة في التطبيق.
 - Scheduled tasks في التطبيق تدعم الآن interval/المشروع/الوكيل/الـ sandbox/خيار التشغيل/تخطي التأكيدات.
-- لا خطط/فواتير/ترقية؛ Wallet قراءة + Budget limit فقط.
+- Admin & Billing متاح للمشرف عبر `ETHOS_ADMIN_TOKEN`: يعرض الحسابات المسجّلة ويغيّر خططها وحصصها الحقيقية؛ لا بوابة دفع أو ترقية ذاتية (Wallet قراءة + Budget limit).
 - Files بلا إنشاء/حذف/رفع/تنزيل للجهاز.
 
 ---
@@ -260,7 +260,6 @@
 - Connectors (الموقع والتطبيق) — موحّد مع Hub/MCP؛ الأدوات تتطلب تهيئة الخدمات.
 - Mail Ethos — يعتمد على SMTP/IMAP المهيأ عبر Email Gateway؛ بلا عنوان ثابت وهمي.
 - Sharing/Collaborate — روابط عامة قراءة فقط؛ لا صلاحيات تعاون.
-- Admin plan changes — منفصلة عن حصص الحسابات الحقيقية.
 - My computer للجهاز المحلي في التطبيق — Cloud Computers حقيقية؛ الاقتران بسطح المكتب غير متاح.
 - Mobile builder / hosted apps / games / video timelines — backends غير متاحة من واجهة مباشرة.
 
@@ -274,7 +273,7 @@
 7. ~~التطبيق: إزالة "قريباً" أو ربط الاختصارات الحقيقية؛ ربط Email/Phone/My computer/Connectors بنماذج حقيقية؛ إصلاح `selectModel` provider.~~ (تم)
 8. ~~Cron: تطبيق خيارات المشروع/الوكيل/sandbox/skip-confirm.~~ (تم)
 9. ~~Account: تحديث البريد/كلمة المرور فعلياً مع تحقق، أو تحويلها لإعدادات بروفايل فقط بتسمية واضحة.~~ (تم)
-10. Admin/Billing: ربط الخطط بحصص الحسابات الحقيقية أو توضيح أنها Portal إداري محلي.
+10. ~~Admin/Billing: ربط الخطط بحصص الحسابات الحقيقية أو توضيح أنها Portal إداري محلي.~~ (تم)
 
 ---
 
