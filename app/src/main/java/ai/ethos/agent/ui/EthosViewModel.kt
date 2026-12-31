@@ -1056,6 +1056,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         weekday: Int = -1,
         neverEnds: Boolean = true,
         skipConfirmations: Boolean = false,
+        intervalMinutes: Int = 60,
+        project: String = "",
+        runOption: String = "same",
+        agent: String = "Ethos",
+        sandbox: String = "auto",
     ) {
         if (prompt.trim().isBlank()) {
             showToast(localized("Please enter a prompt", "يرجى إدخال وصف للمهمة"))
@@ -1073,6 +1078,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     timezone = java.util.TimeZone.getDefault().id,
                     neverEnds = neverEnds,
                     skipConfirmations = skipConfirmations,
+                    intervalMinutes = intervalMinutes,
+                    project = project,
+                    runOption = runOption,
+                    agent = agent,
+                    sandbox = sandbox,
                 )
                 val jobs = loadCronJobs()
                 _uiState.update {
@@ -1103,6 +1113,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         weekday: Int = -1,
         neverEnds: Boolean = true,
         skipConfirmations: Boolean = false,
+        intervalMinutes: Int = 60,
+        project: String = "",
+        runOption: String = "same",
+        agent: String = "Ethos",
+        sandbox: String = "auto",
     ) {
         val jobId = job.str("job_id")
         if (jobId.isBlank() || prompt.trim().isBlank()) {
@@ -1122,6 +1137,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     timezone = job.str("timezone").ifBlank { java.util.TimeZone.getDefault().id },
                     neverEnds = neverEnds,
                     skipConfirmations = skipConfirmations,
+                    intervalMinutes = intervalMinutes,
+                    project = project,
+                    runOption = runOption,
+                    agent = agent,
+                    sandbox = sandbox,
                 )
                 val jobs = loadCronJobs()
                 _uiState.update {

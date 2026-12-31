@@ -3,6 +3,7 @@ package ai.ethos.agent.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -162,8 +163,8 @@ fun ProfileScreen(
     onSetCloudPersist: (Boolean) -> Unit,
     onClearBrowserCookies: () -> Unit,
     onClearCache: () -> Unit,
-    onCreateScheduledTask: (String, String, String, String, Int, Boolean, Boolean) -> Unit,
-    onUpdateScheduledTask: (JsonObject, String, String, String, String, Int, Boolean, Boolean) -> Unit,
+    onCreateScheduledTask: (String, String, String, String, Int, Boolean, Boolean, Int, String, String, String, String) -> Unit,
+    onUpdateScheduledTask: (JsonObject, String, String, String, String, Int, Boolean, Boolean, Int, String, String, String, String) -> Unit,
     onToggleScheduledTask: (JsonObject) -> Unit,
     onRunScheduledTask: (JsonObject) -> Unit,
     onDeleteScheduledTask: (JsonObject) -> Unit,
@@ -523,14 +524,15 @@ fun ProfileScreen(
     }
     if (scheduledTaskDialog) ScheduledTaskDialog(
         initial = editingScheduledTask,
+        projects = state.projects,
         onDismiss = { scheduledTaskDialog = false; editingScheduledTask = null },
-        onSave = { name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations ->
+        onSave = { name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations, intervalMinutes, project, runOption, agent, sandbox ->
             scheduledTaskDialog = false
             val existing = editingScheduledTask
             if (existing == null) {
-                onCreateScheduledTask(name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations)
+                onCreateScheduledTask(name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations, intervalMinutes, project, runOption, agent, sandbox)
             } else {
-                onUpdateScheduledTask(existing, name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations)
+                onUpdateScheduledTask(existing, name, prompt, recurrence, time, weekday, neverEnds, skipConfirmations, intervalMinutes, project, runOption, agent, sandbox)
             }
             editingScheduledTask = null
         },
@@ -1839,8 +1841,9 @@ private fun ConnectorDialog(
 @Composable
 private fun ScheduledTaskDialog(
     initial: JsonObject? = null,
+    projects: List<JsonObject> = emptyList(),
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, Int, Boolean, Boolean) -> Unit,
+    onSave: (String, String, String, String, Int, Boolean, Boolean, Int, String, String, String, String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     val key = initial?.str("job_id").orEmpty()
@@ -1849,10 +1852,17 @@ private fun ScheduledTaskDialog(
     var recurrence by remember(key) { mutableStateOf(initial?.str("recurrence").orEmpty().ifBlank { "daily" }) }
     var time by remember(key) { mutableStateOf(initial?.str("time").orEmpty().ifBlank { "08:00" }) }
     var weekday by remember(key) { mutableStateOf(initial?.int("weekday")?.takeIf { it in 0..6 } ?: 0) }
+    var intervalMinutes by remember(key) {
+        mutableStateOf((initial?.int("interval_minutes")?.takeIf { it > 0 } ?: 60).toString())
+    }
     var neverEnds by remember(key) { mutableStateOf(initial?.bool("never_ends") ?: true) }
     var skipConfirmations by remember(key) { mutableStateOf(initial?.bool("skip_confirmations") ?: false) }
+    var project by remember(key) { mutableStateOf(initial?.str("project").orEmpty()) }
+    var runOption by remember(key) { mutableStateOf(initial?.str("run_option").orEmpty().ifBlank { "same" }) }
+    var agent by remember(key) { mutableStateOf(initial?.str("agent").orEmpty().ifBlank { "Ethos" }) }
+    var sandbox by remember(key) { mutableStateOf(initial?.str("sandbox").orEmpty().ifBlank { "auto" }) }
     var errorKey by remember(key) { mutableStateOf<String?>(null) }
-    val frequencies = listOf("daily" to "Daily", "weekly" to "Weekly", "hourly" to "Hourly")
+    val frequencies = listOf("daily" to "Daily", "weekly" to "Weekly", "hourly" to "Hourly", "interval" to "Interval")
     val weekdayNames = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -1887,7 +1897,7 @@ private fun ScheduledTaskDialog(
                         Text(
                             ethosUiText(label),
                             color = if (selected) colors.darkButtonText else colors.text,
-                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -1915,7 +1925,11 @@ private fun ScheduledTaskDialog(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            EthosTextField(time, { time = it; errorKey = null }, "Time (HH:MM)")
+            if (recurrence == "interval") {
+                EthosTextField(intervalMinutes, { intervalMinutes = it; errorKey = null }, "Interval (minutes)")
+            } else {
+                EthosTextField(time, { time = it; errorKey = null }, "Time (HH:MM)")
+            }
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { neverEnds = !neverEnds }.padding(vertical = 6.dp),
@@ -1939,6 +1953,39 @@ private fun ScheduledTaskDialog(
                 Spacer(Modifier.width(8.dp))
                 Switch(checked = skipConfirmations, onCheckedChange = { skipConfirmations = it })
             }
+            Spacer(Modifier.height(14.dp))
+            Text(ethosUiText("Advanced settings"), color = colors.muted, fontSize = 13.sp)
+            OptionChips(
+                label = "Run option",
+                options = listOf("same" to "Same task", "new" to "New task"),
+                selected = runOption,
+                onSelect = { runOption = it },
+            )
+            OptionChips(
+                label = "Agent",
+                options = listOf("Ethos" to "Ethos", "Fast" to "Fast", "Pro" to "Pro"),
+                selected = agent,
+                onSelect = { agent = it },
+            )
+            val projectOptions = buildList {
+                add("" to "None")
+                projects.forEach { item ->
+                    val projectName = item.str("name").trim()
+                    if (projectName.isNotBlank()) add(projectName to projectName)
+                }
+            }
+            OptionChips(
+                label = "Project",
+                options = projectOptions,
+                selected = project,
+                onSelect = { project = it },
+            )
+            OptionChips(
+                label = "Execution sandbox",
+                options = listOf("auto" to "Auto (Docker)", "local" to "Local"),
+                selected = sandbox,
+                onSelect = { sandbox = it },
+            )
             errorKey?.let { keyName ->
                 Spacer(Modifier.height(8.dp))
                 Text(ethosUiText(keyName), color = colors.danger, fontSize = 12.5.sp)
@@ -1951,8 +1998,11 @@ private fun ScheduledTaskDialog(
                     onClick = {
                         val cleanPrompt = prompt.trim()
                         val cleanTime = time.trim()
+                        val parsedInterval = intervalMinutes.trim().toIntOrNull()
                         when {
                             cleanPrompt.isBlank() -> errorKey = "Please enter a prompt"
+                            recurrence == "interval" && (parsedInterval == null || parsedInterval < 1) ->
+                                errorKey = "Invalid interval (minutes)"
                             recurrence != "interval" && !Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(cleanTime) ->
                                 errorKey = "Invalid time (use HH:MM)"
                             else -> onSave(
@@ -1963,10 +2013,48 @@ private fun ScheduledTaskDialog(
                                 if (recurrence == "weekly") weekday else -1,
                                 neverEnds,
                                 skipConfirmations,
+                                (parsedInterval ?: 60).coerceAtLeast(1),
+                                project,
+                                runOption,
+                                agent,
+                                sandbox,
                             )
                         }
                     },
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionChips(
+    label: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    Spacer(Modifier.height(10.dp))
+    Text(ethosUiText(label), color = colors.muted, fontSize = 13.sp)
+    Spacer(Modifier.height(7.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        options.forEach { (value, title) ->
+            val isSelected = selected == value
+            Box(
+                modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(if (isSelected) colors.darkButton else colors.inputBg)
+                    .clickable { onSelect(value) }.padding(horizontal = 12.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    ethosUiText(title),
+                    color = if (isSelected) colors.darkButtonText else colors.text,
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -2020,9 +2108,13 @@ private fun scheduleSummary(job: JsonObject, enabled: Boolean): String {
         else -> listOf(ethosUiText("Daily"), time).joinToString(" · ")
     }
     val next = if (enabled) formatNextRun(job.str("next_run_iso")) else ""
+    val agent = job.str("agent").ifBlank { "Ethos" }
+    val project = job.str("project").trim()
     return buildList {
         add(schedule)
         if (timezone.isNotBlank()) add(timezone)
+        if (project.isNotBlank()) add("${ethosUiText("Project")}: $project")
+        if (agent.isNotBlank() && agent != "Ethos") add(ethosUiText(agent))
         if (next.isNotBlank()) add(ethosUiText("Next") + ": " + next)
     }.joinToString(" · ")
 }

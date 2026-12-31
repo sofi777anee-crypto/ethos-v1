@@ -424,6 +424,11 @@ class EthosApi(
         timezone: String = java.util.TimeZone.getDefault().id,
         neverEnds: Boolean = true,
         skipConfirmations: Boolean = false,
+        intervalMinutes: Int = 60,
+        project: String = "",
+        runOption: String = "same",
+        agent: String = "Ethos",
+        sandbox: String = "auto",
     ): JsonObject =
         withContext(Dispatchers.IO) {
             executeJson(
@@ -438,6 +443,11 @@ class EthosApi(
                     put("timezone", timezone)
                     put("never_ends", neverEnds)
                     put("skip_confirmations", skipConfirmations)
+                    put("interval_minutes", intervalMinutes)
+                    put("project", project)
+                    put("run_option", runOption)
+                    put("agent", agent)
+                    put("sandbox", sandbox)
                 },
             )
         }
@@ -452,6 +462,11 @@ class EthosApi(
         timezone: String = java.util.TimeZone.getDefault().id,
         neverEnds: Boolean = true,
         skipConfirmations: Boolean = false,
+        intervalMinutes: Int = 60,
+        project: String = "",
+        runOption: String = "same",
+        agent: String = "Ethos",
+        sandbox: String = "auto",
     ): JsonObject = withContext(Dispatchers.IO) {
         executeJson("POST", "/api/cron/${segment(jobId)}", buildJsonObject {
             put("name", name)
@@ -462,6 +477,11 @@ class EthosApi(
             put("timezone", timezone)
             put("never_ends", neverEnds)
             put("skip_confirmations", skipConfirmations)
+            put("interval_minutes", intervalMinutes)
+            put("project", project)
+            put("run_option", runOption)
+            put("agent", agent)
+            put("sandbox", sandbox)
         })
     }
 

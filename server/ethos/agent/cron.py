@@ -57,6 +57,9 @@ class CronScheduler:
         values.setdefault("weekday", -1)
         values["interval_minutes"] = max(1, int(values.get("interval_minutes", 60)))
         values["weekday"] = int(values.get("weekday", -1))
+        values["run_option"] = CronScheduler._normalized_run_option(values.get("run_option"))
+        values["agent"] = CronScheduler._normalized_agent(values.get("agent"))
+        values["sandbox"] = CronScheduler._normalized_sandbox(values.get("sandbox"))
         return ScheduledJob(**values)
 
     def _load(self) -> List[ScheduledJob]:
@@ -102,6 +105,21 @@ class CronScheduler:
     def _normalized_recurrence(value: str) -> str:
         value = str(value or "interval").strip().lower()
         return value if value in {"hourly", "daily", "weekly", "interval"} else "daily"
+
+    @staticmethod
+    def _normalized_run_option(value: Any) -> str:
+        value = str(value or "same").strip().lower()
+        return value if value in {"same", "new"} else "same"
+
+    @staticmethod
+    def _normalized_agent(value: Any) -> str:
+        value = str(value or "Ethos").strip().lower()
+        return {"ethos": "Ethos", "fast": "Fast", "pro": "Pro"}.get(value, "Ethos")
+
+    @staticmethod
+    def _normalized_sandbox(value: Any) -> str:
+        value = str(value or "auto").strip().lower()
+        return value if value in {"auto", "local"} else "auto"
 
     @staticmethod
     def _clock(value: str) -> tuple[int, int]:
@@ -169,6 +187,9 @@ class CronScheduler:
             weekday = -1
         weekday = weekday if 0 <= weekday <= 6 else -1
         interval_minutes = max(1, int(interval_minutes))
+        run_option = self._normalized_run_option(run_option)
+        agent = self._normalized_agent(agent)
+        sandbox = self._normalized_sandbox(sandbox)
         with self._lock:
             jobs = self._load()
             now = datetime.now(timezone.utc)
@@ -234,9 +255,14 @@ class CronScheduler:
             for field in ("never_ends", "skip_confirmations"):
                 if field in updates:
                     setattr(job, field, bool(updates[field]))
-            for field in ("project", "run_option", "agent", "sandbox"):
-                if field in updates:
-                    setattr(job, field, str(updates[field] or ""))
+            if "project" in updates:
+                job.project = str(updates["project"] or "")
+            if "run_option" in updates:
+                job.run_option = self._normalized_run_option(updates["run_option"])
+            if "agent" in updates:
+                job.agent = self._normalized_agent(updates["agent"])
+            if "sandbox" in updates:
+                job.sandbox = self._normalized_sandbox(updates["sandbox"])
             if "recalculate" not in updates or bool(updates.get("recalculate", True)):
                 job.next_run_iso = self._next_run_for(job, datetime.now(timezone.utc)).isoformat()
             self._save_locked(jobs)
