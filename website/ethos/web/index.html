@@ -6598,6 +6598,7 @@
   async function openProjectTask(sid, pid) {
     if (typeof closeSubPage === 'function') closeSubPage();
     await switchToSession(sid);
+    await refreshSessionMeta();
     await loadProjects();
   }
 

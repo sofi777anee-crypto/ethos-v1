@@ -114,6 +114,10 @@ data class EthosUiState(
     val knowledgeSearchResults: List<JsonObject> = emptyList(),
     val cronJobs: List<JsonObject> = emptyList(),
     val projects: List<JsonObject> = emptyList(),
+    val sessionProjects: Map<String, String> = emptyMap(),
+    val projectActiveId: String = "",
+    val projectTasksList: List<ProjectTask> = emptyList(),
+    val projectMemory: Map<String, List<String>> = emptyMap(),
     val files: List<WorkspaceFile> = emptyList(),
     val editingFile: String = "",
     val editorContent: String = "",
@@ -628,8 +632,34 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun reloadProjects() {
         val data = api.projects()
+        val workspace = ProjectWorkspaceModel.parseProjects(data)
         val projects = data.arr("projects")?.mapNotNull { it as? JsonObject } ?: emptyList()
-        _uiState.update { it.copy(projects = projects, subLoading = false, subError = null) }
+        val sessions = runCatching { ProjectWorkspaceModel.parseSessions(api.sessions()) }.getOrDefault(emptyList())
+        val memory = workspace.projects.associate { project ->
+            project.id to runCatching { ProjectWorkspaceModel.parseMemory(api.projectMemory(project.id)) }.getOrDefault(emptyList())
+        }
+        val meta = runCatching { api.sessionMeta() }.getOrNull()
+        val currentName = meta?.str("project_name").orEmpty()
+        val activeSid = _uiState.value.activeConversationId.ifBlank { meta?.str("session_id").orEmpty() }
+        val activeId = ProjectWorkspaceModel.activeProjectId(
+            currentSessionId = activeSid,
+            sessionProjects = workspace.sessionProjects,
+            projects = workspace.projects,
+            currentProjectName = currentName,
+            fallbackActiveId = workspace.activeProjectId,
+        )
+        _uiState.update {
+            it.copy(
+                projects = projects,
+                sessionProjects = workspace.sessionProjects,
+                projectActiveId = activeId,
+                projectTasksList = sessions,
+                projectMemory = memory,
+                sessionMeta = meta ?: it.sessionMeta,
+                subLoading = false,
+                subError = null,
+            )
+        }
     }
 
     fun loadProjectsForTaskMenu() {
@@ -638,15 +668,31 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createProject(name: String) {
+    fun createProject(name: String, instructions: String = "") {
         if (name.trim().isBlank()) return showToast("Project name is required")
         viewModelScope.launch {
             _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
-                api.manageProject("create", name = name.trim(), targetSessionId = _uiState.value.activeConversationId)
+                api.manageProject(
+                    "create",
+                    name = name.trim(),
+                    instructions = instructions.trim(),
+                    targetSessionId = _uiState.value.activeConversationId,
+                )
                 reloadProjects()
                 _uiState.update { it.copy(toast = "Project created") }
             } catch (e: Exception) { _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not create project") } }
+        }
+    }
+
+    fun updateProject(projectId: String, name: String, instructions: String) {
+        if (name.trim().isBlank()) return showToast("Project name is required")
+        viewModelScope.launch {
+            try {
+                api.manageProject("update", projectId = projectId, name = name.trim(), instructions = instructions.trim())
+                reloadProjects()
+                showToast("Project updated")
+            } catch (e: Exception) { showToast(e.message ?: "Could not update project") }
         }
     }
 
@@ -673,7 +719,31 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         toast = if (name.isBlank()) "Removed from project" else "Added to project: $name",
                     )
                 }
+                runCatching { reloadProjects() }
             } catch (e: Exception) { showToast(e.message ?: "Could not update project") }
+        }
+    }
+
+    fun addProjectMemory(projectId: String, content: String) {
+        val text = content.trim()
+        if (projectId.isBlank() || text.isBlank()) return showToast("Memory content is required")
+        viewModelScope.launch {
+            try {
+                api.manageProjectMemory(projectId, "learn", content = text)
+                reloadProjects()
+                showToast("Project memory saved")
+            } catch (e: Exception) { showToast(e.message ?: "Could not save project memory") }
+        }
+    }
+
+    fun clearProjectMemory(projectId: String) {
+        if (projectId.isBlank()) return
+        viewModelScope.launch {
+            try {
+                api.manageProjectMemory(projectId, "clear")
+                reloadProjects()
+                showToast("Project memory cleared")
+            } catch (e: Exception) { showToast(e.message ?: "Could not clear project memory") }
         }
     }
 

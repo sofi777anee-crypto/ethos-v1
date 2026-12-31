@@ -290,3 +290,62 @@ class WebProjectWorkspaceStaticTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AndroidProjectWorkspaceStaticTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        app = ROOT / "app" / "src" / "main" / "java" / "ai" / "ethos" / "agent"
+        cls.api = (app / "data" / "EthosApi.kt").read_text(encoding="utf-8")
+        cls.view_model = (app / "ui" / "EthosViewModel.kt").read_text(encoding="utf-8")
+        cls.profile = (app / "ui" / "screens" / "ProfileScreen.kt").read_text(encoding="utf-8")
+        cls.app = (app / "ui" / "EthosApp.kt").read_text(encoding="utf-8")
+        cls.theme = (app / "ui" / "theme" / "Theme.kt").read_text(encoding="utf-8")
+
+    def test_api_supports_project_update_and_memory(self):
+        self.assertIn("suspend fun projectMemory(", self.api)
+        self.assertIn("suspend fun manageProjectMemory(", self.api)
+        self.assertIn('put("instructions", instructions)', self.api)
+        self.assertIn('put("project_id", projectId)', self.api)
+
+    def test_view_model_exposes_project_workspace_actions(self):
+        for marker in (
+            "val sessionProjects: Map<String, String>",
+            "val projectTasksList: List<ProjectTask>",
+            "val projectMemory: Map<String, List<String>>",
+            "fun updateProject(",
+            "fun addProjectMemory(",
+            "fun clearProjectMemory(",
+            "ProjectWorkspaceModel.parseProjects",
+            "ProjectWorkspaceModel.parseSessions",
+            "ProjectWorkspaceModel.parseMemory",
+        ):
+            self.assertTrue(marker in self.view_model, f"missing Android ViewModel behavior: {marker}")
+
+    def test_profile_ui_renders_tasks_memory_and_editing(self):
+        for marker in (
+            "ProjectWorkspaceModel.tasksForProject",
+            "onOpenTask",
+            "onUpdateProject",
+            "onAssignProject",
+            "onAddProjectMemory",
+            "onClearProjectMemory",
+            "Add project memory",
+            "Remove from Current Task",
+            "Edit project",
+        ):
+            self.assertTrue(marker in self.profile, f"missing Android project workspace UI: {marker}")
+
+    def test_app_wires_project_callbacks(self):
+        for marker in (
+            "onUpdateProject = viewModel::updateProject",
+            "onAssignProject = viewModel::assignCurrentTaskToProject",
+            "onAddProjectMemory = viewModel::addProjectMemory",
+            "onClearProjectMemory = viewModel::clearProjectMemory",
+            "onOpenTask = viewModel::openTask",
+        ):
+            self.assertTrue(marker in self.app, f"missing project callback wiring: {marker}")
+
+    def test_arabic_labels_exist_for_project_workspace(self):
+        for label in ("Project memory", "Add memory", "Clear memory", "Use in Current Task", "Remove from Current Task", "Edit project"):
+            self.assertIn(f'"{label}" to "', self.theme)

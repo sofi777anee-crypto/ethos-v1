@@ -32,10 +32,10 @@
 - Modify: `server/ethos/agent/server.py`
 - Test: `server/tests/test_projects_workspace.py`
 
-- [ ] Write HTTP tests for create/list, update instructions+name with linked task metadata refresh, memory learn/list/clear, unassign clearing metadata, delete cleanup, and unknown/duplicate handling.
-- [ ] Run tests and watch them fail for update/unassign/cleanup.
-- [ ] Implement `create` (idempotent by name), `update`, `assign` (empty id unassigns), `delete` cleanup, and `GET /api/projects` `ok` flag.
-- [ ] Run the new test file until green.
+- [x] Write HTTP tests for create/list, update instructions+name with linked task metadata refresh, memory learn/list/clear, unassign clearing metadata, delete cleanup, and unknown/duplicate handling.
+- [x] Run tests and watch them fail for update/unassign/cleanup.
+- [x] Implement `create` (idempotent by name), `update`, `assign` (empty id unassigns), `delete` cleanup, and `GET /api/projects` `ok` flag.
+- [x] Run the new test file until green.
 
 ### Task 2: Website unified projects and workspace
 
@@ -43,10 +43,10 @@
 - Modify: `website/ethos/web/index.html`
 - Test: `server/tests/test_web_ui_accessibility.py` (and/or new `server/tests/test_projects_workspace.py` static checks)
 
-- [ ] Add failing tests asserting the browser no longer reads/writes `agent_projects`, loads `/api/projects`, migrates legacy names, exposes project task/memory/instruction actions and uses server project ids for assignment.
-- [ ] Run tests to watch fail.
-- [ ] Replace localStorage project state with server-backed state; update dots menu, create, schedule selects, and the Projects subpage workspace (tasks, memory, edit, activate/unassign, delete).
-- [ ] Run web UI tests until green; verify inline scripts with `node --check`.
+- [x] Add failing tests asserting the browser no longer reads/writes `agent_projects`, loads `/api/projects`, migrates legacy names, exposes project task/memory/instruction actions and uses server project ids for assignment.
+- [x] Run tests to watch fail.
+- [x] Replace localStorage project state with server-backed state; update dots menu, create, schedule selects, and the Projects subpage workspace (tasks, memory, edit, activate/unassign, delete).
+- [x] Run web UI tests until green; verify inline scripts with `node --check`.
 
 ### Task 3: Android project workspace
 
@@ -60,14 +60,14 @@
 - Modify: `app/src/main/java/ai/ethos/agent/ui/EthosApp.kt`
 - Modify: `app/src/main/java/ai/ethos/agent/ui/screens/ChatScreen.kt` if needed
 
-- [ ] Write failing JUnit tests for project list/session-map/active-project/memory parsing and task filtering with id-first fallback.
-- [ ] Add pure model helper and make tests pass (manual Kotlin compile + JUnit).
-- [ ] Extend EthosApi with update instructions, always-sent project_id for assign/unassign and project memory GET/POST.
-- [ ] Add ViewModel state/actions for memory, updates, workspace reload and active-project assignment.
-- [ ] Render workspace in Android Projects subpage: tasks (open on tap), instructions edit, active/unassign, memory add/clear; wire callbacks through EthosApp.
-- [ ] Compile affected Kotlin and run JUnit tests.
+- [x] Write failing JUnit tests for project list/session-map/active-project/memory parsing and task filtering with id-first fallback.
+- [x] Add pure model helper and make tests pass (manual Kotlin compile + JUnit).
+- [x] Extend EthosApi with update instructions, always-sent project_id for assign/unassign and project memory GET/POST.
+- [x] Add ViewModel state/actions for memory, updates, workspace reload and active-project assignment.
+- [x] Render workspace in Android Projects subpage: tasks (open on tap), instructions edit, active/unassign, memory add/clear; wire callbacks through EthosApp.
+- [x] Compile affected Kotlin and run JUnit tests.
 
 ### Task 4: Full verification
 
-- [ ] Run full Python suite `PYTHONPATH=server/ethos python3 -W error::ResourceWarning -m unittest discover -s server/tests`.
-- [ ] Verify doc links and git diff; commit branch; merge/push as requested.
+- [x] Run full Python suite `PYTHONPATH=server/ethos python3 -W error::ResourceWarning -m unittest discover -s server/tests`.
+- [x] Verify doc links and git diff; commit branch; merge/push as requested.

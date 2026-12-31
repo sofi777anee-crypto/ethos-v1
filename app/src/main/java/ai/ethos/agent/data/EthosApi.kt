@@ -208,19 +208,45 @@ class EthosApi(
         executeJson("GET", "/api/projects")
     }
 
-    suspend fun manageProject(action: String, projectId: String = "", name: String = "", targetSessionId: String = ""): JsonObject =
-        withContext(Dispatchers.IO) {
-            executeJson(
-                "POST",
-                "/api/projects",
-                buildJsonObject {
-                    put("action", action)
-                    if (projectId.isNotBlank()) put("project_id", projectId)
-                    if (name.isNotBlank()) put("name", name)
-                    if (targetSessionId.isNotBlank()) put("target_session_id", targetSessionId)
-                },
-            )
+    suspend fun manageProject(
+        action: String,
+        projectId: String = "",
+        name: String = "",
+        instructions: String? = null,
+        targetSessionId: String = "",
+    ): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/projects",
+            buildJsonObject {
+                put("action", action)
+                put("project_id", projectId)
+                if (name.isNotBlank()) put("name", name)
+                if (instructions != null) put("instructions", instructions)
+                if (targetSessionId.isNotBlank()) put("target_session_id", targetSessionId)
+            },
+        )
+    }
+
+    suspend fun projectMemory(projectId: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/projects/${segment(projectId)}/memory")
+    }
+
+    suspend fun manageProjectMemory(
+        projectId: String,
+        action: String,
+        content: String = "",
+        category: String = "fact",
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action)
+            if (action != "clear") {
+                put("category", category)
+                put("content", content)
+            }
         }
+        executeJson("POST", "/api/projects/${segment(projectId)}/memory", body)
+    }
 
     suspend fun manageConnector(
         action: String,

@@ -149,7 +149,7 @@ fun EthosApp(
                 onDeleteTask = viewModel::deleteCurrentTask,
                 onLoadProjects = viewModel::loadProjectsForTaskMenu,
                 onAssignProject = viewModel::assignCurrentTaskToProject,
-                onCreateProject = viewModel::createProject,
+                onCreateProject = { name -> viewModel.createProject(name) },
             )
 
             AppScreen.PROFILE -> ProfileScreen(
@@ -196,8 +196,13 @@ fun EthosApp(
                 onRunScheduledTask = viewModel::runScheduledTask,
                 onDeleteScheduledTask = viewModel::deleteScheduledTask,
                 onOpenScheduledResult = viewModel::openScheduledResult,
-                onCreateProject = viewModel::createProject,
+                onCreateProject = { name, instructions -> viewModel.createProject(name, instructions) },
+                onUpdateProject = viewModel::updateProject,
+                onAssignProject = viewModel::assignCurrentTaskToProject,
                 onDeleteProject = viewModel::deleteProject,
+                onAddProjectMemory = viewModel::addProjectMemory,
+                onClearProjectMemory = viewModel::clearProjectMemory,
+                onOpenTask = viewModel::openTask,
                 onComingSoon = viewModel::showToast,
             )
         }
