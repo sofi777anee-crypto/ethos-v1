@@ -200,8 +200,29 @@ class EthosApi(
         executeJson("POST", "/api/skills/manage", body)
     }
 
-    suspend fun connectors(): JsonObject = withContext(Dispatchers.IO) {
-        executeJson("GET", "/api/connectors")
+    suspend fun hubConnectors(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/hub/connectors")
+    }
+
+    suspend fun manageHubConnector(
+        action: String,
+        connectorId: String = "",
+        provider: String = "",
+        name: String = "",
+        endpointUrl: String = "",
+        apiKey: String = "",
+        enabled: Boolean = true,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action)
+            if (connectorId.isNotBlank()) put("connector_id", connectorId)
+            if (provider.isNotBlank()) put("provider", provider)
+            if (name.isNotBlank()) put("name", name)
+            if (endpointUrl.isNotBlank()) put("endpoint_url", endpointUrl)
+            if (apiKey.isNotBlank()) put("api_key", apiKey)
+            if (action == "toggle_connector") put("enabled", enabled)
+        }
+        executeJson("POST", "/api/hub/connectors", body)
     }
 
     suspend fun projects(): JsonObject = withContext(Dispatchers.IO) {

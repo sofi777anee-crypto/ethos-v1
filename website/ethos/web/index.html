@@ -1549,10 +1549,13 @@
         </div>
 
         <div id="add-conn-box" style="display:none;background:#f6f6f7;border-radius:14px;padding:12px;margin-bottom:12px;">
-          <input class="card-input" id="new-conn-name" placeholder="Connector / MCP server name..." style="margin-bottom:8px;padding:10px;border-radius:10px;" />
+          <select class="card-input" id="new-conn-provider" style="margin-bottom:8px;padding:10px;border-radius:10px;width:100%;"></select>
+          <input class="card-input" id="new-conn-name" placeholder="Connection name..." style="margin-bottom:8px;padding:10px;border-radius:10px;" />
+          <input class="card-input" id="new-conn-url" placeholder="Endpoint / webhook URL (optional)" style="margin-bottom:8px;padding:10px;border-radius:10px;" />
+          <input class="card-input" id="new-conn-key" type="password" placeholder="API key / token (optional)" style="margin-bottom:8px;padding:10px;border-radius:10px;" />
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <button type="button" class="btn-cancel" onclick="document.getElementById('add-conn-box').style.display='none'">Cancel</button>
-            <button type="button" class="btn-save ready" onclick="addCustomConnector()">Add</button>
+            <button type="button" class="btn-save ready" onclick="addCustomConnector()">Save</button>
           </div>
         </div>
 
@@ -3872,10 +3875,21 @@
     }
     async function uploadFile(inp) {
       if (!inp.files || !inp.files[0]) return;
+      const file = inp.files[0];
       const fd = new FormData();
-      fd.append("file", inp.files[0]);
-      await fetch("/api/files", { method: "POST", body: fd });
-      openFilesPage();
+      fd.append("file", file);
+      try {
+        const res = await fetch("/api/files", { method: "POST", body: fd });
+        let data = {};
+        try { data = await res.json(); } catch (_) {}
+        if (!res.ok) throw new Error(data.error || "Upload failed");
+        showToast(`Uploaded ${data.name || file.name}`);
+        inp.value = "";
+        openFilesPage();
+      } catch (e) {
+        inp.value = "";
+        showToast(e.message || "Upload failed");
+      }
     }
     function shareSession() {
       navigator.clipboard?.writeText(chat.innerText);
@@ -4374,51 +4388,84 @@
     function closeConnectorsSheet() {
       document.getElementById("conn-sheet-backdrop").classList.remove("open");
     }
+    function openConnectorForm(provider, name) {
+      const box = document.getElementById("add-conn-box");
+      const sel = document.getElementById("new-conn-provider");
+      if (sel && provider) {
+        const option = Array.from(sel.options).find(o => o.value === provider);
+        if (option) sel.value = provider;
+      }
+      document.getElementById("new-conn-name").value = name || "";
+      document.getElementById("new-conn-url").value = "";
+      document.getElementById("new-conn-key").value = "";
+      box.style.display = "block";
+    }
     async function loadConnectors() {
       const card = document.getElementById("conn-list-card");
       try {
-        const res = await fetch("/api/connectors");
+        const res = await fetch("/api/hub/connectors", { credentials: "same-origin" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Could not load connectors");
-        card.innerHTML = (data.connectors || []).map(c => {
-          const badge = c.badge ? `<span class="beta-pill">${escapeHtml(c.badge)}</span>` : "";
-          const ctrl = c.connected
-            ? `<label class="switch"><input type="checkbox" ${c.enabled ? "checked" : ""} onchange="toggleConnector(${jsArg(c.id)}, this.checked)" /><span class="slider"></span></label>`
-            : `<button type="button" class="connect-link" onclick="toggleConnector(${jsArg(c.id)}, true)">Connect</button>`;
-          return `<div class="conn-row"><span class="conn-left">${_connIcon(c.id)}<span>${escapeHtml(c.name)}</span>${badge}</span>${ctrl}</div>`;
-        }).join("");
+        const configured = data.configured || [];
+        const catalog = data.catalog || [];
+        const mcps = data.mcp_servers || [];
+        const sel = document.getElementById("new-conn-provider");
+        if (sel) {
+          sel.innerHTML = catalog.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("")
+            + '<option value="custom">Custom</option>';
+        }
+        const configuredHtml = configured.length ? configured.map(c => `
+          <div class="conn-row">
+            <span class="conn-left">${_connIcon(c.provider)}<span>${escapeHtml(c.name)}</span><span class="beta-pill">${escapeHtml(c.provider)}</span></span>
+            <button type="button" class="connect-link" onclick="deleteConnector(${jsArg(c.connector_id)})">Remove</button>
+          </div>`).join("") : `<div style="padding:10px 4px;color:#6b7280;font-size:13px;">No connectors configured yet.</div>`;
+        const catalogHtml = catalog.filter(c => !configured.some(x => x.provider === c.id)).map(c => `
+          <div class="conn-row">
+            <span class="conn-left">${_connIcon(c.id)}<span>${escapeHtml(c.name)}</span><span class="beta-pill">${escapeHtml(c.auth_type || "api")}</span></span>
+            <button type="button" class="connect-link" onclick="openConnectorForm(${jsArg(c.id)}, ${jsArg(c.name)})">Configure</button>
+          </div>`).join("");
+        const mcpHtml = mcps.length ? mcps.map(m => `
+          <div class="conn-row"><span class="conn-left">${_connIcon("mcp")}<span>${escapeHtml(m.name)}</span><span class="beta-pill">MCP</span></span></div>`).join("") : "";
+        card.innerHTML = configuredHtml + catalogHtml + mcpHtml;
       } catch (e) {
         card.innerHTML = `<div style="padding:12px;color:#b91c1c;">${escapeHtml(e.message || "Could not load connectors")}</div>`;
       }
     }
-    async function toggleConnector(id, enabled) {
+    async function deleteConnector(connectorId) {
       try {
-        const res = await fetch("/api/connectors", {
+        const res = await fetch("/api/hub/connectors", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "toggle", id, enabled })
+          credentials: "same-origin",
+          body: JSON.stringify({ action: "delete_connector", connector_id: connectorId })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Could not update connector");
-        showToast(enabled ? "Connector enabled" : "Connector disabled");
+        if (!res.ok) throw new Error(data.error || "Could not delete connector");
+        showToast("Connector removed");
       } catch (e) {
-        showToast(e.message || "Could not update connector");
+        showToast(e.message || "Could not delete connector");
       }
       await loadConnectors();
     }
     async function addCustomConnector() {
       const input = document.getElementById("new-conn-name");
+      const provider = document.getElementById("new-conn-provider").value || "custom";
+      const endpointUrl = document.getElementById("new-conn-url").value.trim();
+      const apiKey = document.getElementById("new-conn-key").value.trim();
       const name = input.value.trim();
-      if (!name) return;
+      if (!name) { showToast("Connection name is required"); return; }
       try {
-        const res = await fetch("/api/connectors", {
+        const res = await fetch("/api/hub/connectors", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "add", name })
+          credentials: "same-origin",
+          body: JSON.stringify({ action: "register_connector", provider, name, endpoint_url: endpointUrl, api_key: apiKey })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Could not add connector");
         input.value = "";
+        document.getElementById("new-conn-url").value = "";
+        document.getElementById("new-conn-key").value = "";
         document.getElementById("add-conn-box").style.display = "none";
         showToast(`Added ${name}`);
       } catch (e) {
@@ -5458,22 +5505,31 @@
     } else if (name === 'connectors') {
       titleEl.textContent = 'Connectors';
       rightEl.innerHTML = `<button class="icon-btn" onclick="closeSubPage();openConnectorsSheet()" title="Add connector"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></button>`;
-      const list = [
-        { id: 'trip', name: 'Trip', desc: 'Find discounted flights, hotels, attraction tickets, and local experiences', badge: 'Trip.' },
-        { id: 'google_workspace', name: 'Google Workspace', desc: 'Access your files, search instantly, and manage documents intelligently', badge: '▲' },
-        { id: 'google_calendar', name: 'Google Calendar', desc: 'Understand your schedule, manage events, and optimize your time effectively', badge: '31' },
-        { id: 'gmail', name: 'Gmail', desc: 'Draft replies, search your inbox, and summarize email threads instantly', badge: 'M' },
-        { id: 'slack', name: 'Slack', desc: 'Search, read, and act across your Slack workspace', badge: '#' }
-      ];
-      bodyEl.innerHTML = `<div class="card-group">` + list.map(c => `
-        <div class="card-row" style="cursor:pointer;align-items:flex-start;padding:14px 16px;" onclick="closeSubPage();openConnectorsSheet()">
-          <div style="display:flex;gap:12px;align-items:flex-start;">
-            <div style="width:36px;height:36px;border-radius:10px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;flex-shrink:0;">${c.badge}</div>
-            <div><div style="font-weight:600;font-size:15px;">${c.name}</div><div style="font-size:13px;color:#6b7280;margin-top:2px;line-height:1.35;">${c.desc}</div></div>
-          </div>
-          <svg class="prof-chev" viewBox="0 0 24 24" style="margin-top:8px;"><path d="M9 18l6-6-6-6"></path></svg>
-        </div>
-      `).join('') + `</div>`;
+      bodyEl.innerHTML = `<div style="padding:20px;text-align:center;color:#6b7280;">Loading connectors...</div>`;
+      (async () => {
+        try {
+          const res = await fetch("/api/hub/connectors", { credentials: "same-origin" });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Could not load connectors");
+          const configured = data.configured || [];
+          const catalog = data.catalog || [];
+          const mcps = data.mcp_servers || [];
+          const configuredHtml = configured.length ? `<div class="card-group" style="margin-bottom:12px;">` + configured.map(c => `
+            <div class="card-row" style="padding:12px 16px;">
+              <span><strong>${escapeHtml(c.name)}</strong><div style="font-size:12px;color:#6b7280;">${escapeHtml(c.provider || "connector")}</div></span>
+              <button type="button" class="connect-link" onclick="deleteConnector(${jsArg(c.connector_id)})">Remove</button>
+            </div>`).join("") + `</div>` : `<div style="color:#6b7280;font-size:13px;margin-bottom:12px;">No connectors configured yet. Tap + to add one.</div>`;
+          const catalogHtml = `<div style="font-size:12px;font-weight:600;color:#6b7280;margin:8px 0 6px;">Available providers</div><div class="card-group">` + catalog.map(c => `
+            <div class="card-row" style="padding:12px 16px;cursor:pointer;" onclick="closeSubPage();openConnectorsSheet();setTimeout(() => openConnectorForm(${jsArg(c.id)}, ${jsArg(c.name)}), 50)">
+              <span><strong>${escapeHtml(c.name)}</strong><div style="font-size:12px;color:#6b7280;">${escapeHtml(c.category || "")} · ${escapeHtml(c.auth_type || "api")}</div></span>
+              <svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg>
+            </div>`).join("") + (mcps.length ? mcps.map(m => `
+            <div class="card-row" style="padding:12px 16px;"><span><strong>${escapeHtml(m.name)}</strong><div style="font-size:12px;color:#6b7280;">MCP server</div></span></div>`).join("") : "") + `</div>`;
+          bodyEl.innerHTML = configuredHtml + catalogHtml;
+        } catch (e) {
+          bodyEl.innerHTML = `<div style="padding:20px;color:#b91c1c;">${escapeHtml(e.message || "Could not load connectors")}</div>`;
+        }
+      })();
     } else if (name === 'integrations') {
       titleEl.textContent = 'Integrations';
       const integ = profileState.integrations || { slack: { connected: false }, cue_apps: {}, log: [] };
@@ -6995,14 +7051,18 @@
       body.innerHTML = html;
     } else if (tab === 'auto') {
       const [autoR, connR] = await Promise.all([
-        fetch('/api/automations', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ automations: [] })),
-        fetch('/api/hub/connectors', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ connectors: [] }))
+        fetch('/api/automations', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ rules: [] })),
+        fetch('/api/hub/connectors', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ catalog: [], configured: [], mcp_servers: [] }))
       ]);
-      const autos = autoR.automations || [];
-      const conns = connR.connectors || [];
+      const autos = autoR.rules || [];
+      const configured = connR.configured || [];
+      const catalog = connR.catalog || [];
+      const mcps = connR.mcp_servers || [];
+      const conns = configured.map(c => ({ name: c.name, kind: c.provider || 'connector' }))
+        .concat(mcps.map(m => ({ name: m.name, kind: 'mcp' })));
       let html = '<h4 style="margin:6px 0;">Event Automations (' + autos.length + ')</h4>';
       html += autos.length ? autos.map(a => '<div class="ethos-list-item"><span><strong>' + escapeHtml(a.name || a.rule_id) + '</strong> &rarr; ' + escapeHtml(a.event_type || '') + '</span><span>' + (a.enabled ? 'Active' : 'Paused') + '</span></div>').join('') : '<div style="color:var(--muted,#64748b);font-size:12px;">No automations configured.</div>';
-      html += '<h4 style="margin:12px 0 6px;">Connectors &amp; MCP Hub (' + conns.length + ')</h4>';
+      html += '<h4 style="margin:12px 0 6px;">Connectors &amp; MCP Hub (' + conns.length + ' of ' + (catalog.length + mcps.length) + ')</h4>';
       html += conns.length ? conns.map(c => '<div class="ethos-list-item"><span><strong>' + escapeHtml(c.name || c.connector_id) + '</strong></span><span>' + escapeHtml(c.kind || 'mcp') + '</span></div>').join('') : '<div style="color:var(--muted,#64748b);font-size:12px;">No connectors registered.</div>';
       body.innerHTML = html;
     } else {

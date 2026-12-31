@@ -110,6 +110,18 @@ class ConnectorsHub:
             out["api_key"] = self._mask_secret(out["api_key"])
             return out
 
+    def set_connector_enabled(self, connector_id: str, enabled: bool) -> Dict[str, Any]:
+        with self._lock:
+            items = self._load_connectors()
+            target = next((c for c in items if c.connector_id == connector_id), None)
+            if not target:
+                raise ValueError(f"Connector '{connector_id}' not found.")
+            target.enabled = bool(enabled)
+            self._save_connectors(items)
+            out = asdict(target)
+            out["api_key"] = self._mask_secret(out["api_key"])
+            return out
+
     def list_connectors(self) -> Dict[str, Any]:
         with self._lock:
             masked = []

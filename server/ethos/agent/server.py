@@ -451,6 +451,46 @@ def create_http_server(
                 from urllib.parse import parse_qs
                 qs = parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
                 return {k: (v[0] if len(v) == 1 else v) for k, v in qs.items()}
+            if "multipart/form-data" in ctype:
+                boundary_match = re.search(r'boundary=(?:"([^"]+)"|([^;\s]+))', ctype)
+                if not boundary_match:
+                    raise ValueError("Missing multipart boundary")
+                boundary = (boundary_match.group(1) or boundary_match.group(2)).encode("latin-1", errors="ignore")
+                fields: Dict[str, Any] = {}
+                files: List[Dict[str, Any]] = []
+                for chunk in raw.split(b"--" + boundary):
+                    if not chunk or chunk.startswith(b"--"):
+                        continue
+                    if chunk.startswith(b"\r\n"):
+                        chunk = chunk[2:]
+                    if chunk.endswith(b"\r\n"):
+                        chunk = chunk[:-2]
+                    head, sep, payload = chunk.partition(b"\r\n\r\n")
+                    if not sep:
+                        continue
+                    head_text = head.decode("utf-8", errors="replace")
+                    disp_match = re.search(r"content-disposition:[^\r\n]*", head_text, re.IGNORECASE)
+                    if not disp_match:
+                        continue
+                    disp = disp_match.group(0)
+                    name_match = re.search(r'\bname="([^"]*)"', disp)
+                    if not name_match:
+                        continue
+                    field_name = name_match.group(1)
+                    filename_match = re.search(r'\bfilename="([^"]*)"', disp)
+                    if filename_match is not None:
+                        ct_match = re.search(r"content-type:\s*([^\r\n]+)", head_text, re.IGNORECASE)
+                        files.append({
+                            "field": field_name,
+                            "filename": filename_match.group(1),
+                            "content_type": (ct_match.group(1).strip() if ct_match else "application/octet-stream"),
+                            "data": payload,
+                        })
+                    else:
+                        fields[field_name] = payload.decode("utf-8", errors="replace")
+                if files:
+                    fields["__files"] = files
+                return fields
             try:
                 data = json.loads(raw.decode("utf-8"))
             except Exception:
@@ -2065,6 +2105,13 @@ def create_http_server(
                     return
                 try:
                     with target_lock:
+                        if action == "toggle_connector":
+                            c = target_agent.connectors_hub.set_connector_enabled(
+                                str(body.get("connector_id") or ""),
+                                bool(body.get("enabled", True)),
+                            )
+                            self._send_json(200, {"ok": True, "connector": c})
+                            return
                         if action == "delete_connector":
                             ok = target_agent.connectors_hub.delete_connector(str(body.get("connector_id") or ""))
                             self._send_json(200 if ok else 404, {"ok": ok})
@@ -3284,6 +3331,26 @@ def create_http_server(
                 return
 
             if self.path == "/api/files":
+                uploaded_files = body.get("__files") or []
+                if uploaded_files:
+                    uploaded = uploaded_files[0]
+                    filename = str(uploaded.get("filename") or "").replace("\\", "/")
+                    rel_name = Path(filename).name.strip()
+                    content_bytes = uploaded.get("data")
+                    if not rel_name or not isinstance(content_bytes, (bytes, bytearray)):
+                        self._send_json(400, {"error": "A file name and content are required"})
+                        return
+                    with target_lock:
+                        ws = target_agent.config.workspace_dir.resolve()
+                        target_file = (ws / rel_name).resolve()
+                        if not target_file.is_relative_to(ws):
+                            self._send_json(403, {"error": "Invalid file path"})
+                            return
+                        target_file.parent.mkdir(parents=True, exist_ok=True)
+                        target_file.write_bytes(bytes(content_bytes))
+                        saved_size = target_file.stat().st_size
+                    self._send_json(200, {"status": "uploaded", "name": target_file.name, "size": saved_size})
+                    return
                 rel_name = str(body.get("name", "")).strip()
                 content = str(body.get("content", ""))
                 if not rel_name:
