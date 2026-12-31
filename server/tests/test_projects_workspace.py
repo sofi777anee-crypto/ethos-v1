@@ -257,5 +257,36 @@ class ProjectWorkspaceServerTests(unittest.TestCase):
         self.assertEqual(status, 400, data)
 
 
+class WebProjectWorkspaceStaticTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "website" / "ethos" / "web" / "index.html").read_text(encoding="utf-8")
+
+    def test_browser_no_longer_keeps_its_own_project_registry(self):
+        self.assertNotIn('localStorage.setItem("agent_projects"', self.html)
+        self.assertNotIn("localStorage.setItem('agent_projects'", self.html)
+        self.assertNotRegex(self.html, r"projectsList\s*=\s*JSON\.parse\(localStorage")
+        self.assertEqual(self.html.count("agent_projects"), 1, "legacy key should only appear in migration")
+        self.assertIn("migrateLegacyProjects", self.html)
+
+    def test_browser_loads_projects_from_server(self):
+        self.assertIn("async function loadProjects", self.html)
+        self.assertIn("fetch('/api/projects')", self.html)
+        self.assertIn('action: "assign"', self.html)
+        self.assertNotIn("updateMeta({ project_name: val }", self.html)
+
+    def test_projects_workspace_exposes_tasks_memory_and_editing(self):
+        for marker in (
+            "function projectTasks",
+            "updateProjectItem",
+            "action: \"update\"",
+            "/memory",
+            "clearProjectMemory",
+            "addProjectMemory",
+            "unassignProject",
+        ):
+            self.assertTrue(marker in self.html, f"missing project workspace behavior: {marker}")
+
+
 if __name__ == "__main__":
     unittest.main()
