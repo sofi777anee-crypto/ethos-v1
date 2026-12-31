@@ -72,6 +72,8 @@ import ai.ethos.agent.data.int
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import ai.ethos.agent.ui.EthosUiState
+import ai.ethos.agent.ui.ProjectWorkspaceModel
+import ai.ethos.agent.ui.TaskSummary
 import ai.ethos.agent.BuildConfig
 import ai.ethos.agent.ui.components.CardGroup
 import ai.ethos.agent.ui.components.CardRow
@@ -113,8 +115,13 @@ fun ProfileScreen(
     onUpdateEmail: (String) -> Unit,
     onUpdatePassword: (String) -> Unit,
     onChooseModel: (String) -> Unit,
-    onCreateProject: (String) -> Unit,
+    onCreateProject: (String, String) -> Unit,
+    onUpdateProject: (String, String, String) -> Unit,
+    onAssignProject: (String) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onAddProjectMemory: (String, String) -> Unit,
+    onClearProjectMemory: (String) -> Unit,
+    onOpenTask: (TaskSummary) -> Unit,
     onCycleAvatar: () -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetAppearance: (String) -> Unit,
@@ -170,6 +177,8 @@ fun ProfileScreen(
     var passwordDialog by remember { mutableStateOf(false) }
     var modelDialog by remember { mutableStateOf(false) }
     var projectDialog by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<JsonObject?>(null) }
+    var memoryProjectId by remember { mutableStateOf<String?>(null) }
 
     val name = state.profileName.ifBlank { "Account" }
     val appearanceLabel = when (state.appearance) {
@@ -338,7 +347,12 @@ fun ProfileScreen(
                 onDeleteScheduledTask = { deleteScheduledTarget = it },
                 onOpenScheduledResult = onOpenScheduledResult,
                 onCreateProject = { projectDialog = true },
+                onUpdateProject = { project -> editingProject = project },
+                onAssignProject = onAssignProject,
                 onDeleteProject = onDeleteProject,
+                onAddProjectMemory = { project -> memoryProjectId = project.str("id") },
+                onClearProjectMemory = onClearProjectMemory,
+                onOpenTask = onOpenTask,
             )
         }
     }
@@ -378,9 +392,35 @@ fun ProfileScreen(
         modelDialog = false
         onChooseModel(it)
     }
-    if (projectDialog) TextEntryDialog("Create project", "", "Project name", onDismiss = { projectDialog = false }) {
+    if (projectDialog) TwoFieldDialog(
+        "Create project", "Project name", "Custom instructions (optional)",
+        onDismiss = { projectDialog = false },
+    ) { name, instructions ->
         projectDialog = false
-        onCreateProject(it)
+        onCreateProject(name, instructions)
+    }
+    editingProject?.let { project ->
+        TwoFieldDialog(
+            "Edit project",
+            "Project name",
+            "Custom instructions (optional)",
+            initialFirst = project.str("name"),
+            initialSecond = project.str("instructions"),
+            onDismiss = { editingProject = null },
+        ) { name, instructions ->
+            val pid = project.str("id")
+            editingProject = null
+            onUpdateProject(pid, name, instructions)
+        }
+    }
+    memoryProjectId?.let { pid ->
+        TextEntryDialog(
+            "Add project memory", "", "Fact or note for this project",
+            onDismiss = { memoryProjectId = null },
+        ) { content ->
+            memoryProjectId = null
+            onAddProjectMemory(pid, content)
+        }
     }
     if (addVoice) TextEntryDialog("Add Voice Dictionary Terms", "", "Names or terms, separated by commas", onDismiss = { addVoice = false }) {
         addVoice = false; onAddVoice(it)
@@ -499,7 +539,12 @@ private fun ColumnScope.ProfileSubpage(
     onDeleteScheduledTask: (JsonObject) -> Unit,
     onOpenScheduledResult: (String, String) -> Unit,
     onCreateProject: () -> Unit,
+    onUpdateProject: (JsonObject) -> Unit,
+    onAssignProject: (String) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onAddProjectMemory: (JsonObject) -> Unit,
+    onClearProjectMemory: (String) -> Unit,
+    onOpenTask: (TaskSummary) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     val profile = state.profileState
@@ -870,13 +915,64 @@ private fun ColumnScope.ProfileSubpage(
                 if (state.projects.isEmpty()) EmptyMessage(ethosUiText("No projects yet"))
                 state.projects.forEach { project ->
                     val id = project.str("id")
-                    CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
+                    val name = project.str("name")
+                    val active = id == state.projectActiveId
+                    val tasks = ProjectWorkspaceModel.tasksForProject(id, name, state.projectTasksList, state.sessionProjects)
+                    val memory = state.projectMemory[id].orEmpty()
+                    CardGroup(modifier = Modifier.padding(bottom = 10.dp), contentPadding = PaddingValues(14.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(project.str("name"), color = colors.text, fontWeight = FontWeight.SemiBold)
-                                if (project.str("instructions").isNotBlank()) Text(project.str("instructions"), color = colors.muted, fontSize = 12.sp, maxLines = 3)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(name, color = colors.text, fontWeight = FontWeight.SemiBold)
+                                    if (active) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(ethosUiText("(Active)"), color = colors.green, fontSize = 11.sp)
+                                    }
+                                }
+                                Text(
+                                    project.str("instructions").ifBlank { ethosUiText("No custom instructions set.") },
+                                    color = colors.muted, fontSize = 12.sp, maxLines = 3,
+                                )
                             }
                             Text(ethosUiText("Delete"), color = colors.danger, fontSize = 12.sp, modifier = Modifier.clickable { onDeleteProject(id) }.padding(8.dp))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(ethosUiText("Tasks") + " (${tasks.size})", color = colors.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (tasks.isEmpty()) {
+                            Text(ethosUiText("No tasks in this project yet.") , color = colors.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+                        }
+                        tasks.forEach { task ->
+                            Text(
+                                task.title,
+                                color = colors.blue,
+                                fontSize = 13.sp,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    onOpenTask(TaskSummary(sessionId = task.sessionId, title = task.title, projectName = task.projectName))
+                                }.padding(vertical = 6.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(ethosUiText("Project memory") + " (${memory.size})", color = colors.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            if (memory.isNotEmpty()) {
+                                Text(ethosUiText("Clear memory"), color = colors.danger, fontSize = 12.sp, modifier = Modifier.clickable { onClearProjectMemory(id) }.padding(6.dp))
+                            }
+                            Text(ethosUiText("Add memory"), color = colors.blue, fontSize = 12.sp, modifier = Modifier.clickable { onAddProjectMemory(project) }.padding(6.dp))
+                        }
+                        if (memory.isEmpty()) {
+                            Text(ethosUiText("No project memory yet."), color = colors.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+                        }
+                        memory.forEach { item ->
+                            Text("• $item", color = colors.text, fontSize = 12.sp, modifier = Modifier.padding(vertical = 2.dp))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (active) {
+                                SmallActionInline(ethosUiText("Remove from Current Task")) { onAssignProject("") }
+                            } else {
+                                SmallActionInline(ethosUiText("Use in Current Task")) { onAssignProject(id) }
+                            }
+                            SmallActionInline(ethosUiText("Edit")) { onUpdateProject(project) }
                         }
                     }
                 }

@@ -1957,7 +1957,85 @@
     let currentMeta = { session_id: "", title: "", pinned: 0, starred: 0, archived: 0, project_name: "" };
     window.ethosSessionState = "checking";
     window.ethosLocalOpenAvailable = false;
-    let projectsList = JSON.parse(localStorage.getItem("agent_projects") || "[]");
+    let projectsList = [];
+    let projectsState = { projects: [], sessionProjects: {}, activeProjectId: "" };
+    let _legacyProjectsMigrated = false;
+    const LEGACY_PROJECTS_STORAGE_KEY = "agent_projects";
+
+    async function migrateLegacyProjects() {
+      let legacy = [];
+      try {
+        legacy = JSON.parse(localStorage.getItem(LEGACY_PROJECTS_STORAGE_KEY) || "[]");
+      } catch (_) { legacy = []; }
+      if (!Array.isArray(legacy)) legacy = [];
+      for (const rawName of legacy) {
+        const name = String(rawName || "").trim();
+        if (!name) continue;
+        try {
+          const res = await fetch("/api/projects", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "create", name, assign_current: false, bind_legacy_sessions: true
+            })
+          });
+          if (!res.ok) return false;
+        } catch (_) {
+          return false;
+        }
+      }
+      try { localStorage.removeItem(LEGACY_PROJECTS_STORAGE_KEY); } catch (_) {}
+      return true;
+    }
+    let _legacyProjectsMigration = null;
+
+    async function loadProjects() {
+      if (!["account", "local_open"].includes(window.ethosSessionState)) return projectsState;
+      if (!_legacyProjectsMigrated) {
+        if (!_legacyProjectsMigration) _legacyProjectsMigration = migrateLegacyProjects();
+        const migrated = await _legacyProjectsMigration;
+        _legacyProjectsMigration = null;
+        if (migrated) _legacyProjectsMigrated = true;
+      }
+      const sid = currentMeta.session_id || "";
+      const endpoint = sid ? `/api/projects?session_id=${encodeURIComponent(currentMeta.session_id)}` : '/api/projects';
+      try {
+        const res = await fetch(endpoint);
+        if (!res.ok) return projectsState;
+        const data = await res.json();
+        projectsState = {
+          projects: Array.isArray(data.projects) ? data.projects : [],
+          sessionProjects: data.session_projects || {},
+          activeProjectId: data.active_project_id || "",
+        };
+        projectsList = projectsState.projects.map(p => p.name).filter(Boolean);
+      } catch (_) {}
+      return projectsState;
+    }
+
+    function _projectActiveId() {
+      const sid = currentMeta.session_id;
+      if (sid && projectsState.sessionProjects && projectsState.sessionProjects[sid]) {
+        return projectsState.sessionProjects[sid];
+      }
+      if (currentMeta.project_name) {
+        const byName = projectsState.projects.find(p => p.name === currentMeta.project_name);
+        if (byName && byName.id) return byName.id;
+      }
+      return projectsState.activeProjectId || "";
+    }
+
+    function projectTasks(project, sessions) {
+      const pid = project.id || "";
+      const pname = project.name || "";
+      return (sessions || []).filter(s => {
+        const sid = s.session_id || "";
+        const mapped = projectsState.sessionProjects[sid];
+        if (mapped) return mapped === pid;
+        if (!pid) return false;
+        return Boolean(pname) && (s.project_name || "") === pname;
+      });
+    }
 
     const suggestions = [
       "Analyze a dataset and export a formatted report.",
@@ -1985,12 +2063,16 @@
       if (!dotsMenu.contains(e.target) && !projectSubmenu.contains(e.target) && !e.target.closest("#dots-btn")) closeDotsMenu();
     });
 
-    function openProjectSubmenu(e) {
+    async function openProjectSubmenu(e) {
       e.stopPropagation();
       dotsMenu.classList.remove("open");
       const listEl = document.getElementById("project-list-items");
-      listEl.innerHTML = projectsList.map(p =>
-        `<button class="menu-item" onclick="assignProject(${jsArg(p)})"><span>${escapeHtml(p)}</span><span style="font-size:12px;color:#71717a;">${currentMeta.project_name === p ? '✓' : ''}</span></button>`
+      listEl.innerHTML = `<button type="button" class="menu-item" onclick="openNewProjectModal()"><span>New project</span><span>＋</span></button>`;
+      await loadProjects();
+      await refreshSessionMeta();
+      const activeId = _projectActiveId();
+      listEl.innerHTML += projectsState.projects.map(p =>
+        `<button type="button" class="menu-item" onclick="assignProject(${jsArg(p.id)})"><span>${escapeHtml(p.name)}</span><span style="font-size:12px;color:#71717a;">${activeId === p.id ? '✓' : ''}</span></button>`
       ).join("");
       projectSubmenu.classList.add("open");
     }
@@ -1999,31 +2081,59 @@
       projectSubmenu.classList.remove("open");
       dotsMenu.classList.add("open");
     }
-    async function assignProject(name) {
+    async function assignProject(projectId) {
       closeDotsMenu();
-      await updateMeta({ project_name: name }, `Added to project: ${name}`);
+      let projectName = "";
+      try {
+        const res = await fetch("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "assign", project_id: projectId || "", target_session_id: currentMeta.session_id || "" })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Could not update project");
+        projectName = data.project_name || "";
+      } catch (error) {
+        showToast(error.message || "Could not update project");
+        return;
+      }
+      await loadProjects();
+      await refreshSessionMeta();
+      showToast(projectId ? `Added to project: ${projectName}` : "Removed from project");
     }
     function openNewProjectModal() {
       closeDotsMenu();
       modalContent.innerHTML = `
         <h3>New Project</h3>
         <input class="soft-box" id="m-project" placeholder="Project name" />
+        <textarea class="soft-box" id="m-project-instructions" placeholder="Custom instructions for Ethos inside this project..."></textarea>
         <div class="modal-actions">
-          <button class="btn-cancel" onclick="closeModal()">Cancel</button>
-          <button class="btn-save ready" onclick="saveNewProjectModal()">Create</button>
+          <button type="button" class="btn-cancel" onclick="closeModal()">Cancel</button>
+          <button type="button" class="btn-save ready" onclick="saveNewProjectModal()">Create</button>
         </div>
       `;
       modalBackdrop.classList.add("open");
     }
     async function saveNewProjectModal() {
       const val = document.getElementById("m-project").value.trim();
+      const instructions = (document.getElementById("m-project-instructions")?.value || "").trim();
       if (!val) return;
-      if (!projectsList.includes(val)) {
-        projectsList.push(val);
-        localStorage.setItem("agent_projects", JSON.stringify(projectsList));
+      try {
+        const res = await fetch("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "create", name: val, instructions, assign_current: true, target_session_id: currentMeta.session_id || "" })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Could not create project");
+      } catch (error) {
+        showToast(error.message || "Could not create project");
+        return;
       }
-      await updateMeta({ project_name: val }, `Created project: ${val}`);
+      await loadProjects();
+      await refreshSessionMeta();
       closeModal();
+      showToast(`Created project: ${val}`);
     }
 
     function closeModal() { modalBackdrop.classList.remove("open"); }
@@ -2210,8 +2320,9 @@
       if (intervalRow) intervalRow.hidden = rec !== "interval";
     }
     async function openSchedulePage() {
+      await loadProjects();
       const sel = document.getElementById("sch-project");
-      if (sel) sel.innerHTML = `<option value="">${_webTx("None")}</option>` + projectsList.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+      if (sel) sel.innerHTML = `<option value="">${_webTx("None")}</option>` + projectsState.projects.map(p => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`).join("");
       _schSetFormMode(false);
       document.getElementById("schedule-page").classList.add("open");
       await refreshScheduledJobs();
@@ -2221,12 +2332,13 @@
       document.getElementById("schedule-page").classList.remove("open");
       _schSetFormMode(false);
     }
-    function openScheduleForm(job) {
+    async function openScheduleForm(job) {
+      await loadProjects();
       const save = document.getElementById("sch-save-btn");
       delete save.dataset.editId;
       delete save.dataset.timezone;
       const projectSel = document.getElementById("sch-project");
-      if (projectSel) projectSel.innerHTML = `<option value="">${_webTx("None")}</option>` + projectsList.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+      if (projectSel) projectSel.innerHTML = `<option value="">${_webTx("None")}</option>` + projectsState.projects.map(p => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`).join("");
       document.getElementById("sch-title").value = job?.name || "";
       document.getElementById("sch-prompt").value = job?.prompt || "";
       const rec = job?.recurrence && ["daily", "weekly", "hourly", "interval"].includes(job.recurrence) ? job.recurrence : "daily";
@@ -6427,29 +6539,78 @@
 
   // Projects Sub-page loader
   async function loadAndRenderProjectsPage(bodyEl) {
-    let data = { projects: [], active_project_id: '' };
+    await loadProjects();
+    let sessions = [];
     try {
-      const res = await fetch('/api/projects');
-      if (res.ok) data = await res.json();
+      const res = await fetch('/api/sessions');
+      if (res.ok) {
+        const sd = await res.json();
+        sessions = sd.sessions || [];
+      }
     } catch (_) {}
-    const projs = data.projects || [];
-    const activeId = data.active_project_id || '';
-    const cards = projs.length ? projs.map(p => `
-      <div class="skill-card">
-        <div class="skill-card-top">
-          <strong style="font-size:15.5px;">📁 ${escapeHtml(p.name)} ${p.id===activeId?'<span style="font-size:11.5px;color:#10b981;">(Active)</span>':''}</strong>
-          <button class="icon-btn" onclick="deleteProjectItem(${jsArg(p.id)})" title="Delete">✕</button>
+    const projs = projectsState.projects || [];
+    const activeId = _projectActiveId();
+    const memories = {};
+    await Promise.all(projs.map(async p => {
+      memories[p.id] = [];
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(p.id)}/memory`);
+        if (res.ok) {
+          const md = await res.json();
+          memories[p.id] = md.items || [];
+        }
+      } catch (_) {}
+    }));
+    const cards = projs.length ? projs.map(p => {
+      const tasks = projectTasks(p, sessions);
+      const mem = memories[p.id] || [];
+      const active = p.id === activeId;
+      const taskRows = tasks.length
+        ? tasks.map(t => `
+            <button type="button" class="menu-item" style="padding:8px 10px;border-radius:10px;background:#f4f4f5;margin-bottom:4px;" onclick="openProjectTask(${jsArg(t.session_id)}, ${jsArg(p.id)})">
+              <span>${escapeHtml(t.title || ('Task ' + t.session_id))}</span>
+              <span style="font-size:12px;color:#71717a;">↗</span>
+            </button>
+          `).join('')
+        : `<div style="font-size:12.5px;color:#71717a;margin-bottom:6px;">No tasks in this project yet.</div>`;
+      const memoryRows = mem.length
+        ? mem.map(m => `<div style="font-size:12.5px;padding:6px 10px;border-radius:8px;background:#f4f4f5;margin-bottom:4px;color:inherit;">${escapeHtml(m.content || '')}</div>`).join('')
+        : `<div style="font-size:12.5px;color:#71717a;margin-bottom:6px;">No project memory yet.</div>`;
+      return `
+        <div class="skill-card" data-project-id="${escapeHtml(p.id)}">
+          <div class="skill-card-top">
+            <strong style="font-size:15.5px;">📁 ${escapeHtml(p.name)} ${active ? '<span style="font-size:11.5px;color:#10b981;">(Active)</span>' : ''}</strong>
+            <button type="button" class="icon-btn" onclick="deleteProjectItem(${jsArg(p.id)})" title="Delete">✕</button>
+          </div>
+          <div class="skill-card-desc">${escapeHtml(p.instructions || 'No custom instructions set.')}</div>
+          <div style="font-size:12px;font-weight:600;color:#6b7280;margin:10px 0 4px;">Tasks (${tasks.length})</div>
+          ${taskRows}
+          <div style="font-size:12px;font-weight:600;color:#6b7280;margin:10px 0 4px;">Project memory (${mem.length})</div>
+          ${memoryRows}
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <input class="card-input" id="pm-${escapeHtml(p.id)}" placeholder="Add a fact or note..." style="flex:1;border:1px solid #e5e7eb;border-radius:10px;padding:9px 11px;font-size:13px;" />
+            <button type="button" class="pill-btn-light" style="margin:0;padding:7px 12px;font-size:13px;width:auto;" onclick="addProjectMemory(${jsArg(p.id)})">Add memory</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+            <button type="button" class="pill-btn-light" style="margin:0;padding:7px 12px;font-size:13px;width:auto;" onclick="activateProject(${jsArg(p.id)},${jsArg(p.name)})">Use in Current Task</button>
+            ${active ? `<button type="button" class="pill-btn-light" style="margin:0;padding:7px 12px;font-size:13px;width:auto;" onclick="unassignProject(${jsArg(p.id)})">Remove from Current Task</button>` : ''}
+            <button type="button" class="pill-btn-light" style="margin:0;padding:7px 12px;font-size:13px;width:auto;" onclick="updateProjectItem(${jsArg(p.id)})">Edit</button>
+            ${mem.length ? `<button type="button" class="pill-btn-light" style="margin:0;padding:7px 12px;font-size:13px;width:auto;" onclick="clearProjectMemory(${jsArg(p.id)})">Clear memory</button>` : ''}
+          </div>
         </div>
-        <div class="skill-card-desc">${escapeHtml(p.instructions || 'No custom instructions set.')}</div>
-        <div style="display:flex;gap:8px;margin-top:8px;">
-          <button class="pill-btn-light" style="flex:1;margin:0;padding:7px 12px;font-size:13px;" onclick="activateProject(${jsArg(p.id)},${jsArg(p.name)})">Use in Current Task</button>
-        </div>
-      </div>
-    `).join('') : `<div class="empty-center" style="padding:42px 16px;"><div style="margin-bottom:14px;">No projects yet</div></div>`;
+      `;
+    }).join('') : `<div class="empty-center" style="padding:42px 16px;"><div style="margin-bottom:14px;">No projects yet</div></div>`;
     bodyEl.innerHTML = `
-      <button class="pill-btn-dark" style="margin-bottom:14px;" onclick="openCreateProjectModal()">+ New Project</button>
+      <button type="button" class="pill-btn-dark" style="margin-bottom:14px;" onclick="openCreateProjectModal()">+ New Project</button>
       ${cards}
     `;
+  }
+
+  async function openProjectTask(sid, pid) {
+    if (typeof closeSubPage === 'function') closeSubPage();
+    await switchToSession(sid);
+    await refreshSessionMeta();
+    await loadProjects();
   }
 
   function openCreateProjectModal() {
@@ -6461,34 +6622,109 @@
       const instructions = document.getElementById('pr-inst').value.trim();
       if (!name) return;
       try {
-        await fetch('/api/projects', {
+        const res = await fetch('/api/projects', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'create', name, instructions, assign_current: true })
+          body: JSON.stringify({ action: 'create', name, instructions, assign_current: true, target_session_id: currentMeta.session_id || "" })
         });
-      } catch (_) {}
+        if (!res.ok) throw new Error('create failed');
+      } catch (_) { showToast('Could not create project'); return; }
+      await loadProjects();
+      await refreshSessionMeta();
       closeModal(); renderSubPage('projects'); showToast('Project created & activated');
+    });
+  }
+
+  function updateProjectItem(pid) {
+    const project = projectsState.projects.find(p => p.id === pid);
+    if (!project) return;
+    openModal('Edit Project', `
+      <input id="pr-edit-name" class="modal-input" value="${escapeHtml(project.name || '')}" placeholder="Project name">
+      <textarea id="pr-edit-inst" class="modal-input" rows="3" placeholder="Custom instructions for Ethos inside this project...">${escapeHtml(project.instructions || '')}</textarea>
+    `, 'Save', async () => {
+      const name = document.getElementById('pr-edit-name').value.trim();
+      const instructions = document.getElementById('pr-edit-inst').value.trim();
+      if (!name) return;
+      try {
+        const res = await fetch('/api/projects', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: "update", project_id: pid, name, instructions })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'update failed');
+      } catch (error) { showToast(error.message || 'Could not update project'); return; }
+      await loadProjects();
+      await refreshSessionMeta();
+      closeModal(); renderSubPage('projects'); showToast('Project updated');
     });
   }
 
   async function activateProject(pid, pname) {
     try {
-      await fetch('/api/projects', {
+      const res = await fetch('/api/projects', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'assign', project_id: pid })
+        body: JSON.stringify({ action: 'assign', project_id: pid, target_session_id: currentMeta.session_id || "" })
       });
-    } catch (_) {}
+      if (!res.ok) throw new Error('assign failed');
+    } catch (_) { showToast('Could not activate project'); return; }
+    await loadProjects();
+    await refreshSessionMeta();
     renderSubPage('projects');
     showToast('Active project: ' + pname);
   }
 
+  async function unassignProject(pid) {
+    try {
+      const res = await fetch('/api/projects', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'assign', project_id: '', target_session_id: currentMeta.session_id || "" })
+      });
+      if (!res.ok) throw new Error('unassign failed');
+    } catch (_) { showToast('Could not remove project'); return; }
+    await loadProjects();
+    await refreshSessionMeta();
+    renderSubPage('projects');
+    showToast('Removed from current task');
+  }
+
+  async function addProjectMemory(pid) {
+    const inputEl = document.getElementById('pm-' + pid);
+    const content = (inputEl?.value || '').trim();
+    if (!content) return;
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/memory`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'learn', category: 'fact', content })
+      });
+      if (!res.ok) throw new Error('memory failed');
+    } catch (_) { showToast('Could not save memory'); return; }
+    renderSubPage('projects');
+    showToast('Project memory saved');
+  }
+
+  async function clearProjectMemory(pid) {
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/memory`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'clear' })
+      });
+      if (!res.ok) throw new Error('clear failed');
+    } catch (_) { showToast('Could not clear memory'); return; }
+    renderSubPage('projects');
+    showToast('Project memory cleared');
+  }
+
   async function deleteProjectItem(pid) {
     try {
-      await fetch('/api/projects', {
+      const res = await fetch('/api/projects', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'delete', project_id: pid })
       });
-    } catch (_) {}
+      if (!res.ok) throw new Error('delete failed');
+    } catch (_) { showToast('Could not delete project'); return; }
+    await loadProjects();
+    await refreshSessionMeta();
     renderSubPage('projects');
+    showToast('Project deleted');
   }
 
   // Multi-Agent Subagent Swarm Polling

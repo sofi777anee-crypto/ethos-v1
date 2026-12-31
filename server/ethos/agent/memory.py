@@ -393,6 +393,44 @@ class SessionStore:
                 conn.commit()
         return self.get_session_meta(session_id)
 
+    def session_ids_for_project(self, project_name: str) -> List[str]:
+        name = (project_name or "").strip()
+        if not name:
+            return []
+        with managed_connection(self._connect()) as conn:
+            rows = conn.execute(
+                """SELECT session_id FROM sessions
+                   WHERE LOWER(TRIM(COALESCE(project_name, ''))) = LOWER(?)""",
+                (name,),
+            ).fetchall()
+            return [str(row[0]) for row in rows]
+
+    def rename_project_meta(self, old_name: str, new_name: str) -> int:
+        old = (old_name or "").strip()
+        if not old:
+            return 0
+        with managed_connection(self._connect()) as conn:
+            cur = conn.execute(
+                """UPDATE sessions SET project_name = ?
+                   WHERE LOWER(TRIM(COALESCE(project_name, ''))) = LOWER(?)""",
+                ((new_name or "").strip(), old),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def clear_project_meta(self, project_name: str) -> int:
+        old = (project_name or "").strip()
+        if not old:
+            return 0
+        with managed_connection(self._connect()) as conn:
+            cur = conn.execute(
+                """UPDATE sessions SET project_name = ''
+                   WHERE LOWER(TRIM(COALESCE(project_name, ''))) = LOWER(?)""",
+                (old,),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
     def delete_session(self, session_id: str) -> bool:
         with managed_connection(self._connect()) as conn:
             conn.execute("DELETE FROM session_messages_fts WHERE session_id = ?", (session_id,))
