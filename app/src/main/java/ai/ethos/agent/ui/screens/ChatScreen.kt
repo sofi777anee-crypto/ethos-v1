@@ -139,7 +139,7 @@ fun ChatScreen(
     onRemoveQueued: (Int) -> Unit,
     onUpdateQueued: (Int, String) -> Unit,
     onOpenUsage: () -> Unit,
-    onComingSoon: (String) -> Unit,
+    onToast: (String) -> Unit,
     onChooseModel: (String) -> Unit,
     onDiscoverModels: (String, String, String) -> Unit,
     onChooseCustomModel: (String, String, String, String, String) -> Unit,
@@ -149,6 +149,7 @@ fun ChatScreen(
     onOpenFiles: () -> Unit,
     onOpenScheduled: () -> Unit,
     onOpenConnectors: () -> Unit,
+    onCopyShareLink: () -> Unit,
     onRenameTask: (String) -> Unit,
     onToggleTaskFlag: (String) -> Unit,
     onQuoteTask: () -> Unit,
@@ -171,7 +172,6 @@ fun ChatScreen(
     var sendOptionsOpen by remember { mutableStateOf(false) }
     var sendOptionsMessage by remember { mutableStateOf("") }
     var taskName by remember(state.sessionMeta) { mutableStateOf(state.sessionMeta?.str("title").orEmpty()) }
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var textToSpeech by remember { mutableStateOf<TextToSpeech?>(null) }
     DisposableEffect(context) {
@@ -266,7 +266,7 @@ fun ChatScreen(
                             "${if (it.role == "user") "You" else "Ethos"}: ${it.content}"
                         }
                         if (conversation.isBlank()) {
-                            onComingSoon("Nothing to share yet")
+                            onToast("Nothing to share yet")
                         } else {
                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -462,7 +462,7 @@ fun ChatScreen(
                                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (state.language == "العربية" || state.language == "Arabic" || state.language == "ar") "ar" else "en-US")
                                     putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Ethos")
                                 })
-                            }.onFailure { onComingSoon("Voice input is unavailable on this device") }
+                            }.onFailure { onToast("Voice input is unavailable on this device") }
                         }
                         if (state.isStreaming) Text(state.statusText.ifBlank { "Working…" }, color = colors.muted, fontSize = 11.sp, maxLines = 1)
                     }
@@ -550,10 +550,7 @@ fun ChatScreen(
         onProject = { optionsOpen = false; onLoadProjects(); projectOpen = true },
         onCopy = {
             optionsOpen = false
-            val base = if (state.serverMode == "local") "http://127.0.0.1:18180" else state.remoteUrl.trimEnd('/')
-            val link = "$base/?session=${java.net.URLEncoder.encode(state.activeConversationId, "UTF-8")}"
-            clipboard.setText(androidx.compose.ui.text.AnnotatedString(link))
-            onComingSoon("Task link copied")
+            onCopyShareLink()
         },
     )
     if (renameOpen) TaskRenameDialog(
@@ -1133,7 +1130,7 @@ private fun ExecutionPreviewDialog(state: EthosUiState, timeline: List<ai.ethos.
 }
 
 @Composable
-private fun ModelPickerDialog(
+internal fun ModelPickerDialog(
     state: EthosUiState,
     selected: String,
     onSelect: (String) -> Unit,
