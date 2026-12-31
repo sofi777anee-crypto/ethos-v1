@@ -187,6 +187,8 @@ fun EthosApp(
                 onToggleConnector = viewModel::toggleConnector,
                 onRunDataControl = viewModel::runDataControlAction,
                 onSetBudget = viewModel::setBudget,
+                onProvisionCloudComputer = viewModel::provisionCloudComputer,
+                onDestroyCloudComputer = viewModel::destroyCloudComputer,
                 onSetCloudPersist = viewModel::setCloudPersist,
                 onClearBrowserCookies = viewModel::clearBrowserCookies,
                 onClearCache = viewModel::clearCache,

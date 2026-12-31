@@ -305,6 +305,18 @@ class EthosApi(
         executeJson("GET", "/api/eval")
     }
 
+    suspend fun sandboxes(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/sandboxes")
+    }
+
+    suspend fun manageSandbox(action: String, command: String = ""): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action)
+            if (command.isNotBlank()) put("command", command)
+        }
+        executeJson("POST", "/api/sandboxes", body)
+    }
+
     suspend fun wallet(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/wallet")
     }

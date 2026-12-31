@@ -190,9 +190,9 @@ def _load_profile_state(data_dir: Path, account: Optional[Dict[str, Any]] = None
     default_state = {
         "knowledge": {"enabled": True, "items": []},
         "mail_ethos": {
-            "address": "soufyane@ethos.bot",
+            "address": "",
             "workflows": [],
-            "approved_senders": ["soufyane@ethos.bot"],
+            "approved_senders": [],
             "inbox": [],
         },
         "cloud_browser": {"persist_login": False, "cookies": []},
@@ -264,6 +264,29 @@ def _load_profile_state(data_dir: Path, account: Optional[Dict[str, Any]] = None
             prefs["user_id"] = ""
         if prefs.get("name") in ("", _LEGACY_PROFILE_NAME):
             prefs["name"] = "Local User"
+
+    # Mail Ethos is only an alias for the user's real Email gateway (SMTP/IMAP).
+    ea = loaded.get("email_agent")
+    if not isinstance(ea, dict):
+        ea = {}
+        loaded["email_agent"] = ea
+    ea_addr = str(ea.get("address") or "").strip()
+    ea_smtp = str(ea.get("smtp_host") or "").strip()
+    ea_imap = str(ea.get("imap_host") or "").strip()
+    ea["configured"] = bool(ea_addr and ea.get("password") and (ea_smtp or ea_imap))
+    senders = mail.get("approved_senders")
+    if not isinstance(senders, list):
+        senders = []
+    clean_senders = []
+    for sender in senders:
+        value = str(sender or "").strip()
+        if value and value.lower() != _LEGACY_PROFILE_EMAIL and value not in clean_senders:
+            clean_senders.append(value)
+    mail["approved_senders"] = clean_senders
+    if ea_addr:
+        mail["address"] = ea_addr
+    elif str(mail.get("address") or "").strip().lower() == _LEGACY_PROFILE_EMAIL:
+        mail["address"] = ""
     return loaded
 
 
@@ -691,6 +714,21 @@ def create_http_server(
                 return False
             return True
 
+        def _check_budget(self, tenant_id: str, target_agent_obj: GeneralAIAgent, lock: threading.RLock, user_id: str) -> bool:
+            with lock:
+                pstate = _profile_state_for(target_agent_obj, user_id)
+                limit = float((pstate.get("wallet") or {}).get("budget_limit_usd") or 0.0)
+            cost = float(tenant_manager.tenant_usage_summary(tenant_id).get("estimated_cost_usd", 0.0) or 0.0)
+            if limit > 0 and cost >= limit:
+                self._send_json(402, {
+                    "error": f"Monthly budget limit reached (${limit:.2f}). Increase or reset the budget in Wallet to continue.",
+                    "budget_exceeded": True,
+                    "budget_limit_usd": limit,
+                    "estimated_cost_usd": round(cost, 6),
+                })
+                return False
+            return True
+
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self.send_header("Allow", "GET, POST, OPTIONS")
@@ -767,6 +805,18 @@ def create_http_server(
                     200,
                     {"status": "ok", "provider": agent.config.provider, "model": agent.config.model},
                 )
+                return
+
+            public_path = urllib.parse.urlparse(self.path).path
+            if public_path.startswith("/api/public/share/"):
+                token = public_path[len("/api/public/share/"):].strip("/")
+                item = None
+                if re.fullmatch(r"[A-Za-z0-9_-]{8,96}", token):
+                    item = tenant_manager.find_public_session(token)
+                if not item:
+                    self._send_json(404, {"error": "Shared conversation not found or sharing is disabled."})
+                    return
+                self._send_json(200, item, extra_headers={"Cache-Control": "no-store"})
                 return
 
             if self.path == "/" or self.path == "/index.html":
@@ -911,6 +961,37 @@ def create_http_server(
                 return
             _, target_agent, target_lock, user_id = resolved
 
+            if self.path == "/api/email/status":
+                with target_lock:
+                    pstate = _profile_state_for(target_agent, user_id)
+                    ea = pstate.get("email_agent") or {}
+                    me = pstate.get("mail_ethos") or {}
+
+                def _port(value: Any, default: int) -> int:
+                    try:
+                        return int(value or default)
+                    except (TypeError, ValueError):
+                        return default
+
+                address = str(ea.get("address") or "").strip()
+                smtp_host = str(ea.get("smtp_host") or "").strip()
+                imap_host = str(ea.get("imap_host") or "").strip()
+                has_password = bool(ea.get("password"))
+                inbox = ea.get("inbox") or []
+                self._send_json(200, {
+                    "ok": True,
+                    "configured": bool(address and has_password and (smtp_host or imap_host)),
+                    "address": address,
+                    "smtp_host": smtp_host,
+                    "smtp_port": _port(ea.get("smtp_port"), 465),
+                    "imap_host": imap_host,
+                    "imap_port": _port(ea.get("imap_port"), 993),
+                    "has_password": has_password,
+                    "inbox_count": len(inbox) if isinstance(inbox, list) else 0,
+                    "mail_ethos_address": str(me.get("address") or address),
+                    "trigger_mode": "local_agent_task",
+                })
+                return
             if self.path == "/api/commands":
                 self._send_json(200, {"ok": True, "commands": SLASH_COMMANDS})
                 return
@@ -924,6 +1005,8 @@ def create_http_server(
                 self._send_json(200, {
                     "ok": True,
                     "docker_available": cloud_sandbox.docker_available(),
+                    "e2b_configured": cloud_sandbox.e2b_enabled(),
+                    "preferred_provider": cloud_sandbox.preferred_provider,
                     "sandboxes": cloud_sandbox.list_sandboxes(tenant_id=resolved[0]),
                 })
                 return
@@ -1009,9 +1092,24 @@ def create_http_server(
             if self.path == "/api/wallet":
                 with target_lock:
                     pstate = _profile_state_for(target_agent, user_id)
-                    w = pstate.get("wallet", {"payments": [], "billing": [], "budget_limit_usd": 0.0})
+                    raw_w = pstate.get("wallet", {"payments": [], "billing": [], "budget_limit_usd": 0.0})
+                    w = dict(raw_w) if isinstance(raw_w, dict) else {}
                     tsum = dict(target_agent.telemetry.summary()) if hasattr(target_agent, "telemetry") else {}
                     acct = tenant_manager.account_manager.get_account(user_id) if user_id else None
+                tenant_usage = tenant_manager.tenant_usage_summary(resolved[0])
+                tsum["estimated_cost_usd"] = tenant_usage["estimated_cost_usd"]
+                tsum["total_tokens"] = tenant_usage["total_tokens"]
+                tsum["llm_calls"] = tenant_usage["llm_calls"]
+                limit = float(w.get("budget_limit_usd") or 0.0)
+                cost = float(tsum.get("estimated_cost_usd", 0.0) or 0.0)
+                w["budget_limit_usd"] = limit
+                w["budget_enforced"] = True
+                if limit > 0:
+                    w["budget_remaining_usd"] = round(max(0.0, limit - cost), 6)
+                    w["budget_exceeded"] = cost >= limit
+                else:
+                    w["budget_remaining_usd"] = None
+                    w["budget_exceeded"] = False
                 self._send_json(200, {"wallet": w, "telemetry": tsum, "account": acct})
                 return
             if self.path.startswith("/api/files/read"):
@@ -1500,6 +1598,11 @@ def create_http_server(
                     sess_list = target_agent.session_store.list_sessions(include_archived=True)
                 self._send_json(200, {"sessions": sess_list, "current_session_id": target_agent.session_id})
                 return
+            if self.path == "/api/session/share":
+                with target_lock:
+                    share = target_agent.session_store.get_session_share(target_agent.session_id)
+                self._send_json(200, {"ok": True, **share})
+                return
             if self.path == "/api/session/collaborators":
                 with target_lock:
                     collabs = target_agent.session_store.get_collaborators(target_agent.session_id)
@@ -1797,6 +1900,8 @@ def create_http_server(
                         res = cloud_sandbox.execute(tenant_id, target_agent.config.workspace_dir, cmd)
                     elif action == "reset":
                         res = cloud_sandbox.reset(tenant_id, target_agent.config.workspace_dir)
+                    elif action == "destroy":
+                        res = cloud_sandbox.destroy(tenant_id)
                     elif action == "cleanup":
                         res = cloud_sandbox.cleanup_expired()
                     else:
@@ -1859,6 +1964,18 @@ def create_http_server(
                         project_name=body.get("project_name"),
                     )
                 self._send_json(200, meta)
+                return
+            if self.path == "/api/session/share":
+                mode = str(body.get("mode") or "only_me").strip().lower()
+                if mode not in ("only_me", "public"):
+                    self._send_json(400, {"error": "mode must be 'only_me' or 'public'"})
+                    return
+                with target_lock:
+                    share = target_agent.session_store.set_session_share(target_agent.session_id, mode)
+                if share.get("ok") is False:
+                    self._send_json(404, {"error": share.get("error") or "Conversation not found"})
+                    return
+                self._send_json(200, share)
                 return
             if self.path == "/api/session/collaborators":
                 email = str(body.get("email", "")).strip()
@@ -3084,7 +3201,11 @@ def create_http_server(
                             self._send_json(500, {"error": f"Could not synchronize knowledge index: {_safe_err(exc)}"})
                             return
                     _save_profile_state(target_agent.config.profile_dir, pstate)
-                self._send_json(200, pstate)
+                    safe_state = json.loads(json.dumps(pstate))
+                    safe_ea = safe_state.get("email_agent")
+                    if isinstance(safe_ea, dict) and "password" in safe_ea:
+                        safe_ea["has_password"] = bool(safe_ea.pop("password"))
+                self._send_json(200, safe_state)
                 return
             if self.path == "/api/skills/manage":
                 with target_lock:
@@ -3381,6 +3502,8 @@ def create_http_server(
             if self.path == "/api/chat/stream":
                 if not self._check_user_quota(user_id):
                     return
+                if not self._check_budget(tenant_id, target_agent, target_lock, user_id):
+                    return
                 prompt = str(body.get("message", "")).strip()
                 if not prompt:
                     self._send_json(400, {"error": "message is required"})
@@ -3638,6 +3761,8 @@ def create_http_server(
             if self.path == "/api/chat":
                 if not self._check_user_quota(user_id):
                     return
+                if not self._check_budget(tenant_id, target_agent, target_lock, user_id):
+                    return
                 prompt = str(body.get("message", "")).strip()
                 if not prompt:
                     self._send_json(400, {"error": "message is required"})
@@ -3655,6 +3780,8 @@ def create_http_server(
 
             if self.path == "/v1/chat/completions":
                 if not self._check_user_quota(user_id):
+                    return
+                if not self._check_budget(tenant_id, target_agent, target_lock, user_id):
                     return
                 messages = body.get("messages", [])
                 user_prompt = next(

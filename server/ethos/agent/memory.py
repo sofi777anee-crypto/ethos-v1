@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import secrets
 import sqlite3
 from typing import Any, Dict, List, Optional
 import uuid
@@ -190,6 +191,8 @@ class SessionStore:
                 ("project_name", "TEXT DEFAULT ''"),
                 ("collaborators", "TEXT DEFAULT '[]'"),
                 ("title_source", "TEXT DEFAULT 'auto'"),
+                ("share_mode", "TEXT DEFAULT 'only_me'"),
+                ("share_token", "TEXT DEFAULT ''"),
             ):
                 if col_def[0] not in existing_cols:
                     conn.execute(f"ALTER TABLE sessions ADD COLUMN {col_def[0]} {col_def[1]}")
@@ -285,11 +288,11 @@ class SessionStore:
         with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                "SELECT session_id, created_at, title, title_source, pinned, starred, archived, project_name FROM sessions WHERE session_id = ?",
+                "SELECT session_id, created_at, title, title_source, pinned, starred, archived, project_name, share_mode FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             return dict(row) if row else {
-                "session_id": session_id, "title": "", "title_source": "auto", "pinned": 0, "starred": 0, "archived": 0, "project_name": ""
+                "session_id": session_id, "title": "", "title_source": "auto", "pinned": 0, "starred": 0, "archived": 0, "project_name": "", "share_mode": "only_me"
             }
 
     def list_sessions(self, include_archived: bool = False) -> List[Dict[str, Any]]:
@@ -319,7 +322,7 @@ class SessionStore:
             if seen:
                 conn.commit()
             q = """SELECT s.session_id, s.created_at, s.title, s.title_source, s.pinned, s.starred,
-                       s.archived, s.project_name
+                       s.archived, s.project_name, COALESCE(s.share_mode, 'only_me') AS share_mode
                 FROM sessions s
                 WHERE EXISTS (
                     SELECT 1 FROM session_messages m
@@ -439,6 +442,66 @@ class SessionStore:
             cur = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             conn.commit()
             return cur.rowcount > 0
+
+    def get_session_share(self, session_id: str) -> Dict[str, str]:
+        """Return the persisted public share state for one session."""
+        with managed_connection(self._connect()) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT share_mode, share_token FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        if not row:
+            return {"share_mode": "only_me", "share_token": ""}
+        mode = str(row["share_mode"] or "only_me")
+        token = str(row["share_token"] or "") if mode == "public" else ""
+        return {"share_mode": mode, "share_token": token}
+
+    def set_session_share(self, session_id: str, mode: str) -> Dict[str, Any]:
+        """Enable or revoke a read-only public link for one session.
+
+        Enabling public access creates a fresh unguessable token; disabling
+        clears it so old links stop working immediately.
+        """
+        clean_mode = "public" if str(mode or "").strip().lower() in ("public", "link", "anyone") else "only_me"
+        with managed_connection(self._connect()) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT share_mode, share_token FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if not row:
+                return {"ok": False, "share_mode": "only_me", "share_token": "", "error": "Conversation not found"}
+            token = ""
+            if clean_mode == "public":
+                existing_token = str(row["share_token"] or "")
+                already_public = str(row["share_mode"] or "only_me") == "public"
+                token = existing_token if (already_public and existing_token) else secrets.token_urlsafe(18)
+            conn.execute(
+                "UPDATE sessions SET share_mode = ?, share_token = ? WHERE session_id = ?",
+                (clean_mode, token, session_id),
+            )
+            conn.commit()
+        return {"ok": True, "session_id": session_id, "share_mode": clean_mode, "share_token": token}
+
+    def set_share_mode(self, session_id: str, mode: str) -> Dict[str, Any]:
+        """Backward-compatible alias used by data controls."""
+        return self.set_session_share(session_id, mode)
+
+    def find_public_session(self, token: str) -> Optional[Dict[str, Any]]:
+        """Resolve a public share token to its session metadata, if still public."""
+        clean = str(token or "").strip()
+        if not clean:
+            return None
+        with managed_connection(self._connect()) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                """SELECT session_id, created_at, title FROM sessions
+                   WHERE share_token = ? AND COALESCE(share_mode, 'only_me') = 'public'
+                   LIMIT 1""",
+                (clean,),
+            ).fetchone()
+        return dict(row) if row else None
 
     def get_collaborators(self, session_id: str) -> List[Dict[str, str]]:
         with managed_connection(self._connect()) as conn:

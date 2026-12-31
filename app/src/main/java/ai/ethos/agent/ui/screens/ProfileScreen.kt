@@ -145,6 +145,8 @@ fun ProfileScreen(
     onToggleConnector: (String, Boolean) -> Unit,
     onRunDataControl: (String, String, String) -> Unit,
     onSetBudget: (Double) -> Unit,
+    onProvisionCloudComputer: () -> Unit,
+    onDestroyCloudComputer: () -> Unit,
     onSetCloudPersist: (Boolean) -> Unit,
     onClearBrowserCookies: () -> Unit,
     onClearCache: () -> Unit,
@@ -335,6 +337,8 @@ fun ProfileScreen(
                 onAddConnector = { addConnector = true },
                 onToggleConnector = onToggleConnector,
                 onBudget = { budgetDialog = true },
+                onProvisionCloudComputer = onProvisionCloudComputer,
+                onDestroyCloudComputer = onDestroyCloudComputer,
                 onTriggerMail = onTriggerMail,
                 onClearCache = onClearCache,
                 onSetCloudPersist = onSetCloudPersist,
@@ -528,6 +532,8 @@ private fun ColumnScope.ProfileSubpage(
     onAddConnector: () -> Unit,
     onToggleConnector: (String, Boolean) -> Unit,
     onBudget: () -> Unit,
+    onProvisionCloudComputer: () -> Unit,
+    onDestroyCloudComputer: () -> Unit,
     onTriggerMail: (String, String) -> Unit,
     onClearCache: () -> Unit,
     onSetCloudPersist: (Boolean) -> Unit,
@@ -735,7 +741,7 @@ private fun ColumnScope.ProfileSubpage(
                     }
                 }
             }
-            "mail-ethos" -> MailSubpage(mail, onOpenMailTask, onAddWorkflow, onRemoveWorkflow, onAddSender, onRemoveSender)
+            "mail-ethos" -> MailSubpage(mail, state.profileState?.obj("email_agent"), onOpenMailTask, onAddWorkflow, onRemoveWorkflow, onAddSender, onRemoveSender)
             "skills" -> {
                 val personal = state.skills.filter { it.str("category") == "Personal" }
                 val official = state.skills.filter { it.str("category") != "Personal" }
@@ -791,13 +797,32 @@ private fun ColumnScope.ProfileSubpage(
             "wallet" -> {
                 val wallet = state.walletData?.obj("wallet")
                 val telemetry = state.walletData?.obj("telemetry")
+                val limitValue = wallet?.get("budget_limit_usd")?.jsonString() ?: "0.00"
+                val budgetNum = limitValue.toDoubleOrNull() ?: 0.0
+                val exceeded = wallet?.bool("budget_exceeded") == true
+                val remainingRaw = wallet?.str("budget_remaining_usd").orEmpty()
+                val remainingText = when {
+                    exceeded -> ethosUiText("Exceeded (chat requests blocked)")
+                    remainingRaw.isBlank() -> ethosUiText("No limit set")
+                    else -> "\$${remainingRaw}"
+                }
                 CardGroup {
                     CardRow("Payment & Budget", icon = Icons.Default.Favorite,
-                        trailingText = "BYOK / Self-Hosted", onClick = { })
+                        trailingText = "BYOK / Self-Hosted")
                     RowDivider()
-                    CardRow("Budget limit", trailingText = "\$${wallet?.get("budget_limit_usd")?.jsonString() ?: "0.00"}",
+                    CardRow("Budget limit", trailingText = "\$${limitValue}",
                         showChevron = true, onClick = onBudget)
+                    RowDivider()
+                    CardRow("Remaining", trailingText = remainingText)
                 }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    ethosUiText(
+                        if (budgetNum > 0) "Budget enforcement: chats are blocked once estimated cost reaches the limit."
+                        else "Budget enforcement: set a limit above 0 to block chats after the limit is reached."
+                    ),
+                    color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+                )
                 Spacer(Modifier.height(14.dp))
                 Text(ethosUiText("Live Telemetry Usage"), color = colors.muted, fontSize = 13.sp)
                 CardGroup {
@@ -1017,11 +1042,40 @@ private fun ColumnScope.ProfileSubpage(
             }
             "my-computer" -> {
                 val computer = profile?.obj("my_computer")
+                val cc = state.cloudComputers
+                val runtimeLabel = when {
+                    cc.e2bConfigured -> "E2B configured"
+                    cc.dockerAvailable -> "Docker available"
+                    else -> "No sandbox runtime (install Docker or set E2B_API_KEY)"
+                }
                 CardGroup {
                     CardRow("Local devices", trailingText = "${computer?.arr("local_devices")?.size ?: 0}")
                     RowDivider()
-                    CardRow("Cloud computers", trailingText = "${computer?.arr("cloud_computers")?.size ?: 0}")
+                    CardRow("Cloud runtime", trailingText = runtimeLabel)
+                    RowDivider()
+                    CardRow("Cloud computers", trailingText = "${cc.sandboxes.size}")
                 }
+                Spacer(Modifier.height(12.dp))
+                cc.sandboxes.forEach { sandbox ->
+                    CardGroup(modifier = Modifier.padding(bottom = 8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    sandbox.sandboxId.ifBlank { sandbox.containerName }.ifBlank { sandbox.mode.ifBlank { "sandbox" } },
+                                    color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    listOf(sandbox.mode, sandbox.image, sandbox.status).filter { it.isNotBlank() }.joinToString(" · "),
+                                    color = colors.muted, fontSize = 12.sp,
+                                )
+                            }
+                            SmallActionInline(ethosUiText("Remove"), tint = colors.danger) { onDestroyCloudComputer() }
+                        }
+                    }
+                }
+                if (cc.sandboxes.isEmpty()) EmptyMessage(ethosUiText("No cloud computers provisioned"))
+                Spacer(Modifier.height(10.dp))
+                PillDarkButton("+ Create a Cloud Computer", onClick = onProvisionCloudComputer, modifier = Modifier.fillMaxWidth())
             }
             "clear-cache" -> {
                 Text(ethosUiText("Cached data helps speed things up. Clearing it may cause content to reload."), color = colors.muted,
@@ -1044,6 +1098,7 @@ private fun ColumnScope.ProfileSubpage(
 @Composable
 private fun MailSubpage(
     mail: JsonObject?,
+    emailAgent: JsonObject?,
     onOpenTask: () -> Unit,
     onAddWorkflow: () -> Unit,
     onRemoveWorkflow: (Int) -> Unit,
@@ -1052,17 +1107,33 @@ private fun MailSubpage(
 ) {
     val colors = LocalEthosColors.current
     var tab by remember { mutableStateOf(0) }
+    val gatewayReady = emailAgent?.bool("configured") == true
     CardGroup(contentPadding = PaddingValues(14.dp)) {
         Text(ethosUiText("Mail Ethos"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(5.dp))
-        Text(ethosUiText("Email Ethos to create a task. CC others to collaborate."), color = colors.muted, fontSize = 13.sp)
+        Text(
+            ethosUiText("Mail Ethos connects to your Email gateway (SMTP/IMAP). Running an email task here executes a local agent task on this server."),
+            color = colors.muted, fontSize = 13.sp,
+        )
     }
     Spacer(Modifier.height(12.dp))
     SegTabs(listOf("Settings", "Inbox"), tab, { tab = it })
     Spacer(Modifier.height(12.dp))
     if (tab == 0) {
         SectionTitle(ethosUiText("Ethos's email"))
-        CardGroup { CardRow(mail?.str("address").orEmpty().ifBlank { "Not configured" }, icon = Icons.Default.Email) }
+        CardGroup {
+            CardRow("Email gateway", icon = Icons.Default.Email,
+                trailingText = if (gatewayReady) emailAgent?.str("address").orEmpty().ifBlank { "Configured" } else "Not configured")
+            RowDivider()
+            CardRow("Ethos's email", trailingText = mail?.str("address").orEmpty().ifBlank { "Not configured" })
+        }
+        if (!gatewayReady) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                ethosUiText("Real sending and receiving requires SMTP/IMAP configuration in Email settings; tasks still run locally without it."),
+                color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+            )
+        }
         Spacer(Modifier.height(12.dp))
         SectionTitle(ethosUiText("Workflow email"))
         if (mail?.arr("workflows").isNullOrEmpty()) EmptyMessage(ethosUiText("No workflow aliases"))

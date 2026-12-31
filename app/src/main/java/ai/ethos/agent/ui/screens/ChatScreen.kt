@@ -260,10 +260,20 @@ fun ChatScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 EthosIconButton(
                     icon = Icons.Default.Share,
-                    contentDescription = "Share & Collaborate",
+                    contentDescription = "Share conversation",
                     onClick = {
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(state.chatMessages.joinToString("\n\n") { "${if (it.role == "user") "You" else "Ethos"}: ${it.content}" }))
-                        onComingSoon("Conversation copied")
+                        val conversation = state.chatMessages.joinToString("\n\n") {
+                            "${if (it.role == "user") "You" else "Ethos"}: ${it.content}"
+                        }
+                        if (conversation.isBlank()) {
+                            onComingSoon("Nothing to share yet")
+                        } else {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, conversation)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, null))
+                        }
                     },
                 )
                 Spacer(Modifier.width(4.dp))

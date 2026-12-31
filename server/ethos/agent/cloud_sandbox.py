@@ -281,6 +281,21 @@ class CloudSandboxManager:
             self._save(data)
         return self.provision(tid, workspace_dir)
 
+    def destroy(self, tenant_id: str) -> Dict[str, Any]:
+        tid = self._sanitize_tenant(tenant_id)
+        cname = self.container_name(tid)
+        with self._lock:
+            data = self._load()
+            rec = data.pop(tid, None)
+            if not rec:
+                return {"ok": True, "destroyed": False, "tenant_id": tid}
+            if rec.get("mode") == "e2b" and self.e2b_enabled():
+                self._e2b_call("kill", {"sandbox_id": rec.get("sandbox_id", "")})
+            elif rec.get("mode") == "docker" and self.docker_available():
+                self._run_cmd(["docker", "rm", "-f", rec.get("container_name") or cname], timeout=15)
+            self._save(data)
+            return {"ok": True, "destroyed": True, "tenant_id": tid, "mode": rec.get("mode", "")}
+
     def cleanup_expired(self, now_ts: Optional[float] = None) -> Dict[str, Any]:
         now = now_ts if now_ts is not None else time.time()
         reaped: List[str] = []

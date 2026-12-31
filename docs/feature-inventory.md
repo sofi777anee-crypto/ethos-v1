@@ -35,7 +35,7 @@
 | Google Workspace | CONFIG_REQUIRED | OAuth حقيقي مع `GOOGLE_CLIENT_ID/SECRET` |
 | Integrations (Slack/Telegram/Cue) | CONFIG_REQUIRED | إرسال عبر tokens/webhooks؛ webhooks الواردة تحتاج إعداد auth |
 | Billing portal / Admin | PARTIAL | خطط/فواتير محلية فقط، بلا بوابة دفع؛ لا تغيّر حصص الحسابات الحقيقية |
-| Wallet / budget | UI_ONLY | تخزين `budget_limit_usd` فقط، غير مفروض في أي مكان |
+| Wallet / budget | REAL | `/api/wallet/budget` + فرض الميزانية على الخادم (402) في chat/stream/completions، و`/api/wallet` يعرض المتبقي/التجاوز |
 | Browser extension bridge | CONFIG_REQUIRED | يحتاج إضافة متصفح خارجية غير موجودة في المستودع |
 | Knowledge / skills / templates | REAL | حفظ، تفعيل، بحث، إنشاء SKILL.md |
 
@@ -51,9 +51,9 @@
 | Continue as Local Guest | CONFIG_REQUIRED | فقط في وضع `local_open` على loopback |
 | Model pill / اختيار النموذج | CONFIG_REQUIRED | presets Gemini ثابتة + BYOK عبر `/api/models/discover` و`/api/model` |
 | Usage & Cost | REAL | `/api/usage` (مجموع الحساب) + تقييم `/api/usage/rating` |
-| Share: Only me/Public/Share now | UI_ONLY | علامات محلية + Toast؛ لا endpoint |
-| Copy link / WhatsApp / X / LinkedIn | UI_ONLY | رابط `?session=` لا يُقرأ في التطبيق ولا يوجد endpoint عام |
-| Collaborate / Invite | UI_ONLY | `/api/session/collaborators` يخزّن email/role فقط؛ لا دعوة ولا صلاحيات |
+| Share: Only me/Public/Share now | REAL | `/api/session/share` (GET/POST) يحفظ `share_mode` ورمزاً عشوائياً؛ الإلغاء يبطل الرابط فوراً |
+| Copy link / WhatsApp / X / LinkedIn | REAL | رابط عام `/?share=<token>` يقرأ `/api/public/share/<token>` (قراءة فقط) |
+| Collaborate / Invite | REMOVED | أزيلت أزرار الدعوة الوهمية؛ `/api/session/collaborators` بقي للتوافق فقط |
 | Workspace drawer (Terminal/Editor/Browser/Plan/Files/Usage/Tools/Traces) | REAL (قراءة) | عرض SSE و`/api/files`, `/api/traces`, `/api/plan`؛ بدون إدخال أوامر |
 | Resume / Continue | REAL | `/api/sessions/resume`, `/api/sessions/continue` |
 
@@ -109,9 +109,9 @@
 | Language / Appearance | REAL | حفظ + ترجمة/ثيم |
 | Voice input dictionary | REAL (عميل) | يصحّح نص Web Speech فقط |
 | Knowledge (تفعيل/إضافة/تعديل/حذف/بحث) | REAL | `/api/profile/state` + `/api/knowledge/search` |
-| Mail Ethos: العنوان | UI_ONLY | `soufyane@ethos.bot` ثابت للجميع |
-| Mail Ethos: workflows/senders | UI_ONLY metadata | لا بريد وارد حقيقي |
-| Mail Ethos: Run Email Task | PARTIAL | يشغّل مهمة محلياً؛ لا إرسال/استقبال SMTP/IMAP |
+| Mail Ethos: العنوان | REAL | لا عنوان ثابت؛ يُعرض عنوان Email Gateway المُهيّأ عبر `/api/email/status` |
+| Mail Ethos: workflows/senders | PARTIAL | metadata محفوظة؛ الإرسال/الاستقبال الحقيقي يتطلب إعداد SMTP/IMAP في Email |
+| Mail Ethos: Run Email Task | PARTIAL | يوضّح أنه يشغّل مهمة وكيل محلية؛ الإرسال/الاستقبال الحقيقي عبر Email Gateway |
 | Data controls | PARTIAL | تصنيف heuristic: كل HTML = مواقع، كل كود = تطبيقات، كل الملفات = shared |
 | Cloud Browser (persist login/cookies) | CONFIG_REQUIRED | حقيقي عبر `browser.py`; يحتاج Chrome/Playwright |
 | Skills | REAL | `/api/skills`, `/api/skills/manage`; 3 مهارات demo ثابتة عند الفشل |
@@ -121,9 +121,9 @@
 | Phone: Scan ADB Devices | CONFIG_REQUIRED | `GET /api/phone/devices` فقط قراءة؛ لا واجهة للأوامر |
 | My computer: telemetry | REAL | `/api/computer/status` |
 | My computer: Add your device | UI_ONLY | يخزن name/host/token فقط؛ لا يتصل بـ desktop daemon |
-| My computer: Create a Cloud Computer | UI_ONLY | يضيف metadata فقط؛ `CloudSandboxManager` غير مستدعى |
+| My computer: Create a Cloud Computer | REAL (CONFIG_REQUIRED) | `/api/sandboxes` provision/destroy عبر `CloudSandboxManager` (يتطلب E2B/Docker) |
 | Wallet: usage/cost | REAL | `/api/wallet` + `/api/usage` |
-| Wallet: Budget | UI_ONLY | يُحفظ ولا يُفرض |
+| Wallet: Budget | REAL | يُحفظ ويُفرض على الخادم؛ يتطلب تجاوز الحد لرفض الطلبات بـ 402 |
 | Wallet: Payment / billing tags | UI_ONLY | لا بوابة دفع، والمودال غير قابل للوصول من زر |
 | Projects (CRUD/assign/memory) | REAL | `/api/projects`, `/api/projects/{id}/memory` |
 | Evaluation | REAL قراءة | بيانات eval/telemetry خام |
@@ -175,7 +175,7 @@
 |---|---|---|
 | Streaming / Stop / Cancel / Queue / Steer | REAL | `/api/chat/stream`, `/api/chat/cancel` |
 | Suggestion chips | REAL | ترسل نصاً عادياً |
-| Share & Collaborate | UI_ONLY | نسخ النص فقط |
+| Share conversation | REAL | يفتح نظام المشاركة (Intent.ACTION_SEND) لنص المحادثة |
 | Usage & Cost | REAL | `/api/usage` + تقييم |
 | Add to chat (＋) | PARTIAL | يفتح Library فقط؛ لا رفع مرفقات |
 | Connectors | REAL nav إلى صفحة غير موصولة فعلياً | — |
@@ -219,7 +219,7 @@
 | Phone subpage | UI_ONLY | قراءة فقط؛ `/api/phone/*` غير مستدعاة |
 | My computer subpage | UI_ONLY | قراءة فقط؛ `/api/computer/*` غير مستدعاة |
 | Wallet: Payment & Budget row | UI_ONLY | `onClick = {}` بلا أي إجراء |
-| Wallet: Budget limit dialog | PARTIAL | يحفظ `budget_limit_usd` فقط بلا فرض |
+| Wallet: Budget limit dialog | REAL | يحفظ ويتحقق من `res.ok`؛ الخادم يفرض الميزانية |
 | Wallet: cost/tokens/calls | REAL قراءة | `/api/wallet` |
 | Account: profile picture | UI_ONLY | غير قابل للنقر |
 | Account: color / name | REAL | `/api/profile/state`, `/api/account/update` |
