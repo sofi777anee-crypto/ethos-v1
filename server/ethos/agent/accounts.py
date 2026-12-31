@@ -88,6 +88,16 @@ class AccountManager:
         return hmac.compare_digest(candidate, stored_hash)
 
     @staticmethod
+    def _normalize_email(email: str) -> str:
+        clean = str(email or "").strip().lower()
+        if not clean or clean.count("@") != 1 or any(ch.isspace() for ch in clean):
+            raise ValueError("Valid email is required.")
+        local, domain = clean.split("@", 1)
+        if not local or not domain or "." not in domain or domain.startswith(".") or domain.endswith("."):
+            raise ValueError("Valid email is required.")
+        return clean
+
+    @staticmethod
     def _hash_api_key(raw_key: str) -> str:
         return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
@@ -108,9 +118,7 @@ class AccountManager:
         plan: str = "free",
         token_quota: Optional[int] = None,
     ) -> Dict[str, Any]:
-        clean_email = email.strip().lower()
-        if not clean_email or "@" not in clean_email:
-            raise ValueError("Valid email is required.")
+        clean_email = self._normalize_email(email)
         if len(password) < 6:
             raise ValueError("Password must be at least 6 characters.")
         clean_plan = plan.strip().lower() if plan else "free"
@@ -228,20 +236,56 @@ class AccountManager:
             conn.commit()
         return self.get_account(user_id) or {}
 
-    def update_account(self, user_id: str, email: Optional[str] = None, new_password: Optional[str] = None) -> Dict[str, Any]:
+    def _verify_current_password(self, user_id: str, current_password: Optional[str]) -> None:
+        if not current_password:
+            raise ValueError("Current password is required.")
+        with managed_connection(self._connect()) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT password_hash FROM users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if not row:
+            raise ValueError("Account not found.")
+        if not self._verify_password(current_password, row["password_hash"]):
+            raise ValueError("Current password is incorrect.")
+
+    def update_account(
+        self,
+        user_id: str,
+        email: Optional[str] = None,
+        new_password: Optional[str] = None,
+        current_password: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        acct = self.get_account(user_id)
+        if not acct:
+            raise ValueError("Account not found.")
         updates = []
         vals = []
-        if email and email.strip():
-            updates.append("email = ?")
-            vals.append(email.strip().lower())
+        require_password = False
+        if email and str(email).strip():
+            clean_email = self._normalize_email(email)
+            if clean_email != acct["email"]:
+                updates.append("email = ?")
+                vals.append(clean_email)
+                require_password = True
         if new_password:
+            if len(new_password) < 6:
+                raise ValueError("Password must be at least 6 characters.")
             updates.append("password_hash = ?")
             vals.append(self._hash_password(new_password))
-        if updates:
-            vals.append(user_id)
+            require_password = True
+        if not updates:
+            return acct
+        if require_password:
+            self._verify_current_password(user_id, current_password)
+        vals.append(user_id)
+        try:
             with managed_connection(self._connect()) as conn:
                 conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE user_id = ?", vals)
                 conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Email already registered.") from exc
         return self.get_account(user_id) or {}
 
     def delete_account(self, user_id: str) -> bool:

@@ -4987,7 +4987,23 @@
       "Copy link": "نسخ الرابط", "Share to...": "مشاركة إلى...",
       "Loading shared conversation...": "جارٍ تحميل المحادثة المشاركة...",
       "This shared link is unavailable": "هذا الرابط المشارك غير متاح",
-      "It may be invalid or sharing was turned off.": "قد يكون غير صالح أو تم إيقاف المشاركة."
+      "It may be invalid or sharing was turned off.": "قد يكون غير صالح أو تم إيقاف المشاركة.",
+      "Tap to change profile color": "اضغط لتغيير لون الملف الشخصي",
+      "Current password": "كلمة المرور الحالية",
+      "New password (at least 6 characters)": "كلمة مرور جديدة (6 أحرف على الأقل)",
+      "Current password is required": "كلمة المرور الحالية مطلوبة",
+      "Current password is required.": "كلمة المرور الحالية مطلوبة.",
+      "Current password is incorrect.": "كلمة المرور الحالية غير صحيحة.",
+      "Valid email is required.": "يرجى إدخال بريد إلكتروني صالح.",
+      "Email already registered.": "البريد الإلكتروني مسجّل مسبقاً.",
+      "Password must be at least 6 characters": "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل",
+      "Password must be at least 6 characters.": "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.",
+      "Sign in to an account to change email or password.": "سجّل الدخول بحساب لتغيير البريد الإلكتروني أو كلمة المرور.",
+      "Sign in with an account to change your email or password.": "سجّل الدخول بحساب لتغيير البريد الإلكتروني أو كلمة المرور.",
+      "Email updated": "تم تحديث البريد الإلكتروني",
+      "Password updated": "تم تحديث كلمة المرور",
+      "Could not update account": "تعذّر تحديث الحساب",
+      "Email is required": "البريد الإلكتروني مطلوب"
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
     function _webTx(text) {
@@ -5619,20 +5635,32 @@
     } else if (name === 'account') {
       titleEl.textContent = 'Account';
       const p = profileState.preferences || {};
-      const letter = (p.name || 'S').charAt(0).toUpperCase();
+      const identity = savedUserIdentity();
+      const isAccount = window.ethosSessionState === 'account';
+      const displayName = p.name || identity.email.split('@')[0] || 'Account';
+      const displayEmail = p.email || identity.email || 'Not set';
+      const letter = displayName.charAt(0).toUpperCase();
       bodyEl.innerHTML = `
         <div style="display:flex;flex-direction:column;align-items:center;margin:10px 0 18px;">
           <div class="prof-avatar" style="width:68px;height:68px;font-size:26px;cursor:pointer;background:${escapeHtml(p.avatar_color||'#0d7c66')};" onclick="cycleAvatarColor()">${escapeHtml(letter)}</div>
-          <div style="font-size:13px;color:#6b7280;margin-top:8px;">Tap to change profile picture</div>
+          <div style="font-size:13px;color:#6b7280;margin-top:8px;">Tap to change profile color</div>
         </div>
         <div class="card-group" style="margin-bottom:14px;">
           <div class="card-row" style="cursor:pointer;" onclick="openEditNameModal()"><span>Name</span><span class="prof-row-right"><span>${escapeHtml(p.name || 'Not set')}</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></span></div>
-          <div class="card-row" style="cursor:pointer;" onclick="openEditEmailModal()"><span>Email</span><span style="color:#6b7280;">${escapeHtml(p.email || 'Not set')}</span></div>
-          <div class="card-row"><span>User ID</span><span style="color:#6b7280;">${escapeHtml(p.user_id || 'Not set')}</span></div>
+          ${isAccount ? `
+          <div class="card-row" style="cursor:pointer;" onclick="openEditEmailModal()"><span>Email</span><span class="prof-row-right"><span style="color:#6b7280;">${escapeHtml(displayEmail)}</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></span></div>
+          ` : `
+          <div class="card-row"><span>Email</span><span style="color:#6b7280;">${escapeHtml(displayEmail)}</span></div>
+          `}
+          <div class="card-row"><span>User ID</span><span style="color:#6b7280;">${escapeHtml(p.user_id || identity.user_id || 'Not set')}</span></div>
         </div>
+        ${isAccount ? `
         <div class="card-group" style="margin-bottom:14px;">
-          <div class="card-row" style="cursor:pointer;" onclick="showToast('Workspace API keys & security active')"><span>Sign-in &amp; security</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
+          <div class="card-row" style="cursor:pointer;" onclick="openChangePasswordModal()"><span>Sign-in &amp; security</span><span class="prof-row-right"><span>Change Password</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></span></div>
         </div>
+        ` : `
+        <div class="sub-caption" style="margin:0 4px 14px;">Sign in with an account to change your email or password.</div>
+        `}
         <div class="card-group" style="margin-bottom:14px;">
           <div class="card-row" style="cursor:pointer;" onclick="openLogoutConfirm()"><span>Log out</span></div>
         </div>
@@ -6298,13 +6326,77 @@
     });
   }
 
+  async function updateAccountSettings(payload) {
+    try {
+      const res = await fetch('/api/account/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showToast(_webTx((data && data.error) || 'Could not update account'));
+        return null;
+      }
+      if (data.preferences) {
+        profileState.preferences = Object.assign({}, profileState.preferences || {}, data.preferences);
+      }
+      if (data.account && data.account.email) {
+        const identity = savedUserIdentity();
+        localStorage.setItem('ethos_user', JSON.stringify({
+          user_id: data.account.user_id || identity.user_id,
+          email: data.account.email,
+          plan: data.account.plan || 'free'
+        }));
+        profileState.preferences = profileState.preferences || {};
+        profileState.preferences.email = data.account.email;
+        const accountLabel = document.getElementById('home-auth-label');
+        if (accountLabel) accountLabel.textContent = data.account.email.split('@')[0];
+      }
+      applyProfilePreferencesUI();
+      return data;
+    } catch (_) {
+      showToast(_webTx('Could not update account'));
+      return null;
+    }
+  }
+
   function openEditEmailModal() {
-    const current = (profileState.preferences || {}).email || '';
-    openModal('Edit Email', `<input id="acc-email-in" class="modal-input" value="${escapeHtml(current)}">`, 'Save', async () => {
+    if (window.ethosSessionState !== 'account') {
+      showToast(_webTx('Sign in with an account to change your email or password.'));
+      return;
+    }
+    const current = (profileState.preferences || {}).email || savedUserIdentity().email || '';
+    openModal('Edit Email', `
+      <input id="acc-email-in" class="modal-input" type="email" value="${escapeHtml(current)}" placeholder="Email address" autocomplete="email">
+      <input id="acc-email-current-password" class="modal-input" type="password" placeholder="Current password" autocomplete="current-password" style="margin-top:10px;">
+    `, 'Save', async () => {
       const email = document.getElementById('acc-email-in').value.trim();
-      if (!email) { showToast('Email is required'); return; }
-      if (!(await saveProfileState({ preferences: { email } }))) return;
-      closeModal(); renderSubPage('account'); showToast('Email saved');
+      const currentPassword = document.getElementById('acc-email-current-password').value;
+      if (!email) { showToast(_webTx('Email is required')); return; }
+      if (!currentPassword) { showToast(_webTx('Current password is required')); return; }
+      const data = await updateAccountSettings({ email, current_password: currentPassword });
+      if (!data) return;
+      closeModal(); renderSubPage('account'); showToast(_webTx('Email updated'));
+    });
+  }
+
+  function openChangePasswordModal() {
+    if (window.ethosSessionState !== 'account') {
+      showToast(_webTx('Sign in with an account to change your email or password.'));
+      return;
+    }
+    openModal('Change Password', `
+      <input id="acc-current-password-in" class="modal-input" type="password" placeholder="Current password" autocomplete="current-password">
+      <input id="acc-new-password-in" class="modal-input" type="password" placeholder="New password (at least 6 characters)" autocomplete="new-password" style="margin-top:10px;">
+    `, 'Save', async () => {
+      const currentPassword = document.getElementById('acc-current-password-in').value;
+      const newPassword = document.getElementById('acc-new-password-in').value;
+      if (!currentPassword) { showToast(_webTx('Current password is required')); return; }
+      if (newPassword.length < 6) { showToast(_webTx('Password must be at least 6 characters')); return; }
+      const data = await updateAccountSettings({ new_password: newPassword, current_password: currentPassword });
+      if (!data) return;
+      closeModal(); renderSubPage('account'); showToast(_webTx('Password updated'));
     });
   }
 

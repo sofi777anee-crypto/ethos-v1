@@ -207,6 +207,56 @@ class AndroidCronOptionsTests(unittest.TestCase):
             self.assertIn(field, snippet)
 
 
+class AndroidAccountSecurityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.api = (APP / "data" / "EthosApi.kt").read_text(encoding="utf-8")
+        cls.vm = (APP / "ui" / "EthosViewModel.kt").read_text(encoding="utf-8")
+        cls.profile = (APP / "ui" / "screens" / "ProfileScreen.kt").read_text(encoding="utf-8")
+
+    def test_update_account_sends_current_password(self):
+        start = self.api.index("suspend fun updateAccount(")
+        snippet = self.api[start:start + 900]
+        self.assertIn("currentPassword: String? = null", snippet)
+        self.assertIn('put("current_password", currentPassword)', snippet)
+        self.assertIn('put("new_password", newPassword)', snippet)
+
+    def test_view_model_verifies_before_email_and_password_changes(self):
+        email_start = self.vm.index("fun updateProfileEmail(")
+        email_snippet = self.vm[email_start:email_start + 1200]
+        self.assertIn("currentPassword: String", email_snippet)
+        self.assertIn("api.updateAccount(email = clean, currentPassword = currentPassword)", email_snippet)
+        self.assertIn('toast = "Email updated"', email_snippet)
+        password_start = self.vm.index("fun updatePassword(")
+        password_snippet = self.vm[password_start:password_start + 1200]
+        self.assertIn("currentPassword: String", password_snippet)
+        self.assertIn("newPassword: String", password_snippet)
+        self.assertIn("api.updateAccount(newPassword = newPassword, currentPassword = currentPassword)", password_snippet)
+        self.assertIn('toast = "Password updated"', password_snippet)
+
+    def test_profile_uses_credential_dialogs_and_local_open_is_explicit(self):
+        self.assertIn("private fun AccountCredentialsDialog(", self.profile)
+        for marker in (
+            'title = "Edit Email"',
+            'title = "Change Password"',
+            '"Current password"',
+            'secondPassword = true',
+            'firstPassword = true',
+            "onUpdateEmail(email, currentPassword)",
+            "onUpdatePassword(currentPassword, newPassword)",
+        ):
+            self.assertIn(marker, self.profile)
+        account_start = self.profile.index('"account" -> {')
+        account_snippet = self.profile[account_start:account_start + 2600]
+        self.assertIn("state.accountMode", account_snippet)
+        self.assertIn("onClick = if (canManageAccount) onEditEmail else null", account_snippet)
+        self.assertIn("onClick = if (canManageAccount) onEditPassword else null", account_snippet)
+        self.assertIn("Sign in with an account to change your email or password.", account_snippet)
+        self.assertIn("onCycleAvatar", account_snippet)
+        self.assertGreaterEqual(self.vm.count("accountMode = true"), 2)
+        self.assertIn("accountMode = false", self.vm)
+
+
 class AndroidTranslationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -239,6 +289,14 @@ class AndroidTranslationTests(unittest.TestCase):
             ("Execution sandbox", "بيئة التنفيذ"),
             ("Auto (Docker)", "تلقائي (Docker)"),
             ("Local", "محلي"),
+            ("Tap to change profile color", "اضغط لتغيير لون الملف الشخصي"),
+            ("Current password", "كلمة المرور الحالية"),
+            ("New password (at least 6 characters)", "كلمة مرور جديدة (6 أحرف على الأقل)"),
+            ("Current password is required", "كلمة المرور الحالية مطلوبة"),
+            ("Email updated", "تم تحديث البريد الإلكتروني"),
+            ("Password updated", "تم تحديث كلمة المرور"),
+            ("Could not update account", "تعذّر تحديث الحساب"),
+            ("Sign in with an account to change your email or password.", "سجّل الدخول بحساب لتغيير البريد الإلكتروني أو كلمة المرور."),
         ):
             self.assertIn(f'"{english}" to "{arabic}"', self.theme)
 

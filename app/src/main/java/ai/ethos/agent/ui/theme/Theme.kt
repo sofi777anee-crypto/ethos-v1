@@ -86,6 +86,14 @@ val LocalEthosLanguage = staticCompositionLocalOf { "English" }
 
 private val arabicUiStrings = mapOf(
     "Tap to change profile picture" to "غيّر لون الملف الشخصي من الزر أدناه",
+    "Tap to change profile color" to "اضغط لتغيير لون الملف الشخصي",
+    "Current password" to "كلمة المرور الحالية",
+    "Current password is required" to "كلمة المرور الحالية مطلوبة",
+    "Email updated" to "تم تحديث البريد الإلكتروني",
+    "Password updated" to "تم تحديث كلمة المرور",
+    "Could not update account" to "تعذّر تحديث الحساب",
+    "Sign in with an account to change your email or password." to "سجّل الدخول بحساب لتغيير البريد الإلكتروني أو كلمة المرور.",
+    "Email is required" to "البريد الإلكتروني مطلوب",
     "Saved browser cookies" to "ملفات تعريف الارتباط المحفوظة",
     "Edit Name" to "تعديل الاسم",
     "Edit Email" to "تعديل البريد الإلكتروني",

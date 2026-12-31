@@ -103,8 +103,10 @@
 
 | الصفحة/الإجراء | الحالة | ملاحظة |
 |---|---|---|
-| Account: name/email/avatar | UI_ONLY (metadata) | لا يحدّث حساب الدخول الحقيقي في الموقع |
-| Sign-in & security | UI_ONLY | Toast فقط |
+| Account: name/avatar | REAL (metadata) | يُخزَّن ويُزامَن عبر `/api/profile/state`؛ الصورة لون ملف شخصي |
+| Account: email | REAL | `/api/account/update` مع كلمة المرور الحالية، تحقق من الصيغة والتفرّد، ومزامنة `preferences.email`؛ local_open يوضّح أنه يتطلب حساباً |
+| Account: password | REAL | `/api/account/update` يتحقق من كلمة المرور الحالية وطول 6 أحرف على الأقل؛ local_open معطّل بتوضيح |
+| Sign-in & security | REAL | يفتح تغيير كلمة المرور |
 | Logout / Delete Account | REAL | `/api/account/logout`, `/api/account/delete` |
 | Language / Appearance | REAL | حفظ + ترجمة/ثيم |
 | Voice input dictionary | REAL (عميل) | يصحّح نص Web Speech فقط |
@@ -220,10 +222,10 @@
 | Wallet: Payment & Budget row | UI_ONLY | `onClick = {}` بلا أي إجراء |
 | Wallet: Budget limit dialog | REAL | يحفظ ويتحقق من `res.ok`؛ الخادم يفرض الميزانية |
 | Wallet: cost/tokens/calls | REAL قراءة | `/api/wallet` |
-| Account: profile picture | UI_ONLY | غير قابل للنقر |
+| Account: profile color | REAL | النقر على الصورة أو الزر يغيّر اللون؛ لا رفع صورة (التسمية صريحة) |
 | Account: color / name | REAL | `/api/profile/state`, `/api/account/update` |
-| Account: email | PARTIAL | metadata فقط؛ لا يغيّر بريد الدخول في local_open |
-| Account: password | PARTIAL | `/api/account/update`؛ في local_open لا يغيّر شيئاً وبدون تحقق من الحالية |
+| Account: email | REAL | `/api/account/update` مع كلمة المرور الحالية وتحقق الصيغة/التفرّد؛ local_open معطّل بتوضيح |
+| Account: password | REAL | التحقق من كلمة المرور الحالية + 6 أحرف على الأقل؛ local_open معطّل بتوضيح |
 | Delete Account | REAL | `/api/account/delete` |
 | Language | PARTIAL | جزء من النصوص فقط مترجم |
 | Appearance | REAL | يُحفظ ويُزامَن |
@@ -260,7 +262,6 @@
 - Sharing/Collaborate — روابط عامة قراءة فقط؛ لا صلاحيات تعاون.
 - Admin plan changes — منفصلة عن حصص الحسابات الحقيقية.
 - My computer للجهاز المحلي في التطبيق — Cloud Computers حقيقية؛ الاقتران بسطح المكتب غير متاح.
-- Account email/password edits في الموقع — metadata/Toast.
 - Mobile builder / hosted apps / games / video timelines — backends غير متاحة من واجهة مباشرة.
 
 ### ترتيب إصلاح مقترح (أولوية)
@@ -272,7 +273,7 @@
 6. Share/Collaborate: إما تنفيذ روابط عامة/صلاحيات حقيقية أو إخفاء الأزرار.
 7. ~~التطبيق: إزالة "قريباً" أو ربط الاختصارات الحقيقية؛ ربط Email/Phone/My computer/Connectors بنماذج حقيقية؛ إصلاح `selectModel` provider.~~ (تم)
 8. ~~Cron: تطبيق خيارات المشروع/الوكيل/sandbox/skip-confirm.~~ (تم)
-9. Account: تحديث البريد/كلمة المرور فعلياً مع تحقق، أو تحويلها لإعدادات بروفايل فقط بتسمية واضحة.
+9. ~~Account: تحديث البريد/كلمة المرور فعلياً مع تحقق، أو تحويلها لإعدادات بروفايل فقط بتسمية واضحة.~~ (تم)
 10. Admin/Billing: ربط الخطط بحصص الحسابات الحقيقية أو توضيح أنها Portal إداري محلي.
 
 ---
