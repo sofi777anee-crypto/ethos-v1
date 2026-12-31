@@ -1,0 +1,261 @@
+import json
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SERVER_DIR = ROOT / "server" / "ethos"
+
+
+class ProjectWorkspaceServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        assert (SERVER_DIR / "main.py").is_file()
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.data_root = Path(self.temp_dir.name) / "ethos-data"
+        self.process = None
+        self.port = self._free_port()
+        self._start_server()
+        status, reset = self._request("POST", "/api/sessions/reset", {})
+        self.assertEqual(status, 200, reset)
+        self.session_id = reset["session_id"]
+
+    def tearDown(self):
+        self._stop_server()
+        self.temp_dir.cleanup()
+
+    @staticmethod
+    def _free_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    def _start_server(self):
+        self.process = subprocess.Popen(
+            [
+                sys.executable, "main.py",
+                "--serve", "--no-docker",
+                "--provider", "mock", "--model", "mock",
+                "--host", "127.0.0.1", "--port", str(self.port),
+                "--profile", "mobile",
+                "--data-root", str(self.data_root),
+            ],
+            cwd=str(SERVER_DIR),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 20.0
+        last_error = None
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise AssertionError(
+                    "Server exited before becoming ready: "
+                    + (self.process.stderr.read() if self.process.stderr else "")
+                )
+            try:
+                status, _ = self._request("GET", "/healthz", timeout=1.0)
+                if status == 200:
+                    return
+            except Exception as exc:  # noqa: BLE001 - connection refused while starting
+                last_error = exc
+            time.sleep(0.1)
+        raise AssertionError(f"Server did not start in time: {last_error}")
+
+    def _stop_server(self):
+        if self.process is None:
+            return
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+        if self.process.stderr:
+            self.process.stderr.close()
+        self.process = None
+
+    def _request(self, method, path, payload=None, headers=None, timeout=5.0):
+        data = None
+        request_headers = dict(headers or {})
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            request_headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=data,
+            headers=request_headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                body = response.read().decode("utf-8")
+                return response.status, json.loads(body) if body else {}
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read().decode("utf-8")
+            finally:
+                exc.close()
+            return exc.code, json.loads(body) if body else {}
+
+    def _create_project(self, name="Alpha", instructions="", assign=True):
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "create", "name": name, "instructions": instructions, "assign_current": assign},
+        )
+        self.assertEqual(status, 200, data)
+        return data["project"]
+
+    def _new_session(self):
+        status, data = self._request("POST", "/api/sessions/reset", {})
+        self.assertEqual(status, 200, data)
+        return data["session_id"]
+
+    def test_list_returns_ok_and_project_assignments(self):
+        project = self._create_project("Alpha", "Use tests")
+        status, data = self._request("GET", "/api/projects")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["projects"][0]["id"], project["id"])
+        self.assertEqual(data["projects"][0]["instructions"], "Use tests")
+        self.assertEqual(data["session_projects"][self.session_id], project["id"])
+        self.assertEqual(data["active_project_id"], project["id"])
+
+    def test_create_is_idempotent_by_name(self):
+        first = self._create_project("Alpha")
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "create", "name": " Alpha ", "assign_current": False},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["project"]["id"], first["id"])
+        status, listing = self._request("GET", "/api/projects")
+        self.assertEqual(len(listing["projects"]), 1)
+
+    def test_update_renames_project_and_refreshes_linked_task_metadata(self):
+        status, chat = self._request("POST", "/api/chat", {"message": "hello"})
+        self.assertEqual(status, 200, chat)
+        project = self._create_project("Alpha", "old")
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "update", "project_id": project["id"], "name": "Beta", "instructions": "new"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["project"]["name"], "Beta")
+        self.assertEqual(data["project"]["instructions"], "new")
+        status, meta = self._request("GET", "/api/session/meta")
+        self.assertEqual(status, 200, meta)
+        self.assertEqual(meta["project_name"], "Beta")
+        status, sessions = self._request("GET", "/api/sessions")
+        linked = next(s for s in sessions["sessions"] if s["session_id"] == self.session_id)
+        self.assertEqual(linked["project_name"], "Beta")
+
+    def test_update_rejects_unknown_project_and_duplicate_name(self):
+        alpha = self._create_project("Alpha")
+        self._create_project("Beta", assign=False)
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "update", "project_id": "missing", "instructions": "x"},
+        )
+        self.assertEqual(status, 404, data)
+        self.assertFalse(data["ok"])
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "update", "project_id": alpha["id"], "name": "Beta"},
+        )
+        self.assertEqual(status, 400, data)
+        self.assertFalse(data["ok"])
+
+    def test_assign_empty_unassigns_and_clears_task_metadata(self):
+        project = self._create_project("Alpha")
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "assign", "project_id": ""},
+        )
+        self.assertEqual(status, 200, data)
+        status, listing = self._request("GET", "/api/projects")
+        self.assertNotIn(self.session_id, listing["session_projects"])
+        self.assertEqual(listing["active_project_id"], "")
+        status, meta = self._request("GET", "/api/session/meta")
+        self.assertEqual(meta["project_name"], "")
+
+    def test_assign_unknown_project_is_rejected(self):
+        self._create_project("Alpha")
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "assign", "project_id": "missing"},
+        )
+        self.assertEqual(status, 404, data)
+        self.assertFalse(data["ok"])
+
+    def test_delete_cleans_mappings_task_metadata_and_memory(self):
+        project = self._create_project("Alpha")
+        pid = project["id"]
+        status, data = self._request(
+            "POST", f"/api/projects/{pid}/memory",
+            {"action": "learn", "category": "fact", "content": "Alpha uses PostgreSQL"},
+        )
+        self.assertEqual(status, 200, data)
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "delete", "project_id": pid},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        status, listing = self._request("GET", "/api/projects")
+        self.assertEqual(listing["projects"], [])
+        self.assertNotIn(self.session_id, listing["session_projects"])
+        status, meta = self._request("GET", "/api/session/meta")
+        self.assertEqual(meta["project_name"], "")
+        status, memory = self._request("GET", f"/api/projects/{pid}/memory")
+        self.assertEqual(status, 200, memory)
+        self.assertEqual(memory["items"], [])
+
+    def test_delete_unknown_project_is_rejected(self):
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "delete", "project_id": "missing"},
+        )
+        self.assertEqual(status, 404, data)
+        self.assertFalse(data["ok"])
+
+    def test_project_memory_learn_list_and_clear(self):
+        project = self._create_project("Alpha")
+        pid = project["id"]
+        status, data = self._request(
+            "POST", f"/api/projects/{pid}/memory",
+            {"action": "learn", "category": "fact", "content": "Alpha uses PostgreSQL"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["item"]["content"])
+        status, memory = self._request("GET", f"/api/projects/{pid}/memory")
+        self.assertEqual(status, 200, memory)
+        self.assertEqual(len(memory["items"]), 1)
+        self.assertEqual(memory["items"][0]["content"], "Alpha uses PostgreSQL")
+        status, data = self._request("POST", f"/api/projects/{pid}/memory", {"action": "clear"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["items"], [])
+        status, memory = self._request("GET", f"/api/projects/{pid}/memory")
+        self.assertEqual(memory["items"], [])
+
+    def test_project_memory_rejects_empty_content(self):
+        project = self._create_project("Alpha")
+        pid = project["id"]
+        status, data = self._request(
+            "POST", f"/api/projects/{pid}/memory",
+            {"action": "learn", "content": ""},
+        )
+        self.assertEqual(status, 400, data)
+
+
+if __name__ == "__main__":
+    unittest.main()

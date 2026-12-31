@@ -1206,7 +1206,7 @@ def create_http_server(
                     projs = pstate.get("projects", [])
                     smap = pstate.get("session_projects", {})
                     active_id = smap.get(target_agent.session_id, "")
-                self._send_json(200, {"projects": projs, "session_projects": smap, "active_project_id": active_id})
+                self._send_json(200, {"ok": True, "projects": projs, "session_projects": smap, "active_project_id": active_id})
                 return
             if self.path == "/api/subagents":
                 with target_lock:
@@ -2870,6 +2870,9 @@ def create_http_server(
                                 target_agent.project_memory.clear(pid)
                                 self._send_json(200, {"ok": True, "project_id": pid, "items": []})
                                 return
+                            if not str(body.get("content") or "").strip():
+                                self._send_json(400, {"ok": False, "error": "Memory content is required"})
+                                return
                             item = target_agent.project_memory.learn(
                                 project_id=pid,
                                 category=str(body.get("category") or "fact"),
@@ -2891,33 +2894,98 @@ def create_http_server(
                         if not pname:
                             self._send_json(400, {"ok": False, "error": "Project name is required"})
                             return
-                        pid = f"proj_{int(time.time() * 1000)}"
-                        entry = {
-                            "id": pid,
-                            "name": pname,
-                            "instructions": str(body.get("instructions") or "").strip(),
-                            "created_at": time.strftime("%Y-%m-%d %H:%M"),
-                        }
-                        projs.append(entry)
+                        entry = next(
+                            (p for p in projs if str(p.get("name") or "").strip().lower() == pname.lower()),
+                            None,
+                        )
+                        if entry is None:
+                            entry = {
+                                "id": f"proj_{int(time.time() * 1000)}",
+                                "name": pname,
+                                "instructions": str(body.get("instructions") or "").strip(),
+                                "created_at": time.strftime("%Y-%m-%d %H:%M"),
+                            }
+                            projs.append(entry)
                         if body.get("assign_current", True):
-                            smap[target_agent.session_id] = pid
-                            target_agent.session_store.update_session_meta(target_agent.session_id, project_name=pname)
+                            smap[target_agent.session_id] = entry["id"]
+                            target_agent.session_store.update_session_meta(
+                                target_agent.session_id, project_name=entry["name"]
+                            )
+                        _save_profile_state(target_agent.config.profile_dir, pstate)
+                        self._send_json(200, {"ok": True, "project": entry})
+                        return
+                    elif action == "update":
+                        pid = str(body.get("project_id") or "")
+                        entry = next((p for p in projs if p.get("id") == pid), None)
+                        if entry is None:
+                            self._send_json(404, {"ok": False, "error": "Project not found"})
+                            return
+                        old_name = str(entry.get("name") or "")
+                        if "name" in body:
+                            new_name = str(body.get("name") or "").strip()
+                            if not new_name:
+                                self._send_json(400, {"ok": False, "error": "Project name is required"})
+                                return
+                            duplicate = any(
+                                p.get("id") != pid
+                                and str(p.get("name") or "").strip().lower() == new_name.lower()
+                                for p in projs
+                            )
+                            if duplicate:
+                                self._send_json(400, {"ok": False, "error": "A project with this name already exists"})
+                                return
+                            entry["name"] = new_name
+                        if "instructions" in body:
+                            entry["instructions"] = str(body.get("instructions") or "").strip()
+                        if entry.get("name") != old_name:
+                            linked = {sid for sid, mapped in smap.items() if mapped == pid}
+                            for row in target_agent.session_store.list_sessions(include_archived=True):
+                                sid = str(row.get("session_id") or "")
+                                if str(row.get("project_name") or "") == old_name:
+                                    linked.add(sid)
+                            for sid in linked:
+                                target_agent.session_store.update_session_meta(
+                                    sid, project_name=str(entry.get("name") or "")
+                                )
                         _save_profile_state(target_agent.config.profile_dir, pstate)
                         self._send_json(200, {"ok": True, "project": entry})
                         return
                     elif action == "assign":
                         pid = str(body.get("project_id") or "")
                         sid = str(body.get("target_session_id") or target_agent.session_id)
-                        smap[sid] = pid
-                        pname = next((p.get("name", "") for p in projs if p.get("id") == pid), "")
-                        if pname:
+                        if pid:
+                            pname = next((str(p.get("name") or "") for p in projs if p.get("id") == pid), "")
+                            if not pname:
+                                self._send_json(404, {"ok": False, "error": "Project not found"})
+                                return
+                            smap[sid] = pid
                             target_agent.session_store.update_session_meta(sid, project_name=pname)
+                        else:
+                            smap.pop(sid, None)
+                            target_agent.session_store.update_session_meta(sid, project_name="")
                         _save_profile_state(target_agent.config.profile_dir, pstate)
-                        self._send_json(200, {"ok": True, "project_id": pid})
+                        self._send_json(200, {"ok": True, "project_id": pid, "project_name": pname if pid else ""})
                         return
                     elif action == "delete":
                         pid = str(body.get("project_id") or "")
+                        entry = next((p for p in projs if p.get("id") == pid), None)
+                        if entry is None:
+                            self._send_json(404, {"ok": False, "error": "Project not found"})
+                            return
+                        old_name = str(entry.get("name") or "")
                         pstate["projects"] = [p for p in projs if p.get("id") != pid]
+                        unlinked = {sid for sid, mapped in list(smap.items()) if mapped == pid}
+                        for sid in unlinked:
+                            smap.pop(sid, None)
+                            target_agent.session_store.update_session_meta(sid, project_name="")
+                        for row in target_agent.session_store.list_sessions(include_archived=True):
+                            sid = str(row.get("session_id") or "")
+                            if sid not in unlinked and old_name and str(row.get("project_name") or "") == old_name:
+                                target_agent.session_store.update_session_meta(sid, project_name="")
+                        try:
+                            target_agent.project_memory.clear(pid)
+                        except Exception:
+                            pass
                         _save_profile_state(target_agent.config.profile_dir, pstate)
                         self._send_json(200, {"ok": True})
                         return
