@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import threading
 import time
-from typing import Deque, Dict, Iterable, Optional, Set, Tuple
+from typing import Any, Deque, Dict, Iterable, Optional, Set, Tuple
 
 from .accounts import AccountManager
 from .backends import LocalLinuxBackend, ProotConversationBackend, create_execution_backend
@@ -126,6 +126,63 @@ class TenantManager:
                 )
                 self._locks[tid] = threading.Lock()
             return self._agents[tid], self._locks[tid]
+
+    def find_public_session(self, token: str) -> Optional[Dict[str, Any]]:
+        """Resolve a public share token across all tenants to a read-only snapshot."""
+        with self._registry_lock:
+            agents = list(self._agents.values())
+        for agent in agents:
+            try:
+                found = agent.session_store.find_public_session(token)
+            except Exception:
+                found = None
+            if not found:
+                continue
+            sid = str(found.get("session_id") or "")
+            rows = agent.session_store.get_session_messages(sid)
+            messages = [
+                {
+                    "role": str(row.get("role") or ""),
+                    "content": str(row.get("content") or ""),
+                    "timestamp": str(row.get("timestamp") or ""),
+                }
+                for row in rows
+                if row.get("role") in ("user", "assistant")
+            ]
+            return {
+                "session_id": sid,
+                "title": str(found.get("title") or "Shared conversation"),
+                "created_at": str(found.get("created_at") or ""),
+                "messages": messages,
+            }
+        return None
+
+    def tenant_usage_summary(self, tenant_id: str) -> Dict[str, float]:
+        """Aggregate telemetry cost/tokens/calls across all agents of one tenant."""
+        tid = self._sanitize_tenant_id(tenant_id)
+        with self._registry_lock:
+            agents = []
+            base = self._agents.get(tid)
+            if base is not None:
+                agents.append(base)
+            agents.extend(
+                agent for (t, _sid), agent in self._conversation_agents.items() if t == tid
+            )
+        summary: Dict[str, float] = {
+            "estimated_cost_usd": 0.0,
+            "total_tokens": 0,
+            "llm_calls": 0,
+        }
+        for agent in agents:
+            try:
+                data = agent.telemetry.summary()
+            except Exception:
+                continue
+            summary["estimated_cost_usd"] += float(data.get("estimated_cost_usd", 0.0) or 0.0)
+            summary["total_tokens"] += int(data.get("total_tokens", 0) or 0)
+            summary["llm_calls"] += int(data.get("llm_calls", 0) or 0)
+        summary["estimated_cost_usd"] = round(summary["estimated_cost_usd"], 6)
+        return summary
 
     def get_conversation_agent(
         self, tenant_id: str, session_id: str, create_isolated: bool = False

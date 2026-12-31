@@ -110,6 +110,7 @@ data class EthosUiState(
     val dataControls: JsonObject? = null,
     val evalData: JsonObject? = null,
     val walletData: JsonObject? = null,
+    val cloudComputers: CloudComputerState = CloudComputerState(),
     val browserData: JsonObject? = null,
     val knowledgeSearchResults: List<JsonObject> = emptyList(),
     val cronJobs: List<JsonObject> = emptyList(),
@@ -770,6 +771,17 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     "wallet" -> {
                         val data = api.wallet()
                         _uiState.update { it.copy(walletData = data, subLoading = false) }
+                    }
+                    "my-computer" -> {
+                        val profile = runCatching { api.profileState() }.getOrNull()
+                        val sandboxes = api.sandboxes()
+                        if (profile != null) applyProfile(profile, _uiState.value.usage, null)
+                        _uiState.update {
+                            it.copy(
+                                cloudComputers = CloudComputerModel.parse(sandboxes),
+                                subLoading = false,
+                            )
+                        }
                     }
                     "cloud-browser" -> {
                         val data = api.browserCookies()
@@ -2073,6 +2085,51 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(dataControls = data, subLoading = false, toast = "Updated") }
             } catch (e: Exception) {
                 _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Action failed") }
+            }
+        }
+    }
+
+    fun provisionCloudComputer() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val res = api.manageSandbox("provision")
+                if (res.bool("ok") == false) {
+                    throw IllegalStateException(res.str("error").ifBlank { "Could not provision cloud computer" })
+                }
+                val sandboxes = api.sandboxes()
+                _uiState.update {
+                    it.copy(
+                        cloudComputers = CloudComputerModel.parse(sandboxes),
+                        subLoading = false,
+                        toast = "Cloud computer ready (${res.str("mode").ifBlank { "sandbox" }})",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not provision cloud computer")
+                }
+            }
+        }
+    }
+
+    fun destroyCloudComputer() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val res = api.manageSandbox("destroy")
+                val sandboxes = api.sandboxes()
+                _uiState.update {
+                    it.copy(
+                        cloudComputers = CloudComputerModel.parse(sandboxes),
+                        subLoading = false,
+                        toast = if (res.bool("destroyed") == true) "Cloud computer removed" else "No cloud computer to remove",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not destroy cloud computer")
+                }
             }
         }
     }
