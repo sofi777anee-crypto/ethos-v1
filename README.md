@@ -52,4 +52,6 @@ Local build (requires JDK 17 + Android SDK platform 35):
 See the architecture document for implementation boundaries and setup details.
 
 See [docs/android-architecture.md](docs/android-architecture.md) for the
-client/server contract and current implementation boundary.
+client/server contract and current implementation boundary, and
+[docs/security.md](docs/security.md) for the security controls and their
+regression tests.

@@ -2143,7 +2143,7 @@ def create_default_registry(
                     new_content=new_content,
                     reason=reason,
                     test_command=test_command,
-                    run_eval=None if run_eval else False,
+                    run_eval=None,  # eval gate is mandatory whenever a suite exists
                 ),
                 ensure_ascii=False,
             )

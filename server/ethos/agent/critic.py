@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from .delivery_gate import verify_paths
 from .memory import Message
 from .planner import TaskPlanner
+from .security import validate_verification_command
 
 
 class CriticVerifier:
@@ -66,13 +67,22 @@ class CriticVerifier:
             cmd_to_run = "python3 -m unittest discover -s tests"
 
         if cmd_to_run:
-            if backend is not None:
+            check = validate_verification_command(cmd_to_run, workspace_dir=self.workspace_dir)
+            if not check.get("allowed"):
+                command_result = {
+                    "returncode": 126,
+                    "stdout": "",
+                    "stderr": check.get("reason") or "unsafe verification command",
+                    "error": check.get("reason") or "unsafe verification command",
+                    "blocked": True,
+                }
+            elif backend is not None:
                 command_result = backend.execute(cmd_to_run)
             else:
                 import subprocess
                 proc = subprocess.run(
-                    cmd_to_run,
-                    shell=True,
+                    check["argv"],
+                    shell=False,
                     cwd=str(self.workspace_dir),
                     capture_output=True,
                     text=True,

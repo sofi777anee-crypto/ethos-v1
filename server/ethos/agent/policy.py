@@ -41,7 +41,7 @@ _PATH_ARG_KEYS = (
     "target_path", "filename", "output_path", "dir", "folder",
 )
 _URL_ARG_KEYS = ("url", "repo_url", "endpoint", "webhook", "base_url", "api_url")
-_COMMAND_ARG_KEYS = ("command", "test_command")
+_COMMAND_ARG_KEYS = ("command", "test_command", "verify_command")
 _NETWORK_TOOLS = frozenset({
     "browse_url", "web_search", "deep_research", "http_api_request", "git_clone",
     "crawl_markdown", "youtube_get_transcript", "google_gmail_list", "google_gmail_send",
@@ -309,13 +309,21 @@ class ToolPolicy:
                 }
 
         # 5) Command / code security classification.
-        from .security import SecurityGuard  # lazy import to avoid a circular dependency
+        from .security import SecurityGuard, validate_verification_command  # lazy import to avoid a circular dependency
         guard = SecurityGuard()
         confirm_reason = ""
         for key in _COMMAND_ARG_KEYS:
             cmd = str(args.get(key) or "")
             if not cmd.strip():
                 continue
+            if key in ("verify_command", "test_command"):
+                check = validate_verification_command(cmd, workspace_dir=workspace_dir)
+                if not check.get("allowed"):
+                    return {
+                        "allowed": False, "requires_confirmation": False,
+                        "code": check.get("code") or "command_blocked:unsafe_verification_command",
+                        "reason": check.get("reason") or "أمر التحقق غير مسموح.",
+                    }
             decision = guard.check_command(cmd)
             if not decision["allowed"]:
                 return {

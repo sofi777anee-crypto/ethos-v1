@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 from typing import Any, Callable, Dict, List, Optional
 
+from .security import validate_verification_command
+
 
 _PROTECTED_PREFIXES = (
     ".git", "data/", "workspace/", ".eval_results/", "server/eval_baselines/",
@@ -105,7 +107,8 @@ class SelfImprover:
         if (root / "tests").is_dir() and any((root / "tests").glob("test_*.py")):
             return "python3 -m unittest discover -s tests -v"
         if (root / "server" / "tests").is_dir() and any((root / "server" / "tests").glob("test_*.py")):
-            return "PYTHONPATH=server/ethos python3 -W error::ResourceWarning -m unittest discover -s server/tests"
+            # PYTHONPATH is provided by _support_env(); no shell env prefix is needed.
+            return "python3 -W error::ResourceWarning -m unittest discover -s server/tests"
         if any(root.glob("test_*.py")):
             return "python3 -m unittest discover -v"
         return ""
@@ -222,9 +225,16 @@ class SelfImprover:
     def _run_tests(self, root: Path, command: str, *, timeout: int = 360) -> Dict[str, Any]:
         if not command:
             return {"ran": False, "passed": None, "command": "", "reason": "no_tests_detected"}
+        check = validate_verification_command(command, workspace_dir=root)
+        if not check.get("allowed"):
+            return {
+                "ran": True, "passed": False, "command": command, "returncode": 126,
+                "stdout": "", "stderr": check.get("reason") or "unsafe test command",
+                "reason": "unsafe_test_command",
+            }
         try:
             proc = subprocess.run(
-                command, shell=True, cwd=str(root), env=self._support_env(root),
+                check["argv"], shell=False, cwd=str(root), env=self._support_env(root),
                 capture_output=True, text=True, timeout=timeout,
             )
         except subprocess.TimeoutExpired:
@@ -323,6 +333,19 @@ class SelfImprover:
 
             # 2) Repository tests in staging (must pass when tests exist).
             test_cmd = (test_command or "").strip() or self._detect_test_command(staging)
+            if test_cmd:
+                check = validate_verification_command(test_cmd, workspace_dir=staging)
+                if not check.get("allowed"):
+                    report = {
+                        "status": "rejected", "stage": "policy", "file": rel_str,
+                        "tests_passed": False, "tests": {"ran": False, "reason": "unsafe_test_command"},
+                        "eval": {"ran": False, "reason": "skipped_after_policy_rejection"},
+                        "error": check.get("reason") or "unsafe test command",
+                        "reason": reason, "rolled_back": False, "previous_version_intact": True,
+                        "timestamp": _iso_now(),
+                    }
+                    report["report_path"] = self._save_report(rel_str, report)
+                    return report
             tests = self._run_tests(staging, test_cmd, timeout=min(timeout, 360))
             tests_passed = bool(tests.get("passed")) if tests.get("ran") else None
             if tests.get("ran") and not tests_passed:
@@ -337,8 +360,10 @@ class SelfImprover:
                 return report
 
             # 3) Mandatory eval suite in staging when configured/available.
+            # Callers (including the self_improve_apply tool) cannot disable the
+            # eval regression gate by passing run_eval=False when a suite exists.
             has_eval = self.eval_runner is not None or self._project_has_eval_suite(staging)
-            eval_required = bool(has_eval) if run_eval is None else bool(run_eval)
+            eval_required = bool(has_eval)
             ev: Dict[str, Any] = {"ran": False, "available": has_eval, "reason": "eval_not_requested"}
             eval_ok = True
             if eval_required:

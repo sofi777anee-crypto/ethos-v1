@@ -26,16 +26,22 @@ temporary directory so preview state does not mix with the repository.
 
 ## Server modes
 
-- **Remote:** use the configured server URL. HTTPS is recommended; HTTP is
-  accepted for loopback and private-network development endpoints.
+- **Remote:** use the configured server URL. Remote servers must use HTTPS
+  (including bare hostnames, which are normalized to `https://`). Cleartext
+  HTTP is only accepted for loopback hosts and the Android emulator alias
+  (`localhost`, `127.0.0.1`, `::1`, `10.0.2.2`); the network security config
+  enforces the same rule at the platform level. URLs with embedded credentials
+  and unsupported schemes are rejected.
 - **Local:** the app starts an ARM64 PRoot foreground service and uses
   `http://127.0.0.1:18180`. On first start it downloads the official Ubuntu 24.04.5
   ARM64 base archive, verifies its SHA-256, extracts it into app-private storage,
   installs Python with Ubuntu's package manager, and unpacks the server source.
   The rootfs and agent workspace remain in app-private storage.
 
-The local provider key is encrypted with an Android Keystore AES-GCM key and is
-passed to the Python server only through the local service process environment.
+The local provider key is encrypted with an Android Keystore AES-GCM key; the
+runtime service reads it from that store and passes it to the Python server only
+through the local service process environment, never through Intent extras.
+Archive extraction rejects path traversal and symlinks that escape the rootfs.
 The remote-server path remains available independently.
 
 ## API client

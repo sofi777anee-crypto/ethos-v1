@@ -1,4 +1,54 @@
-ADMIN_PORTAL_HTML = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"/><title>Ethos Admin, Quotas & Billing Portal</title>\n<style>\n  body{margin:0;font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;padding:24px}\n  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}\n  .card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px}\n  button,select{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}\n  select{background:#1e293b;border:1px solid #334155}\n</style>\n</head>\n<body>\n  <h2>Ethos Admin, Quotas &amp; Billing Portal</h2>\n  <div class="grid" id="metrics"></div>\n  <div class="card">\n    <h3>Plan &amp; Quota Control</h3>\n    <select id="planSel"><option value="free">Free ($0/mo)</option><option value="pro">Pro ($29/mo)</option><option value="enterprise">Enterprise ($199/mo)</option></select>\n    <button onclick="upgrade()">Apply Plan</button>\n    <pre id="out" style="font-size:12px;color:#94a3b8;margin-top:12px"></pre>\n  </div>\n  <script>\n    async function load(){\n      const resp = await fetch(\'/api/admin/overview\',{credentials:\'same-origin\'}); if(resp.status===401){ const em=prompt(\'Admin login email:\'); const pw=prompt(\'Password:\'); if(em&&pw){ await fetch(\'/api/auth/login\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},credentials:\'same-origin\',body:JSON.stringify({email:em,password:pw})}); return load(); } return; } const r = await resp.json();\n      const res = r.overview.resources;\n      document.getElementById(\'metrics\').innerHTML = Object.entries(res).map(([k,v])=>`<div class="card"><div style="color:#94a3b8;font-size:12px">${k}</div><div style="font-size:24px;font-weight:700">${v}</div></div>`).join(\'\');\n      document.getElementById(\'out\').textContent = JSON.stringify(r.default_billing, null, 2);\n    }\n    async function upgrade(){\n      const plan = document.getElementById(\'planSel\').value;\n      await fetch(\'/api/admin/billing\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({action:\'set_plan\',account_id:\'default\',plan})});\n      load();\n    }\n    load();\n  </script>\n</body>\n</html>'
+ADMIN_PORTAL_HTML = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"/><title>Ethos Admin, Quotas & Billing Portal</title>
+<style>
+  body{margin:0;font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;padding:24px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}
+  .card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px}
+  button,select{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+  select{background:#1e293b;border:1px solid #334155}
+</style>
+</head>
+<body>
+  <h2>Ethos Admin, Quotas &amp; Billing Portal</h2>
+  <div class="grid" id="metrics"></div>
+  <div class="card">
+    <h3>Plan &amp; Quota Control</h3>
+    <select id="planSel"><option value="free">Free ($0/mo)</option><option value="pro">Pro ($29/mo)</option><option value="enterprise">Enterprise ($199/mo)</option></select>
+    <button onclick="upgrade()">Apply Plan</button>
+    <pre id="out" style="font-size:12px;color:#94a3b8;margin-top:12px"></pre>
+  </div>
+  <script>
+    function adminToken(){
+      let token = sessionStorage.getItem('ethos_admin_token') || '';
+      if(!token){ token = prompt('Admin token:') || ''; if(token) sessionStorage.setItem('ethos_admin_token', token); }
+      return token;
+    }
+    async function load(){
+      const resp = await fetch('/api/admin/overview',{credentials:'same-origin',headers:{'X-Admin-Token':adminToken()}});
+      let r = {};
+      try { r = await resp.json(); } catch(_) {}
+      if(!resp.ok || !r.ok){ document.getElementById('out').textContent = r.error || 'Admin access required.'; return; }
+      const res = (r.overview && r.overview.resources) || {};
+      const box = document.getElementById('metrics');
+      box.textContent = '';
+      Object.entries(res).forEach(([k,v])=>{
+        const c = document.createElement('div'); c.className = 'card';
+        const t = document.createElement('div'); t.style.cssText = 'color:#94a3b8;font-size:12px'; t.textContent = k;
+        const n = document.createElement('div'); n.style.cssText = 'font-size:24px;font-weight:700'; n.textContent = String(v);
+        c.appendChild(t); c.appendChild(n); box.appendChild(c);
+      });
+      document.getElementById('out').textContent = JSON.stringify(r.default_billing, null, 2);
+    }
+    async function upgrade(){
+      const plan = document.getElementById('planSel').value;
+      await fetch('/api/admin/billing',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Token':adminToken()},body:JSON.stringify({action:'set_plan',account_id:'default',plan})});
+      load();
+    }
+    load();
+  </script>
+</body>
+</html>"""
 
 DESIGN_STUDIO_HTML = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8"/>\n<title>Ethos Design Canvas Studio</title>\n<style>\n  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#020617;color:#e2e8f0;display:flex;height:100vh}\n  aside{width:270px;background:#0f172a;border-right:1px solid #1e293b;padding:16px;display:flex;flex-direction:column;gap:10px}\n  main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;overflow:auto}\n  button,input,select{background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:8px 10px;font-size:13px}\n  button{cursor:pointer;background:#2563eb;border-color:#3b82f6;font-weight:600}\n  button.sec{background:#1e293b;border-color:#334155}\n  #stage{border:1px solid #334155;border-radius:12px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.5)}\n</style>\n</head>\n<body>\n<aside>\n  <h2 style="margin:0 0 6px;font-size:16px">Design Canvas Studio</h2>\n  <select id="selCanvas" onchange="loadCanvas(this.value)"></select>\n  <button onclick="newCanvas()">+ New Board</button>\n  <hr style="border-color:#1e293b;width:100%">\n  <input id="elText" placeholder="Element text" value="Ethos Card"/>\n  <button class="sec" onclick="addEl(\'card\')">+ Add Card</button>\n  <button class="sec" onclick="addEl(\'button\')">+ Add Button</button>\n  <button class="sec" onclick="addEl(\'circle\')">+ Add Circle</button>\n  <button class="sec" onclick="addEl(\'text\')">+ Add Text</button>\n  <button onclick="exportSvg()">Export SVG</button>\n  <div id="status" style="font-size:12px;color:#94a3b8"></div>\n</aside>\n<main><div id="stage"></div></main>\n<script>\nlet currentId = \'\';\nasync function refreshList(){\n  const resp = await fetch(\'/api/canvas\',{credentials:\'same-origin\'}); if(resp.status===401){ const em=prompt(\'Login email:\'); const pw=prompt(\'Password:\'); if(em&&pw){ await fetch(\'/api/auth/login\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},credentials:\'same-origin\',body:JSON.stringify({email:em,password:pw})}); return refreshList(); } return; } const r = await resp.json();\n  const sel = document.getElementById(\'selCanvas\');\n  sel.innerHTML = \'\';\n  (r.canvases||[]).forEach(c=>{\n    const o = document.createElement(\'option\');\n    o.value = c.canvas_id; o.textContent = c.name + \' (\'+c.canvas_id+\')\';\n    sel.appendChild(o);\n  });\n  if(!currentId && r.canvases && r.canvases.length){ currentId = r.canvases[0].canvas_id; }\n  if(currentId){ sel.value = currentId; loadCanvas(currentId); }\n}\nasync function loadCanvas(id){\n  currentId = id;\n  const r = await fetch(\'/api/canvas/\'+id).then(x=>x.json());\n  document.getElementById(\'stage\').innerHTML = r.svg || \'\';\n}\nasync function newCanvas(){\n  const name = prompt(\'Board name:\', \'Hero Banner\') || \'Hero Banner\';\n  const r = await fetch(\'/api/canvas\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({action:\'create\',name})}).then(x=>x.json());\n  currentId = r.canvas.canvas_id;\n  await refreshList();\n}\nasync function addEl(type){\n  if(!currentId) await newCanvas();\n  const text = document.getElementById(\'elText\').value || type;\n  const x = 60 + Math.floor(Math.random()*500), y = 60 + Math.floor(Math.random()*350);\n  await fetch(\'/api/canvas\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({action:\'add_element\',canvas_id:currentId,element:{type,x,y,w:240,h:type===\'button\'?48:110,text}})}).then(x=>x.json());\n  await loadCanvas(currentId);\n}\nasync function exportSvg(){\n  if(!currentId) return;\n  const r = await fetch(\'/api/canvas\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:JSON.stringify({action:\'export\',canvas_id:currentId,fmt:\'svg\'})}).then(x=>x.json());\n  document.getElementById(\'status\').textContent = \'Exported: \' + (r.export?.output_file || \'\');\n}\nrefreshList();\n</script>\n</body>\n</html>'
 
@@ -12,6 +62,7 @@ from .storage_db import CentralStorageDB
 from .slash_commands import SLASH_COMMANDS
 from .templates_hub import TaskTemplatesManager
 import gzip
+import hmac
 import ipaddress
 import json
 from .policy import redact_secrets
@@ -300,6 +351,16 @@ def create_http_server(
     rate_limiter = SlidingWindowRateLimiter(max_requests_per_minute=resolved_rl)
     storage_db = CentralStorageDB(agent.config.data_dir / "central_storage.db")
     cloud_sandbox = CloudSandboxManager(agent.config.data_dir)
+    allowed_origins = {
+        o.strip().lower().rstrip("/")
+        for o in (os.getenv("ETHOS_ALLOWED_ORIGINS") or "").split(",")
+        if o.strip()
+    }
+    hosted_content_headers = {
+        # Hosted apps/games are model-generated and must run in an opaque origin
+        # without access to the Ethos session cookie or same-origin APIs.
+        "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
+    }
 
     def _profile_state_for(agent_obj: GeneralAIAgent, uid: str) -> dict:
         account = None
@@ -354,7 +415,6 @@ def create_http_server(
                 self.send_header("Content-Encoding", "gzip")
                 self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("X-Content-Type-Options", "nosniff")
             if extra_headers:
                 for k, v in extra_headers.items():
@@ -364,13 +424,9 @@ def create_http_server(
 
         def _auth_response_payload(self, account: Dict[str, Any]) -> Dict[str, Any]:
             payload = dict(account)
-            origin = self.headers.get("Origin", "").strip()
-            request_host = self.headers.get("Host", "").strip().lower()
-            try:
-                same_origin = bool(origin and request_host and urllib.parse.urlparse(origin).netloc.lower() == request_host)
-            except Exception:
-                same_origin = False
-            if same_origin:
+            # Never leak the long-lived API key to browsers by default. Only an
+            # explicit non-browser opt-in header may request it in the JSON body.
+            if (self.headers.get("X-Request-API-Key") or "").strip() != "1":
                 payload.pop("api_key", None)
             return payload
 
@@ -402,6 +458,57 @@ def create_http_server(
             if not isinstance(data, dict):
                 raise ValueError("JSON body must be an object")
             return data
+
+        def _is_admin_request(self) -> bool:
+            expected = (os.getenv("ETHOS_ADMIN_TOKEN") or "").strip()
+            if not expected:
+                return False
+            candidates = [self.headers.get("X-Admin-Token", "").strip()]
+            auth_hdr = self.headers.get("Authorization", "")
+            if auth_hdr.lower().startswith("bearer "):
+                candidates.append(auth_hdr[7:].strip())
+            key_hdr = self.headers.get("X-API-Key", "").strip()
+            if key_hdr:
+                candidates.append(key_hdr)
+            return any(c and hmac.compare_digest(c, expected) for c in candidates)
+
+        def _host_is_loopback(self) -> bool:
+            raw_host = (self.headers.get("Host") or "").strip().lower()
+            if not raw_host:
+                return False
+            host = raw_host
+            try:
+                parsed = urllib.parse.urlparse(f"//{raw_host}")
+                host = (parsed.hostname or "").strip().lower().rstrip(".")
+            except Exception:
+                host = raw_host.split(":", 1)[0].strip().lower()
+            allowed_hosts = {
+                h.strip().lower()
+                for h in (os.getenv("ETHOS_ALLOWED_HOSTS") or "").split(",")
+                if h.strip()
+            }
+            if host in allowed_hosts or host == "localhost":
+                return True
+            try:
+                return ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                return False
+
+        def _origin_allowed(self) -> bool:
+            origin = (self.headers.get("Origin") or "").strip()
+            if not origin:
+                return True
+            if origin == "null":
+                return False
+            normalized = origin.lower().rstrip("/")
+            if normalized in allowed_origins:
+                return True
+            try:
+                parsed = urllib.parse.urlparse(origin)
+                req_host = (self.headers.get("Host") or "").strip().lower()
+                return bool(parsed.netloc) and parsed.netloc.lower() == req_host
+            except Exception:
+                return False
 
         def _extract_cookie_token(self) -> str:
             raw_cookie = self.headers.get("Cookie", "")
@@ -436,6 +543,12 @@ def create_http_server(
             return any(path == prefix or path.startswith(prefix + "/") or path == prefix for prefix in prefixes)
 
         def _authorize_and_resolve(self, explicit_session: str = "", enforce_rate_limit: bool = True) -> Optional[tuple[str, GeneralAIAgent, Any, str]]:
+            if self.path.startswith("/api/admin/"):
+                if not self._is_admin_request():
+                    self._send_json(403, {"error": "Admin access required."})
+                    return None
+                admin_agent, admin_lock = tenant_manager.get_agent_and_lock("default")
+                return "default", admin_agent, admin_lock, "admin"
             auth_hdr = self.headers.get("Authorization", "")
             key_hdr = self.headers.get("X-API-Key", "")
             if not auth_hdr and not key_hdr:
@@ -446,6 +559,9 @@ def create_http_server(
             ok, matched_key = tenant_manager.authenticate(auth_hdr, key_hdr)
             if not ok:
                 self._send_json(401, {"error": "Unauthorized: valid Bearer token or X-API-Key required."})
+                return None
+            if not matched_key and not self._host_is_loopback():
+                self._send_json(403, {"error": "Non-loopback Host header rejected in local_open mode."})
                 return None
 
             hdr_tenant = self.headers.get("X-Session-ID") or self.headers.get("X-Tenant-ID") or ""
@@ -513,9 +629,8 @@ def create_http_server(
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, X-Session-ID, X-Conversation-ID, X-Tenant-ID")
+            self.send_header("Allow", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self) -> None:
@@ -594,7 +709,11 @@ def create_http_server(
                 index_file = resolved_web_dir / "index.html"
                 if index_file.is_file():
                     data = index_file.read_bytes()
-                    self._send_bytes(200, "text/html; charset=utf-8", data, extra_headers={"Cache-Control": "no-store"})
+                    self._send_bytes(200, "text/html; charset=utf-8", data, extra_headers={
+                        "Cache-Control": "no-store",
+                        "X-Frame-Options": "DENY",
+                        "Referrer-Policy": "same-origin",
+                    })
                     return
                 self._send_json(404, {"error": "Web UI not found"})
                 return
@@ -611,8 +730,11 @@ def create_http_server(
                 self._send_bytes(200, "text/html; charset=utf-8", raw_html)
                 return
             if self.path == "/admin":
+                if not self._is_admin_request():
+                    self._send_json(403, {"error": "Admin access required."})
+                    return
                 raw_a = ADMIN_PORTAL_HTML.encode("utf-8")
-                self._send_bytes(200, "text/html; charset=utf-8", raw_a)
+                self._send_bytes(200, "text/html; charset=utf-8", raw_a, extra_headers={"Cache-Control": "no-store"})
                 return
             if self.path.startswith("/apps/"):
                 parsed_apps = urllib.parse.urlparse(self.path)
@@ -659,7 +781,7 @@ def create_http_server(
                         pass
                 data = fpath.read_bytes()
                 ctype = f"{mime}; charset=utf-8" if mime.startswith("text/") or "json" in mime or "javascript" in mime else mime
-                self._send_bytes(200, ctype, data)
+                self._send_bytes(200, ctype, data, extra_headers=hosted_content_headers)
                 return
             if self.path.startswith("/games/"):
                 parsed_games = urllib.parse.urlparse(self.path)
@@ -691,7 +813,7 @@ def create_http_server(
                 fpath, mime = resolved_g
                 data = fpath.read_bytes()
                 ctype = f"{mime}; charset=utf-8" if mime.startswith("text/") or "json" in mime or "javascript" in mime else mime
-                self._send_bytes(200, ctype, data)
+                self._send_bytes(200, ctype, data, extra_headers=hosted_content_headers)
                 return
             if self.path == "/api/auth/me":
                 auth_hdr = self.headers.get("Authorization", "")
@@ -705,6 +827,9 @@ def create_http_server(
                     self._send_json(200, {"authenticated": False, "mode": "signed_out", "user": None})
                     return
                 if not matched_key:
+                    if not self._host_is_loopback():
+                        self._send_json(403, {"error": "Non-loopback Host header rejected in local_open mode."})
+                        return
                     self._send_json(200, {"authenticated": True, "mode": "local_open", "user": None})
                     return
                 if matched_key.startswith("user:"):
@@ -871,7 +996,7 @@ def create_http_server(
                         pass
                 data = fpath.read_bytes()
                 ctype = f"{mime}; charset=utf-8" if mime.startswith("text/") or "json" in mime or "javascript" in mime else mime
-                self._send_bytes(200, ctype, data)
+                self._send_bytes(200, ctype, data, extra_headers=hosted_content_headers)
                 return
             if self.path == "/design-studio":
                 raw_html = DESIGN_STUDIO_HTML.encode("utf-8")
@@ -890,13 +1015,19 @@ def create_http_server(
                 fpath, mime = resolved
                 data = fpath.read_bytes()
                 ctype = f"{mime}; charset=utf-8" if mime.startswith("text/") or "json" in mime or "javascript" in mime else mime
-                self._send_bytes(200, ctype, data)
+                self._send_bytes(200, ctype, data, extra_headers=hosted_content_headers)
                 return
             if self.path == "/admin":
+                if not self._is_admin_request():
+                    self._send_json(403, {"error": "Admin access required."})
+                    return
                 raw_a = ADMIN_PORTAL_HTML.encode("utf-8")
-                self._send_bytes(200, "text/html; charset=utf-8", raw_a)
+                self._send_bytes(200, "text/html; charset=utf-8", raw_a, extra_headers={"Cache-Control": "no-store"})
                 return
             if self.path == "/api/admin/overview":
+                if not self._is_admin_request():
+                    self._send_json(403, {"error": "Admin access required."})
+                    return
                 with target_lock:
                     ov = target_agent.billing_portal.get_admin_overview(target_agent)
                     def_bill = target_agent.billing_portal.get_account_billing("default")
@@ -1418,6 +1549,22 @@ def create_http_server(
             self._send_json(404, {"error": f"Unknown endpoint: {self.path}"})
 
         def do_POST(self) -> None:
+            if not self._origin_allowed():
+                # Drain a bounded request body so the HTTP/1.1 connection stays
+                # in sync; otherwise the unread body is parsed as a new request.
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                except ValueError:
+                    length = 0
+                if 0 < length <= 20 * 1024 * 1024:
+                    try:
+                        self.rfile.read(length)
+                    except Exception:
+                        pass
+                else:
+                    self.close_connection = True
+                self._send_json(403, {"error": "Cross-origin request rejected."})
+                return
             try:
                 body = self._read_json()
             except Exception as exc:
@@ -1507,11 +1654,11 @@ def create_http_server(
 
             if self.path == "/api/auth/register":
                 try:
+                    # Public self-registration must never let callers choose a
+                    # paid plan or arbitrary token quota.
                     acct = tenant_manager.account_manager.register(
                         email=str(body.get("email", "")),
                         password=str(body.get("password", "")),
-                        plan=str(body.get("plan", "free")),
-                        token_quota=body.get("token_quota"),
                     )
                     self._send_json(201, self._auth_response_payload(acct), extra_headers={"Set-Cookie": self._auth_cookie(acct["api_key"], 2592000)})
                 except ValueError as exc:
@@ -1889,6 +2036,9 @@ def create_http_server(
                 return
             if self.path == "/api/hub/connectors":
                 action = str(body.get("action") or "register_connector").strip().lower()
+                if action in ("register_mcp", "delete_mcp", "discover_mcp") and not self._is_admin_request():
+                    self._send_json(403, {"error": "Admin access required for MCP server management."})
+                    return
                 try:
                     with target_lock:
                         if action == "delete_connector":

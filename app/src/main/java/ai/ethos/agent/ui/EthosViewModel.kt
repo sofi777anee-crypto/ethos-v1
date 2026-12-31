@@ -11,6 +11,7 @@ import ai.ethos.agent.data.EthosApiException
 import ai.ethos.agent.data.EthosPreferencePolicy
 import ai.ethos.agent.data.EthosSettings
 import ai.ethos.agent.data.PersistentCookieJar
+import ai.ethos.agent.data.ServerUrlPolicy
 import ai.ethos.agent.data.arr
 import ai.ethos.agent.data.bool
 import ai.ethos.agent.data.int
@@ -38,7 +39,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class AppScreen {
     LOADING,
@@ -205,17 +205,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun normalizeUrl(raw: String): String? {
-        var value = raw.trim()
-        if (value.isBlank()) return null
-        if (!value.startsWith("http://") && !value.startsWith("https://")) {
-            val local = value.startsWith("localhost") || value.startsWith("127.0.0.1") ||
-                value.startsWith("10.0.2.2") || value.startsWith("192.168.")
-            value = (if (local) "http://" else "https://") + value
-        }
-        value = value.trimEnd('/')
-        return if (value.toHttpUrlOrNull() != null) value else null
-    }
+    private fun normalizeUrl(raw: String): String? = ServerUrlPolicy.normalize(raw)
 
     private suspend fun bootstrap() {
         _uiState.update { it.copy(screen = AppScreen.LOADING, loading = true, error = null) }
@@ -481,7 +471,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             action = LocalRuntimeService.ACTION_START
             putExtra(LocalRuntimeService.EXTRA_PROVIDER, selectedProvider)
             putExtra(LocalRuntimeService.EXTRA_MODEL, selectedModel)
-            putExtra(LocalRuntimeService.EXTRA_API_KEY, secret)
+            // The API key stays in the Android Keystore-backed store; the
+            // service reads it from there instead of receiving it via Intent.
         }
         runCatching { ContextCompat.startForegroundService(getApplication(), intent) }
             .onFailure { error ->

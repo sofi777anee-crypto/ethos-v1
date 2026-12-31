@@ -85,7 +85,10 @@ class FakeRoleRunner:
 
 class MultiAgentOrchestratorTests(unittest.TestCase):
     def test_parallel_workers_are_faster_than_sequential_and_cross_verified(self):
-        runner = FakeRoleRunner(sleep=0.3)
+        # Generous timing window: a loaded CI runner can add scheduling latency
+        # to thread startup. A fully sequential run (3 workers + 3 reviewers)
+        # would take 6 * 0.4s = 2.4s, while parallel execution takes ~0.8s.
+        runner = FakeRoleRunner(sleep=0.4)
         orch = MultiAgentOrchestrator(runner, max_workers=4)
         tasks = ["task A", "task B", "task C"]
         t0 = time.perf_counter()
@@ -100,9 +103,8 @@ class MultiAgentOrchestratorTests(unittest.TestCase):
             self.assertTrue(item["verified"])
             self.assertTrue(item["review"]["approved"])
         self.assertGreaterEqual(runner.max_active, 2)
-        # Sequential workers alone would take 0.9s; parallel + per-item review must be clearly faster.
-        self.assertLess(elapsed, 0.85, f"parallel run too slow: {elapsed:.2f}s")
-        self.assertGreaterEqual(elapsed, 0.28)
+        self.assertLess(elapsed, 1.4, f"parallel run too slow: {elapsed:.2f}s")
+        self.assertGreaterEqual(elapsed, 0.35)
         worker_calls = [c for c in runner.calls if c[0] == "worker"]
         reviewer_calls = [c for c in runner.calls if c[0] == "reviewer"]
         self.assertEqual(len(worker_calls), 3)

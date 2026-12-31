@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import ai.ethos.agent.BuildConfig
 import ai.ethos.agent.R
+import ai.ethos.agent.data.LocalApiKeyStore
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -89,7 +90,9 @@ class LocalRuntimeService : Service() {
                 stopRequested = false
                 intentProvider = intent?.getStringExtra(EXTRA_PROVIDER).orEmpty().ifBlank { "gemini" }
                 intentModel = intent?.getStringExtra(EXTRA_MODEL).orEmpty().ifBlank { "gemini-2.5-flash" }
-                intentApiKey = intent?.getStringExtra(EXTRA_API_KEY).orEmpty()
+                intentApiKey = intent?.getStringExtra(EXTRA_API_KEY).orEmpty().ifBlank {
+                    LocalApiKeyStore(applicationContext).read(intentProvider)
+                }
                 ensureNotificationChannel()
                 startForeground(NOTIFICATION_ID, notification("Preparing local Ethos runtime"))
                 if (operation?.isActive != true && serverProcess?.isAlive != true) {
@@ -271,6 +274,9 @@ class LocalRuntimeService : Service() {
                         dirs++
                     }
                     entry.isSymbolicLink -> {
+                        if (!RuntimeArchivePolicy.symlinkTargetWithinRoot(entry.name, entry.linkName)) {
+                            error("Unsafe symlink in Ubuntu archive: ${entry.name}")
+                        }
                         output.parentFile?.mkdirs()
                         try {
                             android.system.Os.symlink(entry.linkName, output.absolutePath)

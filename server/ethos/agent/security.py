@@ -16,6 +16,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
 import threading
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -96,6 +97,127 @@ _PYTHON_HARD_BLOCK = [
     (r"['\"](?:/etc/shadow|/etc/passwd|/proc/self/environ)['\"]", "sensitive_file_access"),
     (r"os\.environ(?:\.(?:get|setdefault|pop))?\s*[\[(]\s*['\"]?(?:GITHUB_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY|API_KEY|SECRET|TOKEN)", "secret_env_access"),
 ]
+
+
+_VERIFY_SHELL_METACHARS = re.compile(r"[;&|<>`$(){}\n\r\x00]")
+_VERIFY_ALLOWED_EXECUTABLES = frozenset({
+    "python", "python3", "pytest", "py.test", "npm", "npx", "node",
+    "go", "cargo", "make", "dotnet", "mvn", "gradle", "tsc",
+})
+_PYTHON_TEST_MODULES = frozenset({"unittest", "pytest", "py_compile", "compileall"})
+_NPM_RUN_SCRIPTS = frozenset({"test", "build", "lint", "check", "typecheck"})
+_NPX_TOOLS = frozenset({"jest", "vitest", "tsc", "eslint"})
+_MAKE_TARGETS = frozenset({"test", "check", "lint", "build", "all"})
+
+
+def _verification_arg_path_ok(arg: str, workspace_dir: Optional[Path]) -> bool:
+    value = str(arg or "")
+    if value.startswith("-") and "=" in value:
+        value = value.split("=", 1)[1]
+    if not value or value.startswith("-"):
+        return True
+    if value.startswith("~"):
+        return False
+    has_parent = ".." in value.split("/")
+    if not (value.startswith("/") or has_parent or value.startswith("../")):
+        return True
+    if workspace_dir is None:
+        return False
+    ws = Path(workspace_dir).resolve()
+    candidate = Path(value).expanduser()
+    if not candidate.is_absolute():
+        candidate = ws / candidate
+    try:
+        resolved = candidate.resolve()
+    except Exception:
+        return False
+    return resolved == ws or resolved.is_relative_to(ws)
+
+
+def validate_verification_command(
+    command: str,
+    workspace_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Validates a verification/test command against a strict executable allowlist.
+
+    Verification commands are model/agent supplied and must never act as an
+    unrestricted shell. Only single, un-chained invocations of known test/build
+    runners are allowed; shell metacharacters, inline code execution flags and
+    paths outside the workspace are rejected.
+    """
+    def deny(reason: str) -> Dict[str, Any]:
+        return {
+            "allowed": False,
+            "reason": reason,
+            "code": "command_blocked:unsafe_verification_command",
+            "argv": [],
+        }
+
+    raw = str(command or "").strip()
+    if not raw:
+        return deny("أمر التحقق فارغ.")
+    if _VERIFY_SHELL_METACHARS.search(raw):
+        return deny("أمر التحقق يحتوي على محارف تنفيذ صدفة غير مسموحة.")
+    try:
+        tokens = shlex.split(raw, posix=True)
+    except ValueError:
+        return deny("تعذر تحليل أمر التحقق.")
+    if not tokens:
+        return deny("أمر التحقق فارغ.")
+    exe = tokens[0]
+    if "/" in exe or "\\" in exe:
+        return deny("يجب استخدام اسم برنامج تحقق مسموح بدون مسار.")
+    if exe not in _VERIFY_ALLOWED_EXECUTABLES:
+        return deny(f"برنامج التحقق '{exe}' غير مسموح.")
+    args = tokens[1:]
+
+    if exe in ("python", "python3"):
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "-":
+                return deny("تشغيل Python من المدخلات القياسية غير مسموح.")
+            if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
+                return deny("خيار -c في Python غير مسموح لأوامر التحقق.")
+            if arg == "-m":
+                if i + 1 >= len(args):
+                    return deny("خيار -m يحتاج اسم وحدة.")
+                if args[i + 1] not in _PYTHON_TEST_MODULES:
+                    return deny(f"وحدة Python '{args[i + 1]}' غير مسموحة لأوامر التحقق.")
+                i += 2
+                continue
+            i += 1
+    elif exe == "node":
+        for arg in args:
+            if arg in ("-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--loader") or arg.startswith(("--eval=", "--print=")):
+                return deny("خيارات تنفيذ كود مباشر في Node غير مسموحة.")
+    elif exe == "npm":
+        if not args or args[0] not in ("test", "run"):
+            return deny("أوامر npm المسموحة هي test أو run <script> فقط.")
+        if args[0] == "run":
+            if len(args) < 2 or args[1] not in _NPM_RUN_SCRIPTS:
+                return deny("سكربت npm غير مسموح لأوامر التحقق.")
+    elif exe == "npx":
+        if not args or args[0] not in _NPX_TOOLS:
+            return deny("أداة npx غير مسموحة لأوامر التحقق.")
+    elif exe == "go":
+        if not args or args[0] not in ("test", "build", "vet"):
+            return deny("أوامر go المسموحة هي test/build/vet فقط.")
+    elif exe == "cargo":
+        if not args or args[0] not in ("test", "build", "check", "clippy", "fmt"):
+            return deny("أوامر cargo المسموحة هي test/build/check/clippy/fmt فقط.")
+    elif exe == "make":
+        if not args or any(arg not in _MAKE_TARGETS for arg in args):
+            return deny("أهداف make المسموحة هي test/check/lint/build/all فقط.")
+    elif exe in ("dotnet", "mvn", "gradle"):
+        if not args or args[0] not in ("test", "build", "check"):
+            return deny(f"أوامر {exe} المسموحة هي test/build/check فقط.")
+
+    for arg in args:
+        if not _verification_arg_path_ok(arg, workspace_dir):
+            return deny(f"مسار غير مسموح في أمر التحقق: {arg[:120]}")
+
+    return {"allowed": True, "reason": "", "code": "", "argv": tokens}
 
 
 def _iso_now() -> str:

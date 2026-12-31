@@ -204,6 +204,15 @@ class CloudSandboxManager:
                 if res.get("returncode", 1) != 0:
                     return {"ok": False, "error": res.get("stderr") or "Failed to start sandbox container."}
             else:
+                allow_local = os.getenv("ETHOS_ALLOW_LOCAL_SANDBOX", "").lower() in ("1", "true", "yes")
+                if not allow_local:
+                    return {
+                        "ok": False,
+                        "error": (
+                            "No isolated sandbox runtime available. Install Docker or configure E2B; "
+                            "set ETHOS_ALLOW_LOCAL_SANDBOX=1 to explicitly allow local execution."
+                        ),
+                    }
                 mode = "local_isolated"
 
             rec = {
@@ -237,6 +246,8 @@ class CloudSandboxManager:
         elif prov["mode"] == "docker":
             res = self._run_cmd(self.build_exec_argv(tid, command), timeout=timeout)
         else:
+            if os.getenv("ETHOS_ALLOW_LOCAL_SANDBOX", "").lower() not in ("1", "true", "yes"):
+                return {"ok": False, "error": "Local sandbox execution is disabled (isolation unavailable)."}
             ws = Path(workspace_dir).resolve()
             ws.mkdir(parents=True, exist_ok=True)
             proc = subprocess.run(

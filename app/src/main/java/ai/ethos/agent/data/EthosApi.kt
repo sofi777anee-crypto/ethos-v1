@@ -48,13 +48,18 @@ class EthosApi(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    private fun baseUrl(): String = settings.baseUrl().trim().trimEnd('/')
+    private fun baseUrl(): String = ServerUrlPolicy.normalize(settings.baseUrl()).orEmpty()
 
     private fun endpoint(path: String): String {
         val base = baseUrl()
-        if (base.isBlank()) throw EthosApiException("No server configured")
+        if (base.isBlank()) {
+            throw EthosApiException("No valid server configured (HTTPS is required for remote servers)")
+        }
         return base + path
     }
+
+    private fun segment(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private fun requestBuilder(path: String): Request.Builder {
         val builder = Request.Builder()
@@ -326,7 +331,7 @@ class EthosApi(
         neverEnds: Boolean = true,
         skipConfirmations: Boolean = false,
     ): JsonObject = withContext(Dispatchers.IO) {
-        executeJson("POST", "/api/cron/$jobId", buildJsonObject {
+        executeJson("POST", "/api/cron/${segment(jobId)}", buildJsonObject {
             put("name", name)
             put("prompt", prompt)
             put("recurrence", recurrence)
@@ -339,18 +344,18 @@ class EthosApi(
     }
 
     suspend fun runScheduledTask(jobId: String): JsonObject = withContext(Dispatchers.IO) {
-        executeJson("POST", "/api/cron/$jobId", buildJsonObject { put("action", "run") })
+        executeJson("POST", "/api/cron/${segment(jobId)}", buildJsonObject { put("action", "run") })
     }
 
     suspend fun toggleScheduledTask(jobId: String, enabled: Boolean): JsonObject = withContext(Dispatchers.IO) {
-        executeJson("POST", "/api/cron/$jobId", buildJsonObject {
+        executeJson("POST", "/api/cron/${segment(jobId)}", buildJsonObject {
             put("action", "toggle")
             put("enabled", enabled)
         })
     }
 
     suspend fun deleteScheduledTask(jobId: String): JsonObject = withContext(Dispatchers.IO) {
-        executeJson("POST", "/api/cron/$jobId", buildJsonObject { put("action", "delete") })
+        executeJson("POST", "/api/cron/${segment(jobId)}", buildJsonObject { put("action", "delete") })
     }
 
     suspend fun files(): JsonObject = withContext(Dispatchers.IO) {

@@ -32,6 +32,7 @@ import zipfile
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .quality_gate import inspect_markdown_quality, inspect_python_quality
+from .security import validate_verification_command
 from .ui_verifier import verify_ui_content
 
 
@@ -1041,12 +1042,19 @@ def _run_verification_command(
     command = command.strip()
     if not command:
         return
+    check = validate_verification_command(command, workspace_dir=root)
+    if not check.get("allowed"):
+        result.error(
+            "tests", "verification_command_blocked",
+            f"أمر التحقق مرفوض بواسطة السياسة: {check.get('reason') or 'unsafe command'} ({command[:160]})",
+        )
+        return
     try:
         if backend is not None:
             res = backend.execute(command)
         else:
             proc = subprocess.run(
-                command, shell=True, cwd=str(root), capture_output=True, text=True, timeout=timeout
+                check["argv"], shell=False, cwd=str(root), capture_output=True, text=True, timeout=timeout
             )
             res = {"returncode": proc.returncode, "stdout": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
     except Exception as exc:

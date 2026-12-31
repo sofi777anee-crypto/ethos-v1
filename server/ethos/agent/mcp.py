@@ -4,6 +4,7 @@ import json
 import subprocess
 from typing import Any, Dict, List, Optional
 
+from .backends import build_safe_env
 from .tools import ToolRegistry
 
 
@@ -24,6 +25,7 @@ class MCPStdioClient:
             stderr=subprocess.PIPE,
             text=True,
             cwd=self.cwd,
+            env=build_safe_env(),
         )
         return self._request(
             "initialize",

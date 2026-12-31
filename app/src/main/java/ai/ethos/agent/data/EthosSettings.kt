@@ -140,7 +140,8 @@ class EthosSettings(context: Context) {
 
     fun baseUrl(): String = when (serverMode) {
         "local" -> "http://127.0.0.1:$localPort"
-        else -> remoteUrl.trim().trimEnd('/')
+        // Re-validate stored values: older builds allowed cleartext remote URLs.
+        else -> ServerUrlPolicy.normalize(remoteUrl).orEmpty()
     }
 
     fun isConfigured(): Boolean = baseUrl().isNotBlank()

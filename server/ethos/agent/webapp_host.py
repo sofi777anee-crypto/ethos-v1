@@ -247,24 +247,77 @@ class WebAppHostManager:
         mime, _ = mimetypes.guess_type(str(target))
         return target, (mime or "application/octet-stream")
 
+    _ALLOWED_SQL_FIRST_WORDS = frozenset({
+        "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "REPLACE",
+        "CREATE", "DROP", "ALTER",
+    })
+    _DENIED_SQLITE_ACTIONS = frozenset(
+        getattr(sqlite3, name)
+        for name in ("SQLITE_ATTACH", "SQLITE_DETACH", "SQLITE_PRAGMA")
+        if hasattr(sqlite3, name)
+    )
+    _READ_ONLY_SQLITE_ACTIONS = frozenset(
+        getattr(sqlite3, name)
+        for name in ("SQLITE_INSERT", "SQLITE_UPDATE", "SQLITE_DELETE")
+        if hasattr(sqlite3, name)
+    )
+    _DENIED_SQLITE_FUNCTIONS = frozenset({
+        "load_extension", "readfile", "writefile", "edit", "fts3_tokenizer",
+    })
+
     def db_exec(self, slug: str, sql: str, params: Optional[List[Any]] = None) -> Dict[str, Any]:
         app = self.get_app(slug)
         if not app:
             raise ValueError(f"App '{slug}' not found.")
-        db_path = Path(app["db_path"])
+        db_path = Path(app["db_path"]).resolve()
+        if not db_path.is_relative_to(self.dbs_root):
+            raise PermissionError("Hosted app database path escapes the app DB directory.")
         self._init_db(db_path)
         stmt = (sql or "").strip()
         if not stmt:
             raise ValueError("SQL query cannot be empty.")
+        if "\x00" in stmt:
+            raise ValueError("SQL query contains invalid control characters.")
+        if stmt.endswith(";"):
+            stmt = stmt[:-1].rstrip()
+        if ";" in stmt:
+            raise ValueError("Only a single SQL statement is allowed.")
+        if "--" in stmt or "/*" in stmt or "*/" in stmt:
+            raise ValueError("SQL comments are not allowed in app DB queries.")
+        first_match = re.match(r"([A-Za-z]+)", stmt)
+        if not first_match:
+            raise ValueError("SQL query must start with an allowed statement keyword.")
+        first_word = first_match.group(1).upper()
+        if first_word not in self._ALLOWED_SQL_FIRST_WORDS:
+            raise ValueError(f"SQL statement type '{first_word}' is not allowed for app DB queries.")
+        read_only = first_word in ("SELECT", "WITH")
+        sqlite_function_action = getattr(sqlite3, "SQLITE_FUNCTION", -999)
+
+        def _authorizer(action: int, arg1: Any, arg2: Any, dbname: Any, source: Any) -> int:
+            if action in self._DENIED_SQLITE_ACTIONS:
+                return sqlite3.SQLITE_DENY
+            if action == sqlite_function_action and str(arg2 or "").lower() in self._DENIED_SQLITE_FUNCTIONS:
+                return sqlite3.SQLITE_DENY
+            if dbname and str(dbname) != "main":
+                return sqlite3.SQLITE_DENY
+            if read_only and action in self._READ_ONLY_SQLITE_ACTIONS:
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
         with closing(self._connect_sqlite(db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            cur = conn.execute(stmt, list(params or []))
-            upper = stmt.lstrip().upper()
-            if upper.startswith("SELECT") or upper.startswith("PRAGMA") or upper.startswith("WITH"):
-                rows = [dict(r) for r in cur.fetchall()]
-                return {"rows": rows, "count": len(rows)}
-            conn.commit()
-            return {"rowcount": cur.rowcount, "lastrowid": cur.lastrowid}
+            if not hasattr(conn, "set_authorizer"):
+                raise ValueError("SQL authorizer is unavailable; refusing unrestricted SQL execution.")
+            conn.set_authorizer(_authorizer)
+            try:
+                cur = conn.execute(stmt, list(params or []))
+                if read_only:
+                    rows = [dict(r) for r in cur.fetchall()]
+                    return {"rows": rows, "count": len(rows)}
+                conn.commit()
+                return {"rowcount": cur.rowcount, "lastrowid": cur.lastrowid}
+            except sqlite3.DatabaseError as exc:
+                raise ValueError(f"SQL statement rejected by database policy: {exc}") from exc
 
     def db_insert(self, slug: str, table: str, record: Dict[str, Any]) -> Dict[str, Any]:
         tbl = self._sanitize_ident(table)

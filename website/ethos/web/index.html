@@ -907,27 +907,27 @@
   </style>
 </head>
 <body>
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <header>
     <div class="hdr-group">
-      <button class="icon-btn" onclick="openHomeView()" title="All Tasks">
+      <button type="button" class="icon-btn" onclick="openHomeView()" title="All Tasks">
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
       </button>
-      <button class="model-pill" onclick="openModelSheet()" title="Choose a model">
+      <button type="button" class="model-pill" onclick="openModelSheet()" title="Choose a model">
         <span id="model-label">Ethos Lite</span>
         <svg viewBox="0 0 24 24" style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;"><path d="M6 9l6 6 6-6"></path></svg>
       </button>
     </div>
 
     <div class="hdr-group">
-      <button class="icon-btn" onclick="openShareSheet()" title="Share &amp; Collaborate">
+      <button type="button" class="icon-btn" onclick="openShareSheet()" title="Share &amp; Collaborate">
         <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"></path><path d="M20 9H10a6 6 0 0 0-6 6v3"></path></svg>
       </button>
-      <button class="icon-btn" onclick="openUsageSheet()" title="Usage &amp; Cost">
+      <button type="button" class="icon-btn" onclick="openUsageSheet()" title="Usage &amp; Cost">
         <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M9 16v-4M12 16V8M15 16v-2"></path></svg>
       </button>
-      <button class="icon-btn" id="dots-btn" onclick="toggleDotsMenu(event)" title="Task Options">
+      <button type="button" class="icon-btn" id="dots-btn" onclick="toggleDotsMenu(event)" title="Task Options">
         <svg viewBox="0 0 24 24">
           <circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"></circle>
           <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"></circle>
@@ -936,45 +936,45 @@
       </button>
       <!-- Main 10-item Dropdown Menu -->
       <div class="dots-menu" id="dots-menu">
-        <button class="menu-item" onclick="openProjectSubmenu(event)">
+        <button type="button" class="menu-item" onclick="openProjectSubmenu(event)">
           <span>Add to project</span>
           <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><path d="M12 11v6M9 14h6"></path></svg>
         </button>
-        <button class="menu-item" onclick="copyTaskLink()">
+        <button type="button" class="menu-item" onclick="copyTaskLink()">
           <span>Copy task link</span>
           <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
         </button>
-        <button class="menu-item" onclick="openRenameModal()">
+        <button type="button" class="menu-item" onclick="openRenameModal()">
           <span>Rename</span>
           <svg viewBox="0 0 24 24"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
         </button>
-        <button class="menu-item" onclick="closeDotsMenu(); openFilesPage()">
+        <button type="button" class="menu-item" onclick="closeDotsMenu(); openFilesPage()">
           <span>View all files</span>
           <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><circle cx="11" cy="14" r="2.5"></circle><path d="M13 16l2 2"></path></svg>
         </button>
-        <button class="menu-item" onclick="closeDotsMenu(); openSchedulePage()">
+        <button type="button" class="menu-item" onclick="closeDotsMenu(); openSchedulePage()">
           <span>Schedule task</span>
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>
         </button>
         <div class="menu-divider"></div>
-        <button class="menu-item" id="menu-pin" onclick="toggleSessionFlag('pinned')">
+        <button type="button" class="menu-item" id="menu-pin" onclick="toggleSessionFlag('pinned')">
           <span>Pin</span>
           <svg class="pin-svg" viewBox="0 0 24 24"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
         </button>
-        <button class="menu-item" id="menu-star" onclick="toggleSessionFlag('starred')">
+        <button type="button" class="menu-item" id="menu-star" onclick="toggleSessionFlag('starred')">
           <span>Favorite</span>
           <svg class="star-svg" viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
         </button>
-        <button class="menu-item" id="menu-archive" onclick="toggleSessionFlag('archived')">
+        <button type="button" class="menu-item" id="menu-archive" onclick="toggleSessionFlag('archived')">
           <span>Archive</span>
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"></rect><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"></path><path d="M10 12h4"></path></svg>
         </button>
-        <button class="menu-item" onclick="quoteInNewTask()">
+        <button type="button" class="menu-item" onclick="quoteInNewTask()">
           <span>Quote in new task</span>
           <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M12 7v6M9 10h6"></path></svg>
         </button>
         <div class="menu-divider"></div>
-        <button class="menu-item danger" onclick="deleteCurrentSession()">
+        <button type="button" class="menu-item danger" onclick="deleteCurrentSession()">
           <span>Delete</span>
           <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
         </button>
@@ -982,13 +982,13 @@
 
       <!-- Project Sub-Menu -->
       <div class="project-submenu" id="project-submenu">
-        <button class="menu-item" onclick="backToDotsMenu(event)">
+        <button type="button" class="menu-item" onclick="backToDotsMenu(event)">
           <span>Add to project</span>
           <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
         </button>
         <div class="menu-divider"></div>
         <div id="project-list-items"></div>
-        <button class="menu-item" onclick="openNewProjectModal()">
+        <button type="button" class="menu-item" onclick="openNewProjectModal()">
           <span>Create new</span>
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>
         </button>
@@ -1067,9 +1067,9 @@
   </div>
 
   <!-- Full-Screen Files Page -->
-  <div class="sheet-page" id="files-page">
+  <div class="sheet-page" id="files-page" role="dialog" aria-modal="true" aria-label="Task files" tabindex="-1">
     <div class="sheet-hdr">
-      <button class="icon-btn" onclick="closeFilesPage()" title="Back">
+      <button type="button" class="icon-btn" onclick="closeFilesPage()" title="Back">
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
       </button>
       <div class="sheet-title">Files</div>
@@ -1079,13 +1079,13 @@
   </div>
 
   <!-- Full-Screen Schedule Task Page -->
-  <div class="sheet-page" id="schedule-page">
+  <div class="sheet-page" id="schedule-page" role="dialog" aria-modal="true" aria-label="Scheduled tasks" tabindex="-1">
     <div class="sheet-hdr">
-      <button class="icon-btn" id="sch-back-btn" onclick="onScheduleBack()" title="Back" style="visibility:hidden;">
+      <button type="button" class="icon-btn" id="sch-back-btn" onclick="onScheduleBack()" title="Back" style="visibility:hidden;">
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
       </button>
       <div class="sheet-title" id="sch-page-title">Scheduled tasks</div>
-      <button class="icon-btn" id="sch-new-btn" onclick="openScheduleForm()" title="New task">
+      <button type="button" class="icon-btn" id="sch-new-btn" onclick="openScheduleForm()" title="New task">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>
       </button>
     </div>
@@ -1189,16 +1189,16 @@
       </div>
     </div>
     <div class="sheet-footer" id="sch-form-footer" hidden>
-      <button class="sheet-save-btn" id="sch-save-btn" onclick="saveSchedulePage()">Save task</button>
+      <button type="button" class="sheet-save-btn" id="sch-save-btn" onclick="saveSchedulePage()">Save task</button>
     </div>
   </div>
 
   <!-- Swipe-down Usage & Stats Bottom Sheet -->
-  <div class="bottom-sheet-backdrop" id="usage-sheet-backdrop" onclick="if(event.target===this) closeUsageSheet()">
+  <div class="bottom-sheet-backdrop" id="usage-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="usage-sheet-title" tabindex="-1" onclick="if(event.target===this) closeUsageSheet()">
     <div class="bottom-sheet" id="usage-sheet">
       <div class="sheet-handle" id="usage-sheet-handle"></div>
       <div class="bs-hdr">
-        <button class="icon-btn" onclick="closeUsageSheet()" title="Close">
+        <button type="button" class="icon-btn" onclick="closeUsageSheet()" title="Close">
           <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"></path></svg>
         </button>
         <div class="bs-title" id="usage-sheet-title">Task Summary</div>
@@ -1248,11 +1248,11 @@
       <div class="bs-rate-row">
         <span>Rate this task</span>
         <div class="rating-stars" id="sheet-rating-stars">
-          <button type="button" class="star-btn" onclick="rateSheet(1)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
-          <button type="button" class="star-btn" onclick="rateSheet(2)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
-          <button type="button" class="star-btn" onclick="rateSheet(3)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
-          <button type="button" class="star-btn" onclick="rateSheet(4)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
-          <button type="button" class="star-btn" onclick="rateSheet(5)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
+          <button type="button" class="star-btn" aria-label="Rate 1 star" onclick="rateSheet(1)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
+          <button type="button" class="star-btn" aria-label="Rate 2 stars" onclick="rateSheet(2)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
+          <button type="button" class="star-btn" aria-label="Rate 3 stars" onclick="rateSheet(3)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
+          <button type="button" class="star-btn" aria-label="Rate 4 stars" onclick="rateSheet(4)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
+          <button type="button" class="star-btn" aria-label="Rate 5 stars" onclick="rateSheet(5)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></button>
         </div>
       </div>
       <div class="bs-created" id="m-created">Created today</div>
@@ -1261,11 +1261,11 @@
 
 
   <!-- Swipe-down Share & Collaborate Bottom Sheet -->
-  <div class="bottom-sheet-backdrop" id="share-sheet-backdrop" onclick="if(event.target===this) closeShareSheet()">
+  <div class="bottom-sheet-backdrop" id="share-sheet-backdrop" role="dialog" aria-modal="true" aria-label="Share and collaborate" tabindex="-1" onclick="if(event.target===this) closeShareSheet()">
     <div class="bottom-sheet" id="share-sheet">
       <div class="sheet-handle" id="share-sheet-handle"></div>
       <div class="bs-hdr" style="margin-bottom:10px;">
-        <button class="icon-btn" onclick="closeShareSheet()" title="Close">
+        <button type="button" class="icon-btn" onclick="closeShareSheet()" title="Close">
           <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"></path></svg>
         </button>
         <div></div>
@@ -1364,7 +1364,7 @@
 
 
   <!-- Swipe-down Choose a model Bottom Sheet -->
-  <div class="bottom-sheet-backdrop" id="model-sheet-backdrop" onclick="if(event.target===this) closeModelSheet()">
+  <div class="bottom-sheet-backdrop" id="model-sheet-backdrop" role="dialog" aria-modal="true" aria-label="Choose a model" tabindex="-1" onclick="if(event.target===this) closeModelSheet()">
     <div class="bottom-sheet" id="model-sheet">
       <div class="sheet-handle" id="model-sheet-handle"></div>
       <div style="text-align:center;font-size:17px;font-weight:700;margin-bottom:16px;">Choose a model</div>
@@ -1419,11 +1419,11 @@
 
 
   <!-- Swipe-down Add to chat Bottom Sheet -->
-  <div class="bottom-sheet-backdrop" id="add-sheet-backdrop" onclick="if(event.target===this) closeAddSheet()">
+  <div class="bottom-sheet-backdrop" id="add-sheet-backdrop" role="dialog" aria-modal="true" aria-label="Add to chat" tabindex="-1" onclick="if(event.target===this) closeAddSheet()">
     <div class="bottom-sheet add-sheet" id="add-sheet">
       <div class="sheet-handle" id="add-sheet-handle"></div>
       <div class="bs-hdr" style="margin-bottom:10px;">
-        <button class="icon-btn" onclick="closeAddSheet()" title="Close">
+        <button type="button" class="icon-btn" onclick="closeAddSheet()" title="Close">
           <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"></path></svg>
         </button>
         <div class="bs-title">Add to chat</div>
@@ -1525,7 +1525,7 @@
 
 
   <!-- Swipe-down Connectors Bottom Sheet (matching 28528.jpg) -->
-  <div class="bottom-sheet-backdrop" id="conn-sheet-backdrop" onclick="if(event.target===this) closeConnectorsSheet()">
+  <div class="bottom-sheet-backdrop" id="conn-sheet-backdrop" role="dialog" aria-modal="true" aria-label="Connectors" tabindex="-1" onclick="if(event.target===this) closeConnectorsSheet()">
     <div class="bottom-sheet add-sheet" id="conn-sheet">
       <div class="sheet-handle" id="conn-sheet-handle"></div>
       <div style="font-size:13.5px;color:var(--muted);font-weight:600;margin-bottom:10px;">Connectors</div>
@@ -1563,15 +1563,15 @@
 
 
   <!-- Swipe-down "Ethos's computer" Live Timeline Sheet -->
-  <div class="bottom-sheet-backdrop" id="computer-backdrop" onclick="if(event.target===this) closeComputerPage()">
+  <div class="bottom-sheet-backdrop" id="computer-backdrop" role="dialog" aria-modal="true" aria-label="Ethos computer timeline" tabindex="-1" onclick="if(event.target===this) closeComputerPage()">
     <div class="bottom-sheet add-sheet" id="computer-page" style="height:92dvh;max-height:92dvh;background:#ffffff;padding:10px 16px 0;">
       <div class="sheet-handle" id="computer-sheet-handle"></div>
       <div class="bs-hdr" style="border-bottom:1px solid #f1f1f3;padding-bottom:10px;margin-bottom:12px;">
-        <button class="icon-btn" onclick="closeComputerPage()" title="Close">
+        <button type="button" class="icon-btn" onclick="closeComputerPage()" title="Close">
           <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"></path></svg>
         </button>
         <div class="bs-title">Ethos's computer</div>
-        <button class="dtab" style="display:inline-flex;align-items:center;gap:4px;" onclick="closeComputerPage(); openDrawer('terminal')">
+        <button type="button" class="dtab" style="display:inline-flex;align-items:center;gap:4px;" onclick="closeComputerPage(); openDrawer('terminal')">
           <svg viewBox="0 0 24 24" style="width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;"><rect x="3" y="5" width="18" height="12" rx="2"></rect><path d="M2 19h20"></path></svg>
           <span>⌄</span>
         </button>
@@ -1624,11 +1624,11 @@
   <!-- Home / All Tasks Screen (matching 28540.jpg) -->
   <div class="home-page" id="home-page">
     <div class="home-hdr">
-      <button class="icon-btn" onclick="openProfilePage()" title="Profile &amp; Settings">
+      <button type="button" class="icon-btn" onclick="openProfilePage()" title="Profile &amp; Settings">
         <svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
       </button>
       <div class="home-brand">Ethos</div>
-      <button class="icon-btn" onclick="toggleHomeSearch()" title="Search tasks">
+      <button type="button" class="icon-btn" onclick="toggleHomeSearch()" title="Search tasks">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4.35-4.35"></path></svg>
       </button>
     </div>
@@ -1689,13 +1689,13 @@
 
 
   <!-- Full-Screen Profile & Settings Hub (matching 28541-28542.jpg) -->
-  <div class="sheet-page" id="profile-page" style="z-index:40;">
+  <div class="sheet-page" id="profile-page" role="dialog" aria-modal="true" aria-label="Profile and settings" tabindex="-1" style="z-index:40;">
     <div class="sheet-hdr">
-      <button class="icon-btn" onclick="closeProfilePage()" title="Back">
+      <button type="button" class="icon-btn" onclick="closeProfilePage()" title="Back">
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
       </button>
       <div class="home-brand" style="font-size:18px;">Ethos</div>
-      <button class="icon-btn" onclick="closeProfilePage(); openDrawer('traces')" title="Activity &amp; Alerts">
+      <button type="button" class="icon-btn" onclick="closeProfilePage(); openDrawer('traces')" title="Activity &amp; Alerts">
         <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
       </button>
     </div>
@@ -1851,9 +1851,9 @@
   </div>
 
   <!-- Generic Dedicated Profile Sub-page -->
-  <div class="subpage-overlay" id="profile-subpage">
+  <div class="subpage-overlay" id="profile-subpage" role="dialog" aria-modal="true" aria-labelledby="subpage-title" tabindex="-1">
     <div class="subpage-hdr">
-      <button class="icon-btn" onclick="closeSubPage()" title="Back">
+      <button type="button" class="icon-btn" onclick="closeSubPage()" title="Back">
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
       </button>
       <div class="subpage-hdr-title" id="subpage-title">Settings</div>
@@ -1870,27 +1870,27 @@
         <div style="font-size:13.5px;color:#6b7280;margin-top:4px;">Sign in to your workspace</div>
       </div>
       <div class="seg-tabs" style="margin-top:0;">
-        <button class="seg-tab active" id="auth-tab-login" onclick="switchAuthMode('login')">Sign In</button>
-        <button class="seg-tab" id="auth-tab-reg" onclick="switchAuthMode('register')">Create Account</button>
+        <button type="button" class="seg-tab active" id="auth-tab-login" onclick="switchAuthMode('login')">Sign In</button>
+        <button type="button" class="seg-tab" id="auth-tab-reg" onclick="switchAuthMode('register')">Create Account</button>
       </div>
       <input id="auth-email" class="modal-input" type="email" placeholder="Email address" autocomplete="email">
       <input id="auth-pass" class="modal-input" type="password" placeholder="Password (min 6 chars)" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuthForm()">
       <div class="auth-err" id="auth-err"></div>
-      <button class="pill-btn-dark" id="auth-submit-btn" style="margin-top:6px;" onclick="submitAuthForm()">Sign In</button>
-      <button class="pill-btn-light" style="margin-top:10px;font-size:13.5px;" onclick="continueAsGuest()">Continue as Local Guest</button>
+      <button type="button" class="pill-btn-dark" id="auth-submit-btn" style="margin-top:6px;" onclick="submitAuthForm()">Sign In</button>
+      <button type="button" class="pill-btn-light" style="margin-top:10px;font-size:13.5px;" onclick="continueAsGuest()">Continue as Local Guest</button>
     </div>
   </div>
 
   <!-- Live File Preview & Code Editor (#file-editor-page) -->
-  <div class="subpage-overlay" id="file-editor-page" style="z-index:68;">
+  <div class="subpage-overlay" id="file-editor-page" role="dialog" aria-modal="true" aria-labelledby="fe-title" tabindex="-1" style="z-index:68;">
     <div class="subpage-hdr">
-      <button class="icon-btn" onclick="closeFileEditor()" title="Back">
+      <button type="button" class="icon-btn" onclick="closeFileEditor()" title="Back">
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
       </button>
       <div class="subpage-hdr-title" id="fe-title" style="max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">File</div>
       <div style="display:flex;gap:6px;align-items:center;">
-        <button class="dtab" id="fe-mode-btn" style="display:none;" onclick="toggleFileEditorMode()">Preview</button>
-        <button class="pill-btn-dark" style="width:auto;margin:0;padding:6px 14px;font-size:13px;" onclick="saveFileEditor()">Save</button>
+        <button type="button" class="dtab" id="fe-mode-btn" style="display:none;" onclick="toggleFileEditorMode()">Preview</button>
+        <button type="button" class="pill-btn-dark" style="width:auto;margin:0;padding:6px 14px;font-size:13px;" onclick="saveFileEditor()">Save</button>
       </div>
     </div>
     <div style="flex:1;display:flex;flex-direction:column;padding:10px 14px 16px;overflow:hidden;">
@@ -1900,29 +1900,29 @@
   </div>
 
   <!-- Centered Modal -->
-  <div class="modal-backdrop" id="modal-backdrop" onclick="if(event.target===this) closeModal()">
+  <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-label="Task dialog" tabindex="-1" onclick="if(event.target===this) closeModal()">
     <div class="modal" id="modal-content"></div>
   </div>
 
   <!-- Slide-over Workspace Drawer -->
-  <div class="drawer-backdrop" id="drawer-backdrop" onclick="if(event.target===this) closeDrawer()">
+  <div class="drawer-backdrop" id="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Workspace tools" tabindex="-1" onclick="if(event.target===this) closeDrawer()">
     <div class="drawer">
       <div class="drawer-hdr">
         <span id="drawer-title">Workspace</span>
         <div style="display:flex;gap:6px;">
-          <button class="dtab" onclick="resumeLastSession()">Resume</button>
-          <button class="dtab" onclick="continueHumanTakeover()">Continue</button>
-          <button class="icon-btn" onclick="closeDrawer()">✕</button>
+          <button type="button" class="dtab" onclick="resumeLastSession()">Resume</button>
+          <button type="button" class="dtab" onclick="continueHumanTakeover()">Continue</button>
+          <button type="button" class="icon-btn" onclick="closeDrawer()">✕</button>
         </div>
       </div>
       <div class="drawer-tabs">
-        <button class="dtab active" data-tab="terminal" onclick="switchTab('terminal', this)">Terminal</button>
-        <button class="dtab" data-tab="editor" onclick="switchTab('editor', this)">Editor</button>
-        <button class="dtab" data-tab="browser" onclick="switchTab('browser', this)">Browser</button>
-        <button class="dtab" data-tab="plan" onclick="switchTab('plan', this)">Plan</button>
-        <button class="dtab" data-tab="files" onclick="switchTab('files', this)">Files</button>
-        <button class="dtab" data-tab="usage" onclick="switchTab('usage', this)">Usage</button>
-        <button class="dtab" data-tab="tools" onclick="switchTab('tools', this)">Tools</button>
+        <button type="button" class="dtab active" data-tab="terminal" onclick="switchTab('terminal', this)">Terminal</button>
+        <button type="button" class="dtab" data-tab="editor" onclick="switchTab('editor', this)">Editor</button>
+        <button type="button" class="dtab" data-tab="browser" onclick="switchTab('browser', this)">Browser</button>
+        <button type="button" class="dtab" data-tab="plan" onclick="switchTab('plan', this)">Plan</button>
+        <button type="button" class="dtab" data-tab="files" onclick="switchTab('files', this)">Files</button>
+        <button type="button" class="dtab" data-tab="usage" onclick="switchTab('usage', this)">Usage</button>
+        <button type="button" class="dtab" data-tab="tools" onclick="switchTab('tools', this)">Tools</button>
       </div>
       <div class="drawer-body" id="drawer-body">
         <div id="pane-terminal">
@@ -1990,7 +1990,7 @@
       dotsMenu.classList.remove("open");
       const listEl = document.getElementById("project-list-items");
       listEl.innerHTML = projectsList.map(p =>
-        `<button class="menu-item" onclick="assignProject('${p.replace(/'/g, "\\'")}')"><span>${p}</span><span style="font-size:12px;color:#71717a;">${currentMeta.project_name === p ? '✓' : ''}</span></button>`
+        `<button class="menu-item" onclick="assignProject(${jsArg(p)})"><span>${escapeHtml(p)}</span><span style="font-size:12px;color:#71717a;">${currentMeta.project_name === p ? '✓' : ''}</span></button>`
       ).join("");
       projectSubmenu.classList.add("open");
     }
@@ -2066,11 +2066,11 @@
         } else {
           body.innerHTML = files.map(f => {
             const fp = f.path || f.name || "";
-            return `<div class="file-row"><span>${escapeHtml(fp)}</span><span style="display:flex;gap:10px;align-items:center;"><button class="dtab" onclick="openFileEditor(${JSON.stringify(fp)})">Preview / Edit</button><a href="/api/files/download?name=${encodeURIComponent(fp)}&conversation_id=${encodeURIComponent(currentMeta.session_id || '')}" target="_blank">Download (${f.size} B)</a></span></div>`;
+            return `<div class="file-row"><span>${escapeHtml(fp)}</span><span style="display:flex;gap:10px;align-items:center;"><button class="dtab" onclick="openFileEditor(${jsArg(fp)})">Preview / Edit</button><a href="/api/files/download?name=${encodeURIComponent(fp)}&conversation_id=${encodeURIComponent(currentMeta.session_id || '')}" target="_blank" rel="noopener noreferrer">Download (${escapeHtml(String(f.size ?? 0))} B)</a></span></div>`;
           }).join("");
         }
       } catch (e) {
-        body.innerHTML = `<div class="empty-files"><span>No files yet</span></div>`;
+        body.innerHTML = `<div class="empty-files"><span>Could not load files. Check your connection and try again.</span><button type="button" class="dtab" onclick="openFilesPage()">Retry</button></div>`;
       }
     }
     function closeFilesPage() { document.getElementById("files-page").classList.remove("open"); }
@@ -2166,11 +2166,11 @@
           </div>
           ${preview ? `<div class="sch-card-preview" data-no-translate>${escapeHtml(preview)}</div>` : ""}
           <div class="sch-card-actions">
-            ${job.last_session_id ? `<button class="sch-action-btn" onclick="openScheduledResult('${_schJsString(job.last_session_id)}')">${_webTx("View result")}</button>` : ""}
-            <button class="sch-action-btn primary" onclick="runScheduledTask('${_schJsString(id)}')">${_webTx("Run now")}</button>
-            <button class="sch-action-btn" onclick="toggleScheduledTask('${_schJsString(id)}',${!enabled})">${_webTx(enabled ? "Pause" : "Enable")}</button>
-            <button class="sch-action-btn" onclick="editScheduledTask('${_schJsString(id)}')">${_webTx("Edit")}</button>
-            <button class="sch-action-btn danger" onclick="deleteScheduledTask('${_schJsString(id)}')">${_webTx("Delete")}</button>
+            ${job.last_session_id ? `<button class="sch-action-btn" onclick="openScheduledResult(${jsArg(job.last_session_id)})">${_webTx("View result")}</button>` : ""}
+            <button class="sch-action-btn primary" onclick="runScheduledTask(${jsArg(id)})">${_webTx("Run now")}</button>
+            <button class="sch-action-btn" onclick="toggleScheduledTask(${jsArg(id)},${!enabled})">${_webTx(enabled ? "Pause" : "Enable")}</button>
+            <button class="sch-action-btn" onclick="editScheduledTask(${jsArg(id)})">${_webTx("Edit")}</button>
+            <button class="sch-action-btn danger" onclick="deleteScheduledTask(${jsArg(id)})">${_webTx("Delete")}</button>
           </div>
         </div>`;
       }).join("");
@@ -2394,7 +2394,7 @@
         const hasAny = currentMeta.title || currentMeta.pinned || currentMeta.starred || currentMeta.archived || currentMeta.project_name;
         bar.classList.toggle("visible", Boolean(hasAny));
         titleEl.textContent = currentMeta.title || chatUIText("activeTask");
-        if (currentMeta.project_name) tags.innerHTML += `<span class="meta-tag">${currentMeta.project_name}</span>`;
+        if (currentMeta.project_name) tags.innerHTML += `<span class="meta-tag">${escapeHtml(currentMeta.project_name)}</span>`;
         if (currentMeta.pinned) tags.innerHTML += `<span class="meta-tag">Pinned</span>`;
         if (currentMeta.starred) tags.innerHTML += `<span class="meta-tag">★ Favorite</span>`;
         if (currentMeta.archived) tags.innerHTML += `<span class="meta-tag">Archived</span>`;
@@ -3736,10 +3736,10 @@
       const data = await res.json();
       if (tab === "files") {
         insp.innerHTML = (data.files || []).map(f =>
-          `<div class="file-row"><span>${f.path}</span><a href="/api/files/download?path=${encodeURIComponent(f.path)}&conversation_id=${encodeURIComponent(currentMeta.session_id || '')}" target="_blank">Download</a></div>`
+          `<div class="file-row"><span>${escapeHtml(f.path || "")}</span><a href="/api/files/download?path=${encodeURIComponent(f.path || "")}&conversation_id=${encodeURIComponent(currentMeta.session_id || '')}" target="_blank" rel="noopener noreferrer">Download</a></div>`
         ).join("") || "No files yet.";
       } else {
-        insp.innerHTML = `<pre class="code-box">${JSON.stringify(data, null, 2)}</pre>`;
+        insp.innerHTML = `<pre class="code-box">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
       }
     }
 
@@ -3918,13 +3918,13 @@
         const extras = (data.collaborators || []).map(c => `
           <div class="collab-row">
             <div class="collab-user">
-              <div class="avatar-circle" style="background:#3f3f46;">${(c.email || "U")[0].toUpperCase()}</div>
+              <div class="avatar-circle" style="background:#3f3f46;">${escapeHtml((c.email || "U")[0].toUpperCase())}</div>
               <div>
-                <div style="font-weight:600;font-size:14px;">${c.email}</div>
+                <div style="font-weight:600;font-size:14px;">${escapeHtml(c.email || "")}</div>
                 <div style="font-size:12px;color:var(--muted);">Invited</div>
               </div>
             </div>
-            <span style="font-size:13px;color:var(--muted);">${c.role || "Editor"}</span>
+            <span style="font-size:13px;color:var(--muted);">${escapeHtml(c.role || "Editor")}</span>
           </div>`).join("");
         list.innerHTML = baseOwner + extras;
       } catch (e) {}
@@ -4220,7 +4220,7 @@
       try {
         const res = await fetch("/api/skills");
         const data = await res.json();
-        insp.innerHTML = `<pre class="code-box">${JSON.stringify(data, null, 2)}</pre>`;
+        insp.innerHTML = `<pre class="code-box">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
       } catch (e) {}
     }
 
@@ -4271,8 +4271,8 @@
         card.innerHTML = (data.connectors || []).map(c => {
           const badge = c.badge ? `<span class="beta-pill">${escapeHtml(c.badge)}</span>` : "";
           const ctrl = c.connected
-            ? `<label class="switch"><input type="checkbox" ${c.enabled ? "checked" : ""} onchange="toggleConnector('${escapeHtml(c.id)}', this.checked)" /><span class="slider"></span></label>`
-            : `<button type="button" class="connect-link" onclick="toggleConnector('${escapeHtml(c.id)}', true)">Connect</button>`;
+            ? `<label class="switch"><input type="checkbox" ${c.enabled ? "checked" : ""} onchange="toggleConnector(${jsArg(c.id)}, this.checked)" /><span class="slider"></span></label>`
+            : `<button type="button" class="connect-link" onclick="toggleConnector(${jsArg(c.id)}, true)">Connect</button>`;
           return `<div class="conn-row"><span class="conn-left">${_connIcon(c.id)}<span>${escapeHtml(c.name)}</span>${badge}</span>${ctrl}</div>`;
         }).join("");
       } catch (e) {
@@ -4517,12 +4517,12 @@
         return;
       }
       list.innerHTML = filtered.map(s => `
-        <div class="task-row" onclick="switchToSession('${s.session_id}')">
+        <div class="task-row" onclick="switchToSession(${jsArg(s.session_id)})">
           <div class="task-row-left">
             <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
             <span class="task-row-title">${escapeHtml(s.title || "Task " + s.session_id)}</span>
           </div>
-          <span style="font-size:12px;color:var(--muted);">${s.project_name ? s.project_name : (s.starred ? "★" : "")}</span>
+          <span style="font-size:12px;color:var(--muted);">${s.project_name ? escapeHtml(s.project_name) : (s.starred ? "★" : "")}</span>
         </div>
       `).join("");
     }
@@ -4676,7 +4676,7 @@
       const data = await res.json();
       modalContent.innerHTML = `
         <h3>Knowledge &amp; Memory</h3>
-        <pre class="code-box" style="max-height:240px;overflow:auto;">${JSON.stringify(data, null, 2)}</pre>
+        <pre class="code-box" style="max-height:240px;overflow:auto;">${escapeHtml(JSON.stringify(data, null, 2))}</pre>
         <button class="pill-btn-dark" style="margin:0;" onclick="closeModal()">Close</button>
       `;
       modalBackdrop.classList.add("open");
@@ -4714,7 +4714,7 @@
       const data = await res.json();
       modalContent.innerHTML = `
         <h3>Evaluation &amp; Training Data</h3>
-        <pre class="code-box" style="max-height:240px;overflow:auto;">${JSON.stringify(data, null, 2)}</pre>
+        <pre class="code-box" style="max-height:240px;overflow:auto;">${escapeHtml(JSON.stringify(data, null, 2))}</pre>
         <button class="pill-btn-dark" style="margin:0;" onclick="closeModal()">Close</button>
       `;
       modalBackdrop.classList.add("open");
@@ -5443,7 +5443,7 @@
       const letter = (p.name || 'S').charAt(0).toUpperCase();
       bodyEl.innerHTML = `
         <div style="display:flex;flex-direction:column;align-items:center;margin:10px 0 18px;">
-          <div class="prof-avatar" style="width:68px;height:68px;font-size:26px;cursor:pointer;background:${p.avatar_color||'#0d7c66'};" onclick="cycleAvatarColor()">${letter}</div>
+          <div class="prof-avatar" style="width:68px;height:68px;font-size:26px;cursor:pointer;background:${escapeHtml(p.avatar_color||'#0d7c66')};" onclick="cycleAvatarColor()">${escapeHtml(letter)}</div>
           <div style="font-size:13px;color:#6b7280;margin-top:8px;">Tap to change profile picture</div>
         </div>
         <div class="card-group" style="margin-bottom:14px;">
@@ -5466,8 +5466,8 @@
       const cur = (profileState.preferences || {}).language || 'English';
       const langs = [['English', 'English'], ['العربية', 'Arabic']];
       bodyEl.innerHTML = `<div class="card-group">` + langs.map(([native, en]) => `
-        <div class="card-row" style="cursor:pointer;padding:12px 16px;" onclick="selectProfileLanguage('${native}', '${en}')">
-          <div><div style="font-size:15px;font-weight:500;">${native}</div><div style="font-size:12.5px;color:#6b7280;">${en}</div></div>
+        <div class="card-row" style="cursor:pointer;padding:12px 16px;" onclick="selectProfileLanguage(${jsArg(native)}, ${jsArg(en)})">
+          <div><div style="font-size:15px;font-weight:500;">${escapeHtml(native)}</div><div style="font-size:12.5px;color:#6b7280;">${escapeHtml(en)}</div></div>
           ${(cur === native || cur === en) ? '<span style="color:#1a85ff;font-weight:700;font-size:16px;">✓</span>' : ''}
         </div>
       `).join('') + `</div>`;
@@ -5524,7 +5524,7 @@
         <div class="skill-card">
           <div class="skill-card-top">
             <strong style="font-size:15.5px;">${escapeHtml(s.name)}</strong>
-            <label class="ios-switch"><input type="checkbox" ${s.enabled !== false ? 'checked' : ''} onchange="toggleSkillEnabled('${escapeHtml(s.name)}', this.checked)"><span class="ios-slider"></span></label>
+            <label class="ios-switch"><input type="checkbox" ${s.enabled !== false ? 'checked' : ''} onchange="toggleSkillEnabled(${jsArg(s.name)}, this.checked)"><span class="ios-slider"></span></label>
           </div>
           <div class="skill-card-desc">${escapeHtml(s.description || '')}</div>
           <div class="skill-card-foot">
@@ -5796,9 +5796,9 @@
       if (key === 'archived_tasks' || key === 'shared_tasks') {
         const act = key === 'archived_tasks' ? 'unarchive' : 'unshare';
         const lbl = key === 'archived_tasks' ? 'Restore' : 'Unshare';
-        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #f1f2f4;font-size:14px;"><span>${escapeHtml(it.title || it.session_id || it.id)}</span><button class="dtab" onclick="runDataControlAction('${act}','${escapeHtml(it.session_id || it.id)}','','${cat}')">${lbl}</button></div>`;
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #f1f2f4;font-size:14px;"><span>${escapeHtml(it.title || it.session_id || it.id)}</span><button class="dtab" onclick="runDataControlAction(${jsArg(act)},${jsArg(it.session_id || it.id)},'',${jsArg(cat)})">${lbl}</button></div>`;
       }
-      return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #f1f2f4;font-size:13.5px;"><span>${escapeHtml(it.name)}</span><span style="display:flex;gap:6px;"><button class="dtab" onclick="closeModal();openFileEditor('${escapeHtml(it.name)}')">Open</button><button class="dtab" style="color:#ef4444;" onclick="runDataControlAction('delete_file','','${escapeHtml(it.name)}','${cat}')">Delete</button></span></div>`;
+      return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #f1f2f4;font-size:13.5px;"><span>${escapeHtml(it.name)}</span><span style="display:flex;gap:6px;"><button class="dtab" onclick="closeModal();openFileEditor(${jsArg(it.name)})">Open</button><button class="dtab" style="color:#ef4444;" onclick="runDataControlAction('delete_file','',${jsArg(it.name)},${jsArg(cat)})">Delete</button></span></div>`;
     }).join('') : `<div style="color:#6b7280;font-size:14px;">No items in ${escapeHtml(cat)} yet.</div>`;
     openModal(cat, `<div style="max-height:260px;overflow-y:auto;">${listHtml}</div>`, 'Close', () => closeModal());
   }
@@ -6212,9 +6212,14 @@
 
   if (typeof escapeHtml !== 'function') {
     window.escapeHtml = function(s) {
-      return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+      return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
     };
   }
+  // Serialize a value as a safe JS literal for inline event handlers: JSON encodes
+  // strings and HTML-encoding keeps attribute quotes from breaking out.
+  window.jsArg = function(v) {
+    return window.escapeHtml(JSON.stringify(v == null ? '' : v));
+  };
   // ================= v44 REAL AUTH CONTROLLER =================
   let authMode = 'login';
   const _origFetch = window.fetch.bind(window);
@@ -6433,11 +6438,11 @@
       <div class="skill-card">
         <div class="skill-card-top">
           <strong style="font-size:15.5px;">📁 ${escapeHtml(p.name)} ${p.id===activeId?'<span style="font-size:11.5px;color:#10b981;">(Active)</span>':''}</strong>
-          <button class="icon-btn" onclick="deleteProjectItem('${escapeHtml(p.id)}')" title="Delete">✕</button>
+          <button class="icon-btn" onclick="deleteProjectItem(${jsArg(p.id)})" title="Delete">✕</button>
         </div>
         <div class="skill-card-desc">${escapeHtml(p.instructions || 'No custom instructions set.')}</div>
         <div style="display:flex;gap:8px;margin-top:8px;">
-          <button class="pill-btn-light" style="flex:1;margin:0;padding:7px 12px;font-size:13px;" onclick="activateProject('${escapeHtml(p.id)}','${escapeHtml(p.name)}')">Use in Current Task</button>
+          <button class="pill-btn-light" style="flex:1;margin:0;padding:7px 12px;font-size:13px;" onclick="activateProject(${jsArg(p.id)},${jsArg(p.name)})">Use in Current Task</button>
         </div>
       </div>
     `).join('') : `<div class="empty-center" style="padding:42px 16px;"><div style="margin-bottom:14px;">No projects yet</div></div>`;
@@ -6598,7 +6603,7 @@
   }
 </style>
 
-<div id="ethos-auth-modal" class="ethos-modal-backdrop" role="dialog" aria-modal="true">
+<div id="ethos-auth-modal" class="ethos-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ethos-auth-title">
   <div class="ethos-modal">
     <h3>
       <span id="ethos-auth-title">Ethos Account</span>
@@ -6618,10 +6623,10 @@
   </div>
 </div>
 
-<div id="ethos-hub-modal" class="ethos-modal-backdrop" role="dialog" aria-modal="true">
+<div id="ethos-hub-modal" class="ethos-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ethos-hub-title">
   <div class="ethos-modal wide">
     <h3>
-      <span>Ethos Workspace &amp; System Hub</span>
+      <span id="ethos-hub-title">Ethos Workspace &amp; System Hub</span>
       <button type="button" onclick="closeWorkspaceHub()" style="background:none;border:none;color:#94a3b8;font-size:20px;cursor:pointer;">&times;</button>
     </h3>
     <div class="ethos-tabs">
@@ -6783,7 +6788,7 @@
 })();
 </script>
 
-<div id="ethos-templates-modal" class="ethos-modal-backdrop" role="dialog" aria-modal="true">
+<div id="ethos-templates-modal" class="ethos-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ethos-tpl-title">
   <div class="ethos-modal wide">
     <h3>
       <span id="ethos-tpl-title">1-Click Task Templates</span>
@@ -6838,11 +6843,156 @@
 
 <script>
 (function(){
+  const _ETHOS_OVERLAY_BASE = '.send-choice-backdrop, .bottom-sheet-backdrop, .subpage-overlay, .modal-backdrop, .drawer-backdrop, .ethos-modal-backdrop, .sheet-page';
+  const _ETHOS_OVERLAY_SELECTOR = _ETHOS_OVERLAY_BASE.split(',').map(function(part){ return part.trim() + '.open'; }).join(', ');
+  const _ETHOS_FOCUSABLE = 'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), iframe, [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+  const _ethosOverlayClosers = {
+    'send-choice-backdrop': function(el){
+      if (typeof closeSendChoice === 'function') closeSendChoice(true);
+      else el.classList.remove('open');
+    },
+    'usage-sheet-backdrop': 'closeUsageSheet',
+    'share-sheet-backdrop': 'closeShareSheet',
+    'model-sheet-backdrop': 'closeModelSheet',
+    'add-sheet-backdrop': 'closeAddSheet',
+    'conn-sheet-backdrop': 'closeConnectorsSheet',
+    'computer-backdrop': 'closeComputerPage',
+    'files-page': 'closeFilesPage',
+    'schedule-page': 'closeSchedulePage',
+    'profile-page': 'closeProfilePage',
+    'profile-subpage': 'closeSubPage',
+    'file-editor-page': 'closeFileEditor',
+    'modal-backdrop': 'closeModal',
+    'drawer-backdrop': 'closeDrawer',
+    'ethos-auth-modal': 'closeAuthModal',
+    'ethos-hub-modal': 'closeWorkspaceHub',
+    'ethos-templates-modal': 'closeTemplatesModal'
+  };
+  let _ethosActiveOverlay = null;
+  let _ethosReturnFocus = null;
+
+  function _ethosTopOverlay() {
+    const visible = Array.from(document.querySelectorAll(_ETHOS_OVERLAY_SELECTOR)).filter(function(el){
+      const style = window.getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    let top = null;
+    let topZ = -Infinity;
+    visible.forEach(function(el){
+      const parsed = Number.parseInt(window.getComputedStyle(el).zIndex, 10);
+      const z = Number.isFinite(parsed) ? parsed : 0;
+      if (!top || z >= topZ) { top = el; topZ = z; }
+    });
+    return top;
+  }
+
+  function _ethosFocusable(scope) {
+    return Array.from(scope.querySelectorAll(_ETHOS_FOCUSABLE)).filter(function(el){
+      if (el.hidden || el.closest('[hidden]') || el.getAttribute('aria-hidden') === 'true') return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      return el.getClientRects().length > 0;
+    });
+  }
+
+  function _ethosFocusOverlay(target) {
+    if (!target) return;
+    const items = _ethosFocusable(target);
+    const first = items[0] || target;
+    if (first === target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+    if (typeof first.focus === 'function') first.focus({ preventScroll: true });
+  }
+
+  function _ethosCloseOverlay(el) {
+    if (!el) return;
+    const closer = _ethosOverlayClosers[el.id];
+    if (typeof closer === 'function') { closer(el); return; }
+    if (typeof closer === 'string' && typeof window[closer] === 'function') { window[closer](); return; }
+    const button = el.querySelector('[data-overlay-close], .ethos-modal h3 button, .drawer-hdr button.icon-btn, button[title="Close"], button[title="Back"], button.btn-cancel');
+    if (button) { button.click(); return; }
+    el.classList.remove('open');
+  }
+
+  function _ethosSyncOverlays() {
+    const top = _ethosTopOverlay();
+    if (top === _ethosActiveOverlay) return;
+    const previousOverlay = _ethosActiveOverlay;
+    _ethosActiveOverlay = top;
+    if (top) {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement &&
+          !active.closest(_ETHOS_OVERLAY_BASE) && !top.contains(active)) {
+        _ethosReturnFocus = active;
+      }
+      if (!top.contains(document.activeElement)) _ethosFocusOverlay(top);
+    } else if (previousOverlay) {
+      const restore = _ethosReturnFocus;
+      _ethosReturnFocus = null;
+      if (restore && restore.isConnected && restore.getClientRects().length > 0 && !restore.closest(_ETHOS_OVERLAY_BASE)) {
+        restore.focus({ preventScroll: true });
+      }
+    }
+  }
+
   document.addEventListener('keydown', function(e){
     if (e.key === 'Escape') {
-      document.querySelectorAll('.ethos-modal-backdrop.open').forEach(function(m){ m.classList.remove('open'); });
+      const top = _ethosTopOverlay();
+      if (top) {
+        e.preventDefault();
+        e.stopPropagation();
+        _ethosCloseOverlay(top);
+      }
+      return;
+    }
+    if (e.key === 'Tab') {
+      const top = _ethosTopOverlay();
+      if (!top) return;
+      const items = _ethosFocusable(top);
+      if (!items.length) {
+        e.preventDefault();
+        if (!top.hasAttribute('tabindex')) top.setAttribute('tabindex', '-1');
+        top.focus({ preventScroll: true });
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !top.contains(active)) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      } else if (active === last || !top.contains(active)) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
+      }
     }
   });
+
+  document.addEventListener('focusin', function(event){
+    const top = _ethosTopOverlay();
+    if (!top || top.contains(event.target)) return;
+    const items = _ethosFocusable(top);
+    const target = items[0] || top;
+    if (target === top && !top.hasAttribute('tabindex')) top.setAttribute('tabindex', '-1');
+    if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+  });
+
+  const _ethosOverlayObserver = new MutationObserver(function(mutations){
+    for (const mutation of mutations) {
+      if (mutation.target && mutation.target.nodeType === 1 && mutation.target.matches(_ETHOS_OVERLAY_BASE)) {
+        _ethosSyncOverlays();
+        return;
+      }
+    }
+  });
+  if (document.body) {
+    _ethosOverlayObserver.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    _ethosSyncOverlays();
+  } else {
+    document.addEventListener('DOMContentLoaded', _ethosSyncOverlays, { once: true });
+  }
+
   document.querySelectorAll('.ethos-modal-backdrop').forEach(function(m){
     m.addEventListener('click', function(e){
       if (e.target === m) m.classList.remove('open');

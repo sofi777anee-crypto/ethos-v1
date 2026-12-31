@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = ["tzdata>=2024.1"]
 
 [project.optional-dependencies]
-browser = ["playwright>=1.48.0"]
+browser = ["playwright>=1.48.0,<2"]
 
 [project.scripts]
 general-agent = "main:main"
