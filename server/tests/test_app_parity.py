@@ -127,6 +127,86 @@ class AndroidApiAndModelTests(unittest.TestCase):
         self.assertIn("ClipboardManager", snippet)
 
 
+class AndroidCronOptionsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.api = (APP / "data" / "EthosApi.kt").read_text(encoding="utf-8")
+        cls.vm = (APP / "ui" / "EthosViewModel.kt").read_text(encoding="utf-8")
+        cls.profile = (APP / "ui" / "screens" / "ProfileScreen.kt").read_text(encoding="utf-8")
+
+    def test_cron_api_sends_advanced_options(self):
+        for marker in ("suspend fun createScheduledTask(", "suspend fun updateScheduledTask("):
+            start = self.api.index(marker)
+            snippet = self.api[start:start + 2400]
+            for field in (
+                'put("interval_minutes"',
+                'put("project"',
+                'put("run_option"',
+                'put("agent"',
+                'put("sandbox"',
+            ):
+                self.assertIn(field, snippet, f"{marker} missing {field}")
+
+    def test_view_model_forwards_advanced_schedule_options(self):
+        for marker in ("fun createScheduledTask(", "fun updateScheduledTask("):
+            start = self.vm.index(marker)
+            snippet = self.vm[start:start + 2600]
+            for param in (
+                "intervalMinutes: Int",
+                "project: String",
+                "runOption: String",
+                "agent: String",
+                "sandbox: String",
+            ):
+                self.assertIn(param, snippet, f"{marker} missing {param}")
+            for forwarded in (
+                "intervalMinutes = intervalMinutes",
+                "project = project",
+                "runOption = runOption",
+                "agent = agent",
+                "sandbox = sandbox",
+            ):
+                self.assertIn(forwarded, snippet, f"{marker} missing {forwarded}")
+
+    def test_scheduled_task_dialog_exposes_advanced_options(self):
+        start = self.profile.index("private fun ScheduledTaskDialog(")
+        end = self.profile.index("private fun SmallAction(", start)
+        snippet = self.profile[start:end]
+        for label in (
+            '"Interval"',
+            '"Interval (minutes)"',
+            '"Advanced settings"',
+            '"Run option"',
+            '"Same task"',
+            '"New task"',
+            '"Agent"',
+            '"Fast"',
+            '"Pro"',
+            '"Project"',
+            '"None"',
+            '"Execution sandbox"',
+            '"Auto (Docker)"',
+            '"Local"',
+        ):
+            self.assertIn(label, snippet, f"ScheduledTaskDialog missing {label}")
+        self.assertIn("projects: List<JsonObject>", snippet)
+        self.assertIn("intervalMinutes", snippet)
+        self.assertIn("onSave(", snippet)
+
+    def test_dialog_receives_projects_and_forwards_options(self):
+        start = self.profile.index("if (scheduledTaskDialog) ScheduledTaskDialog(")
+        snippet = self.profile[start:start + 2200]
+        self.assertIn("projects = state.projects", snippet)
+        for field in (
+            "intervalMinutes",
+            "project",
+            "runOption",
+            "agent",
+            "sandbox",
+        ):
+            self.assertIn(field, snippet)
+
+
 class AndroidTranslationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -145,6 +225,20 @@ class AndroidTranslationTests(unittest.TestCase):
             ("Command output", "مخرجات الأمر"),
             ("Use template", "استخدام القالب"),
             ("No templates available", "لا توجد قوالب متاحة"),
+            ("Interval", "فاصل زمني"),
+            ("Interval (minutes)", "الفاصل الزمني (دقائق)"),
+            ("Advanced settings", "إعدادات متقدمة"),
+            ("Run option", "خيار التشغيل"),
+            ("Same task", "نفس المهمة"),
+            ("New task", "مهمة جديدة"),
+            ("Agent", "الوكيل"),
+            ("Fast", "سريع"),
+            ("Pro", "احترافي"),
+            ("Project", "المشروع"),
+            ("None", "بلا"),
+            ("Execution sandbox", "بيئة التنفيذ"),
+            ("Auto (Docker)", "تلقائي (Docker)"),
+            ("Local", "محلي"),
         ):
             self.assertIn(f'"{english}" to "{arabic}"', self.theme)
 

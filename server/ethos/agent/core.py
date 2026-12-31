@@ -2723,19 +2723,127 @@ class GeneralAIAgent:
                 raw = self.run(f"المخرج السابق لم يكن JSON صالحاً بالمفاتيح المطلوبة {required_keys}. أعد الإخراج بصيغة JSON فقط.")
         return {"raw": raw, "error": "Failed to produce valid structured JSON"}
 
+    def _cron_agent_config(self, job: Dict[str, Any]) -> AgentConfig:
+        """Builds a per-run config so scheduled options never mutate the shared agent config."""
+        overrides: Dict[str, Any] = {}
+        agent_name = str(job.get("agent") or "Ethos").strip().lower()
+        if agent_name == "fast":
+            overrides["enable_reflection"] = False
+            overrides["enable_cache"] = True
+        elif agent_name == "pro":
+            overrides["enable_reflection"] = True
+            overrides["enable_cache"] = False
+        sandbox = str(job.get("sandbox") or "auto").strip().lower()
+        if sandbox == "local":
+            overrides["auto_docker_sandbox"] = False
+        elif sandbox in ("", "auto"):
+            auto_docker = self.config.auto_docker_sandbox
+            if auto_docker is None:
+                auto_docker = self.config.provider != "mock"
+            overrides["auto_docker_sandbox"] = auto_docker
+        if not overrides:
+            return self.config
+        return replace(self.config, **overrides)
+
+    def _cron_agent_policy(self, job: Dict[str, Any]) -> ToolPolicy:
+        """Inherits the parent security policy and applies the per-job confirmation option."""
+        return replace(
+            self.policy,
+            confirmation_handler=None,
+            require_confirmation=not bool(job.get("skip_confirmations")),
+        )
+
+    def _save_profile_state_file(self, state: Dict[str, Any]) -> None:
+        pfile = self.config.profile_dir / "profile_state.json"
+        pfile.parent.mkdir(parents=True, exist_ok=True)
+        temporary = pfile.with_name(f".{pfile.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(temporary, pfile)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _bind_cron_project(self, session_id: str, project: str) -> None:
+        wanted = str(project or "").strip()
+        if not wanted:
+            return
+        pfile = self.config.profile_dir / "profile_state.json"
+        try:
+            state = json.loads(pfile.read_text(encoding="utf-8")) if pfile.is_file() else {}
+        except Exception:
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        projects = state.get("projects")
+        if not isinstance(projects, list):
+            projects = []
+            state["projects"] = projects
+        entry = None
+        for item in projects:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("id") or "").strip()
+            item_name = str(item.get("name") or "").strip()
+            if item_id == wanted or (item_name and item_name.lower() == wanted.lower()):
+                entry = item
+                break
+        if entry is None:
+            return
+        name = str(entry.get("name") or "").strip()
+        pid = str(entry.get("id") or "").strip()
+        if not name:
+            return
+        if pid:
+            mapping = state.get("session_projects")
+            if not isinstance(mapping, dict):
+                mapping = {}
+                state["session_projects"] = mapping
+            mapping[session_id] = pid
+            self._save_profile_state_file(state)
+        try:
+            self.session_store.update_session_meta(session_id, project_name=name)
+        except Exception:
+            pass
+
     def run_due_cron_jobs(self) -> List[Dict[str, Any]]:
         """Executes any scheduled cron jobs that are due."""
         def run_scheduled_task(prompt: str, job: Dict[str, Any]) -> Dict[str, str]:
             title = str(job.get("name") or "Scheduled task").strip() or "Scheduled task"
-            session_id = self.session_store.new_session(title=title)
+            run_option = str(job.get("run_option") or "same").strip().lower()
+            session_id = ""
+            reused = False
+            if run_option != "new":
+                candidate = str(job.get("last_session_id") or "").strip()
+                if candidate:
+                    meta = self.session_store.get_session_meta(candidate)
+                    if meta.get("created_at"):
+                        session_id = candidate
+                        reused = True
+            if not session_id:
+                session_id = self.session_store.new_session(title=title)
+            self._bind_cron_project(session_id, str(job.get("project") or ""))
             scheduled_agent = GeneralAIAgent(
-                config=self.config,
+                config=self._cron_agent_config(job),
                 llm=self.llm,
                 fallback_llm=self.fallback_llm,
                 _is_subagent=True,
+                policy=self._cron_agent_policy(job),
                 session_store=self.session_store,
                 initial_session_id=session_id,
             )
+            if reused:
+                try:
+                    for row in self.session_store.get_session_messages(session_id):
+                        scheduled_agent.conversation.add(Message(
+                            role=str(row.get("role") or "user"),
+                            content=str(row.get("content") or ""),
+                            timestamp=str(row.get("timestamp") or ""),
+                        ))
+                except Exception:
+                    pass
             try:
                 output = scheduled_agent.run(prompt)
                 return {"output": output, "session_id": session_id}

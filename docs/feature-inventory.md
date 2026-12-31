@@ -26,7 +26,7 @@
 | Mobile app builder (PWA/React Native) | PARTIAL | يولّد سقالات ومصدر وZIP، ليس APK/IPA |
 | Video timeline | CONFIG_REQUIRED | CRUD حقيقي + render عبر ffmpeg/espeak |
 | Multi-agent / planner / eval / snapshots | REAL | `multi_agent.py`, `planner.py`, `eval_harness.py`, `snapshots.py` |
-| Cron والمهام المجدولة | PARTIAL | التشغيل الحقيقي يعمل، لكن خيارات المشروع/الوكيل/الـ sandbox/skip-confirm تُخزَّن ولا تُطبَّق |
+| Cron والمهام المجدولة | REAL | التشغيل الحقيقي يطبّق خيارات المشروع/الوكيل/الـ sandbox/skip-confirm/run option (same/new) ويعيد استخدام الجلسة حسب الخيار |
 | Automations وConnectorsHub وMCP | REAL | endpoints موجودة؛ الواجهة غير موصولة بها |
 | Cloud sandbox (E2B/Docker) | CONFIG_REQUIRED | `cloud_sandbox.py` يرفض التشغيل بدون مفتاح E2B أو Docker |
 | Phone عبر ADB | CONFIG_REQUIRED | `backends.py` (`SystemDeviceManager`)؛ يحتاج adb + جهاز موصول |
@@ -204,7 +204,7 @@
 | Avatar/name card, Switch Model, Tokens Used | REAL | منتقي النماذج يدعم Presets مع الحفاظ على المزوّد + BYOK؛ صفحة Models تعرض المزوّد/النموذج/`base_url` |
 | Rate this app / bell Activity & Alerts / Info icon | REMOVED | أزيلت العناصر الوهمية |
 | Log out | REAL | `/api/auth/logout` |
-| Scheduled tasks (CRUD/run/toggle/delete/view result) | REAL | `/api/cron`; لا خيارات مشروع/وكيل/sandbox/interval |
+| Scheduled tasks (CRUD/run/toggle/delete/view result) | REAL | `/api/cron` مع خيارات interval/project/agent/sandbox/run option/skip confirmations المطبّقة على الخادم |
 | Projects (CRUD/assign/memory) | REAL | حذف بدون تأكيد |
 | Knowledge (CRUD/search/toggle) | REAL | `/api/knowledge/search`, profile state |
 | Mail Ethos | PARTIAL | حفظ metadata؛ Trigger يشغّل الوكيل ولا يرسل بريداً؛ يفشل مع 403 إلا إذا كان المرسل ضمن approved_senders |
@@ -238,6 +238,7 @@
 - Connectors/Integrations/Email/Phone/My computer مربوطة الآن بنماذج إعداد وخادم حقيقي (مع بقاء الحاجة لتهيئة الخدمات).
 - Preset النماذج يحافظ على المزوّد الحالي؛ BYOK مدعوم.
 - Home shortcuts كلها حقيقية؛ أزيلت الاختصارات غير المدعومة (Design Studio / Admin & Billing / Workspace Hub) ولا توجد صفحات Templates/Sandboxes مستقلة في التطبيق.
+- Scheduled tasks في التطبيق تدعم الآن interval/المشروع/الوكيل/الـ sandbox/خيار التشغيل/تخطي التأكيدات.
 - لا خطط/فواتير/ترقية؛ Wallet قراءة + Budget limit فقط.
 - Files بلا إنشاء/حذف/رفع/تنزيل للجهاز.
 
@@ -257,7 +258,6 @@
 - Connectors (الموقع والتطبيق) — موحّد مع Hub/MCP؛ الأدوات تتطلب تهيئة الخدمات.
 - Mail Ethos — يعتمد على SMTP/IMAP المهيأ عبر Email Gateway؛ بلا عنوان ثابت وهمي.
 - Sharing/Collaborate — روابط عامة قراءة فقط؛ لا صلاحيات تعاون.
-- Cron options المتقدمة — تُخزن ولا تُطبَّق.
 - Admin plan changes — منفصلة عن حصص الحسابات الحقيقية.
 - My computer للجهاز المحلي في التطبيق — Cloud Computers حقيقية؛ الاقتران بسطح المكتب غير متاح.
 - Account email/password edits في الموقع — metadata/Toast.
@@ -271,7 +271,7 @@
 5. Mail Ethos: توضيح أنه يتطلب SMTP/IMAP أو ربطه بـ Email Gateway؛ إزالة العنوان الثابت المضلل.
 6. Share/Collaborate: إما تنفيذ روابط عامة/صلاحيات حقيقية أو إخفاء الأزرار.
 7. ~~التطبيق: إزالة "قريباً" أو ربط الاختصارات الحقيقية؛ ربط Email/Phone/My computer/Connectors بنماذج حقيقية؛ إصلاح `selectModel` provider.~~ (تم)
-8. Cron: تطبيق خيارات المشروع/الوكيل/sandbox/skip-confirm.
+8. ~~Cron: تطبيق خيارات المشروع/الوكيل/sandbox/skip-confirm.~~ (تم)
 9. Account: تحديث البريد/كلمة المرور فعلياً مع تحقق، أو تحويلها لإعدادات بروفايل فقط بتسمية واضحة.
 10. Admin/Billing: ربط الخطط بحصص الحسابات الحقيقية أو توضيح أنها Portal إداري محلي.
 
