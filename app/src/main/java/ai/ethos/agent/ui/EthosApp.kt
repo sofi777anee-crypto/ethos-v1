@@ -208,6 +208,8 @@ fun EthosApp(
                 onRunScheduledTask = viewModel::runScheduledTask,
                 onDeleteScheduledTask = viewModel::deleteScheduledTask,
                 onOpenScheduledResult = viewModel::openScheduledResult,
+                onLoadAdminBilling = viewModel::loadAdminBilling,
+                onSetAccountPlan = viewModel::setAccountPlan,
                 onCreateProject = { name, instructions -> viewModel.createProject(name, instructions) },
                 onUpdateProject = viewModel::updateProject,
                 onAssignProject = viewModel::assignCurrentTaskToProject,

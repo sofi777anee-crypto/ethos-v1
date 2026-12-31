@@ -17,12 +17,12 @@ class AndroidHomeShortcutTests(unittest.TestCase):
         self.assertNotIn("onComingSoon", self.home)
         self.assertNotIn("coming in the next parity milestone", self.home)
         self.assertNotIn("Design Studio", self.home)
-        self.assertNotIn("Admin & Billing", self.home)
         self.assertNotIn("Workspace Hub", self.home)
 
     def test_home_shortcuts_open_real_subpages_or_screens(self):
-        for subpage in ("models", "my-computer", "projects", "scheduled", "templates", "connectors"):
+        for subpage in ("models", "my-computer", "projects", "scheduled", "templates", "connectors", "admin-billing"):
             self.assertIn(f'subpage = "{subpage}"', self.home)
+        self.assertIn("Admin & Billing", self.home)
         self.assertIn("opensFiles = true", self.home)
         self.assertIn("opensProfile = true", self.home)
         self.assertIn("onOpenSubpage = viewModel::openProfileAt", self.app)
@@ -257,6 +257,62 @@ class AndroidAccountSecurityTests(unittest.TestCase):
         self.assertIn("accountMode = false", self.vm)
 
 
+class AndroidAdminBillingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.api = (APP / "data" / "EthosApi.kt").read_text(encoding="utf-8")
+        cls.vm = (APP / "ui" / "EthosViewModel.kt").read_text(encoding="utf-8")
+        cls.profile = (APP / "ui" / "screens" / "ProfileScreen.kt").read_text(encoding="utf-8")
+        cls.home = (APP / "ui" / "screens" / "HomeScreen.kt").read_text(encoding="utf-8")
+        cls.app = (APP / "ui" / "EthosApp.kt").read_text(encoding="utf-8")
+
+    def test_api_supports_admin_overview_and_plan_update_with_token_header(self):
+        start = self.api.index("suspend fun adminOverview(")
+        snippet = self.api[start:start + 1100]
+        self.assertIn("/api/admin/overview", snippet)
+        self.assertIn("X-Admin-Token", snippet)
+        self.assertIn("suspend fun adminSetPlan(", snippet)
+        self.assertIn("/api/admin/billing", snippet)
+        self.assertIn('put("action", "set_plan")', snippet)
+        self.assertIn('put("account_id", accountId)', snippet)
+        self.assertIn("headers: Map<String, String> = emptyMap()", self.api)
+
+    def test_view_model_loads_admin_data_and_applies_real_plan(self):
+        self.assertIn("val adminData: JsonObject? = null", self.vm)
+        self.assertIn("val adminToken: String = \"\"", self.vm)
+        start = self.vm.index("fun loadAdminBilling(")
+        snippet = self.vm[start:start + 1500]
+        self.assertIn("api.adminOverview(", snippet)
+        self.assertIn("adminData = data", snippet)
+        plan_start = self.vm.index("fun setAccountPlan(")
+        plan_snippet = self.vm[plan_start:plan_start + 1600]
+        self.assertIn("api.adminSetPlan(", plan_snippet)
+        self.assertIn("api.adminOverview(", plan_snippet)
+        self.assertIn('toast = "Plan updated"', plan_snippet)
+
+    def test_profile_exposes_admin_billing_subpage_and_callbacks(self):
+        self.assertIn('ProfileMenuItem("Admin & Billing"', self.profile)
+        self.assertIn('"admin-billing" -> {', self.profile)
+        start = self.profile.index('"admin-billing" -> {')
+        snippet = self.profile[start:start + 12000]
+        for marker in (
+            "registered_accounts",
+            "Admin token (ETHOS_ADMIN_TOKEN)",
+            "Load admin overview",
+            "onLoadAdminBilling",
+            "onSetAccountPlan",
+            "Local portal",
+            "No registered accounts yet.",
+        ):
+            self.assertIn(marker, snippet)
+        self.assertIn("onLoadAdminBilling = viewModel::loadAdminBilling", self.app)
+        self.assertIn("onSetAccountPlan = viewModel::setAccountPlan", self.app)
+
+    def test_home_shortcut_opens_admin_billing(self):
+        self.assertIn('HomeShortcut("Admin & Billing"', self.home)
+        self.assertIn('subpage = "admin-billing"', self.home)
+
+
 class AndroidTranslationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -297,6 +353,17 @@ class AndroidTranslationTests(unittest.TestCase):
             ("Password updated", "تم تحديث كلمة المرور"),
             ("Could not update account", "تعذّر تحديث الحساب"),
             ("Sign in with an account to change your email or password.", "سجّل الدخول بحساب لتغيير البريد الإلكتروني أو كلمة المرور."),
+            ("Admin & Billing", "الإدارة والفواتير"),
+            ("Admin token (ETHOS_ADMIN_TOKEN)", "رمز المشرف (ETHOS_ADMIN_TOKEN)"),
+            ("Admin token is required", "رمز المشرف مطلوب"),
+            ("Load admin overview", "تحميل نظرة المشرف"),
+            ("Registered accounts", "الحسابات المسجّلة"),
+            ("No registered accounts yet.", "لا توجد حسابات مسجّلة بعد."),
+            ("Local portal", "البوابة المحلية"),
+            ("Plan updated", "تم تحديث الخطة"),
+            ("Could not update plan", "تعذّر تحديث الخطة"),
+            ("Enter the server's ETHOS_ADMIN_TOKEN. Plans applied to a registered account update its real token quota and login plan.", "أدخل رمز ETHOS_ADMIN_TOKEN الخاص بالخادم. تطبيق الخطة على حساب مسجّل يحدّث حصة الرموز الحقيقية وخطة تسجيل الدخول."),
+            ("Enter the admin token to load accounts and billing.", "أدخل رمز المشرف لتحميل الحسابات والفواتير."),
         ):
             self.assertIn(f'"{english}" to "{arabic}"', self.theme)
 

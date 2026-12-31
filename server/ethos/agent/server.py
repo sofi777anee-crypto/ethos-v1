@@ -83,6 +83,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterable, Optional
 
+from .accounts import PLAN_QUOTAS
 from .core import GeneralAIAgent
 from .cron import CronWorker
 from .delivery_gate import verify_hosted_site
@@ -1192,6 +1193,14 @@ def create_http_server(
                     return
                 with target_lock:
                     ov = target_agent.billing_portal.get_admin_overview(target_agent)
+                    registered = tenant_manager.account_manager.list_accounts()
+                    plans = ov.get("plans")
+                    if isinstance(plans, dict):
+                        for plan_name, cfg in plans.items():
+                            if isinstance(cfg, dict) and plan_name in PLAN_QUOTAS:
+                                cfg["account_token_quota"] = PLAN_QUOTAS[plan_name]
+                    ov["registered_accounts"] = registered
+                    ov["registered_accounts_count"] = len(registered)
                     def_bill = target_agent.billing_portal.get_account_billing("default")
                 self._send_json(200, {"ok": True, "overview": ov, "default_billing": def_bill})
                 return
@@ -2171,23 +2180,92 @@ def create_http_server(
                 return
             if self.path == "/api/admin/billing":
                 action = str(body.get("action") or "get").strip().lower()
-                aid = str(body.get("account_id") or "default").strip()
+                aid = str(body.get("account_id") or body.get("user_id") or "default").strip() or "default"
+                plan = str(body.get("plan") or "free").strip().lower()
+                account_manager = tenant_manager.account_manager
+                is_local = aid in ("default", "local")
+                real_acct = None if is_local else account_manager.find_account(aid)
                 try:
+                    if action == "set_plan":
+                        if is_local:
+                            with target_lock:
+                                res = target_agent.billing_portal.set_plan("default", plan)
+                            self._send_json(200, {"ok": True, "billing": res, "scope": "local"})
+                            return
+                        if not real_acct:
+                            self._send_json(404, {
+                                "error": "Account not found. Use a registered user_id/email or 'default' for the local portal.",
+                            })
+                            return
+                        with target_lock:
+                            res = target_agent.billing_portal.set_plan(real_acct["user_id"], plan)
+                        updated = account_manager.update_plan(real_acct["user_id"], plan)
+                        self._send_json(200, {
+                            "ok": True,
+                            "billing": res,
+                            "account": updated,
+                            "scope": "account",
+                        })
+                        return
+                    if action == "record_usage":
+                        tokens = int(body.get("tokens") or 0)
+                        cost = float(body.get("cost_usd") or 0.0)
+                        if real_acct:
+                            account_manager.record_usage(real_acct["user_id"], tokens)
+                            with target_lock:
+                                res = target_agent.billing_portal.record_usage(real_acct["user_id"], tokens, cost)
+                            self._send_json(200, {
+                                "ok": True,
+                                "billing": res,
+                                "account": account_manager.get_account(real_acct["user_id"]),
+                                "scope": "account",
+                            })
+                            return
+                        if not is_local:
+                            self._send_json(404, {"error": "Account not found."})
+                            return
+                        with target_lock:
+                            res = target_agent.billing_portal.record_usage("default", tokens, cost)
+                        self._send_json(200, {"ok": True, "billing": res, "scope": "local"})
+                        return
+                    if action == "check_quota":
+                        if real_acct:
+                            allowed, remaining = account_manager.check_quota(real_acct["user_id"])
+                            self._send_json(200, {
+                                "ok": True,
+                                "scope": "account",
+                                "account_id": real_acct["user_id"],
+                                "plan": real_acct["plan"],
+                                "allowed": allowed,
+                                "remaining_tokens": remaining,
+                                "reason": "" if allowed else "Token quota exceeded.",
+                            })
+                            return
+                        if not is_local:
+                            self._send_json(404, {"error": "Account not found."})
+                            return
+                        with target_lock:
+                            res = target_agent.billing_portal.check_quota("default")
+                        self._send_json(200, {"ok": True, "scope": "local", **res})
+                        return
+                    if real_acct:
+                        with target_lock:
+                            res = target_agent.billing_portal.get_account_billing(real_acct["user_id"])
+                        self._send_json(200, {
+                            "ok": True,
+                            "billing": res,
+                            "account": real_acct,
+                            "scope": "account",
+                        })
+                        return
+                    if not is_local:
+                        self._send_json(404, {"error": "Account not found."})
+                        return
                     with target_lock:
-                        if action == "set_plan":
-                            res = target_agent.billing_portal.set_plan(aid, str(body.get("plan") or "free"))
-                            self._send_json(200, {"ok": True, "billing": res})
-                            return
-                        if action == "record_usage":
-                            res = target_agent.billing_portal.record_usage(aid, int(body.get("tokens") or 0), float(body.get("cost_usd") or 0.0))
-                            self._send_json(200, {"ok": True, "billing": res})
-                            return
-                        if action == "check_quota":
-                            res = target_agent.billing_portal.check_quota(aid)
-                            self._send_json(200, {"ok": True, **res})
-                            return
-                        res = target_agent.billing_portal.get_account_billing(aid)
-                    self._send_json(200, {"ok": True, "billing": res})
+                        res = target_agent.billing_portal.get_account_billing("default")
+                    self._send_json(200, {"ok": True, "billing": res, "scope": "local"})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return

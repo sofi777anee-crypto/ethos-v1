@@ -7,7 +7,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from .db import managed_connection
@@ -225,15 +225,50 @@ class AccountManager:
             )
             conn.commit()
 
-    def update_plan(self, user_id: str, plan: str, token_quota: Optional[int] = None) -> Dict[str, Any]:
-        clean_plan = plan.strip().lower()
-        quota = token_quota if token_quota is not None else PLAN_QUOTAS.get(clean_plan, 100_000)
+    def list_accounts(self) -> List[Dict[str, Any]]:
         with managed_connection(self._connect()) as conn:
-            conn.execute(
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT user_id, email, plan, token_quota, tokens_used, created_at FROM users ORDER BY created_at ASC"
+            ).fetchall()
+        accounts: List[Dict[str, Any]] = []
+        for row in rows:
+            data = dict(row)
+            data["remaining_tokens"] = max(0, data["token_quota"] - data["tokens_used"])
+            accounts.append(data)
+        return accounts
+
+    def find_account(self, identifier: str) -> Optional[Dict[str, Any]]:
+        ident = str(identifier or "").strip()
+        if not ident:
+            return None
+        acct = self.get_account(ident)
+        if acct:
+            return acct
+        if "@" in ident:
+            with managed_connection(self._connect()) as conn:
+                conn.row_factory = sqlite3.Row
+                row = conn.execute(
+                    "SELECT user_id FROM users WHERE email = ?",
+                    (ident.lower(),),
+                ).fetchone()
+            if row:
+                return self.get_account(row["user_id"])
+        return None
+
+    def update_plan(self, user_id: str, plan: str, token_quota: Optional[int] = None) -> Dict[str, Any]:
+        clean_plan = (plan or "").strip().lower()
+        if clean_plan not in PLAN_QUOTAS:
+            raise ValueError(f"Unknown plan '{plan}'. Choose from: {', '.join(PLAN_QUOTAS.keys())}")
+        quota = token_quota if token_quota is not None else PLAN_QUOTAS[clean_plan]
+        with managed_connection(self._connect()) as conn:
+            cur = conn.execute(
                 "UPDATE users SET plan = ?, token_quota = ? WHERE user_id = ?",
                 (clean_plan, int(quota), user_id),
             )
             conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError("Account not found.")
         return self.get_account(user_id) or {}
 
     def _verify_current_password(self, user_id: str, current_password: Optional[str]) -> None:

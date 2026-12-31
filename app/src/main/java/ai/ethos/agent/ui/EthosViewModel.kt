@@ -115,6 +115,8 @@ data class EthosUiState(
     val dataControls: JsonObject? = null,
     val evalData: JsonObject? = null,
     val walletData: JsonObject? = null,
+    val adminData: JsonObject? = null,
+    val adminToken: String = "",
     val cloudComputers: CloudComputerState = CloudComputerState(),
     val browserData: JsonObject? = null,
     val phoneInfo: JsonObject? = null,
@@ -811,6 +813,15 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             "wallet" -> {
                 val data = api.wallet()
                 _uiState.update { it.copy(walletData = data, subLoading = false) }
+            }
+            "admin-billing" -> {
+                val token = _uiState.value.adminToken.trim()
+                if (token.isBlank()) {
+                    _uiState.update { it.copy(subLoading = false) }
+                } else {
+                    val data = api.adminOverview(token)
+                    _uiState.update { it.copy(adminData = data, subLoading = false, subError = null) }
+                }
             }
             "my-computer" -> {
                 val profile = runCatching { api.profileState() }.getOrNull()
@@ -1879,6 +1890,77 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         subLoading = false,
                         subError = e.message,
                         toast = e.message ?: "Could not update password",
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadAdminBilling(token: String) {
+        val clean = token.trim()
+        if (clean.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    adminToken = "",
+                    adminData = null,
+                    subLoading = false,
+                    subError = "Admin token is required",
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(adminToken = clean, subLoading = true, subError = null) }
+        viewModelScope.launch {
+            try {
+                val data = api.adminOverview(clean)
+                _uiState.update {
+                    it.copy(adminData = data, subLoading = false, subError = null)
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        adminData = null,
+                        subLoading = false,
+                        subError = e.message ?: "Admin access required.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAccountPlan(accountId: String, plan: String) {
+        val token = _uiState.value.adminToken.trim()
+        if (token.isBlank()) {
+            _uiState.update {
+                it.copy(subError = "Admin token is required", toast = "Admin token is required")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val result = api.adminSetPlan(token, accountId, plan)
+                val updated = result.obj("account")
+                if (updated != null && updated.str("user_id") == _uiState.value.userId) {
+                    val updatedPlan = updated.str("plan").ifBlank { plan }
+                    settings.userPlan = updatedPlan
+                    _uiState.update { it.copy(userPlan = updatedPlan) }
+                }
+                val data = api.adminOverview(token)
+                _uiState.update {
+                    it.copy(
+                        adminData = data,
+                        subLoading = false,
+                        subError = null,
+                        toast = "Plan updated",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not update plan",
                     )
                 }
             }
