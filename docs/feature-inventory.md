@@ -1,0 +1,284 @@
+# جرد الميزات — الموقع، التطبيق، والخادم
+
+تاريخ الجرد: 2026-12-31  
+المصادر: `website/ethos/web/index.html`، `app/src/main/java/ai/ethos/agent/`، `server/ethos/agent/`، `server/tests/`.
+
+التصنيف المستعمل:
+
+- **REAL**: الواجهة تستدعي endpoint/أداة حقيقية تنفذ العمل من البداية للنهاية.
+- **CONFIG_REQUIRED**: التنفيذ حقيقي لكن يتطلب إعداداً خارجياً (مفتاح API، SMTP/IMAP، OAuth، ADB، Docker/E2B، Chrome/Playwright، ffmpeg، خدمة نظام).
+- **PARTIAL**: جزء حقيقي وجزء ناقص/غير مفروض/مكسور.
+- **UI_ONLY**: واجهة فقط، أو حفظ metadata بدون أثر حقيقي، أو Toast/رسالة "قريباً".
+
+---
+
+## 1) الخادم — النواة
+
+| المجال | الحالة | ملاحظة |
+|---|---|---|
+| المحادثة SSE، الإلغاء، التاريخ، الجلسات | REAL | `/api/chat/stream`, `/api/chat/cancel`, `/api/sessions/*`, `/api/history` |
+| الحسابات (تسجيل/دخول/خروج/حذف) | REAL | PBKDF2 + جلسات HttpOnly + API keys (`accounts.py`) |
+| الذاكرة قصيرة/طويلة المدى، المعرفة، المشاريع | REAL | `memory.py`, `long_term_memory.py`, `project_memory.py` |
+| الملفات والتعديل والتنزيل | REAL | قراءة/كتابة/معاينة/تنزيل مع حصر المسار |
+| تنفيذ الأوامر والبايثون والأدوات (147 أداة) | REAL | `tools.py` كلها تنفيذ حقيقي؛ `mock` provider للاختبارات فقط |
+| المتصفح (Chrome/Playwright) والبحث | CONFIG_REQUIRED | `browser.py`, `search.py`; يحتاج Chrome/Playwright ومفتاح بحث |
+| نشر المواقع والتطبيقات والألعاب | REAL | `webapp_host.py`, `game_sandbox.py`, `public_preview.py` |
+| Mobile app builder (PWA/React Native) | PARTIAL | يولّد سقالات ومصدر وZIP، ليس APK/IPA |
+| Video timeline | CONFIG_REQUIRED | CRUD حقيقي + render عبر ffmpeg/espeak |
+| Multi-agent / planner / eval / snapshots | REAL | `multi_agent.py`, `planner.py`, `eval_harness.py`, `snapshots.py` |
+| Cron والمهام المجدولة | PARTIAL | التشغيل الحقيقي يعمل، لكن خيارات المشروع/الوكيل/الـ sandbox/skip-confirm تُخزَّن ولا تُطبَّق |
+| Automations وConnectorsHub وMCP | REAL | endpoints موجودة؛ الواجهة غير موصولة بها |
+| Cloud sandbox (E2B/Docker) | CONFIG_REQUIRED | `cloud_sandbox.py` يرفض التشغيل بدون مفتاح E2B أو Docker |
+| Phone عبر ADB | CONFIG_REQUIRED | `backends.py` (`SystemDeviceManager`)؛ يحتاج adb + جهاز موصول |
+| Desktop pairing/daemon | PARTIAL | بروتوكول pairing/أوامر موجود، لكن `desktop_daemon_rust/` غير موجود في المستودع |
+| Email Gateway (SMTP/IMAP) | CONFIG_REQUIRED | إرسال واستقبال حقيقيان عبر بريدك وكلمة مرور تطبيق |
+| Google Workspace | CONFIG_REQUIRED | OAuth حقيقي مع `GOOGLE_CLIENT_ID/SECRET` |
+| Integrations (Slack/Telegram/Cue) | CONFIG_REQUIRED | إرسال عبر tokens/webhooks؛ webhooks الواردة تحتاج إعداد auth |
+| Billing portal / Admin | PARTIAL | خطط/فواتير محلية فقط، بلا بوابة دفع؛ لا تغيّر حصص الحسابات الحقيقية |
+| Wallet / budget | UI_ONLY | تخزين `budget_limit_usd` فقط، غير مفروض في أي مكان |
+| Browser extension bridge | CONFIG_REQUIRED | يحتاج إضافة متصفح خارجية غير موجودة في المستودع |
+| Knowledge / skills / templates | REAL | حفظ، تفعيل، بحث، إنشاء SKILL.md |
+
+---
+
+## 2) الموقع (`website/ethos/web/index.html`)
+
+### عام والمصادقة
+
+| العنصر | الحالة | ما يحدث فعلاً |
+|---|---|---|
+| تسجيل الدخول / إنشاء حساب | REAL | `/api/auth/register`, `/api/auth/login` |
+| Continue as Local Guest | CONFIG_REQUIRED | فقط في وضع `local_open` على loopback |
+| Model pill / اختيار النموذج | CONFIG_REQUIRED | presets Gemini ثابتة + BYOK عبر `/api/models/discover` و`/api/model` |
+| Usage & Cost | REAL | `/api/usage` (مجموع الحساب) + تقييم `/api/usage/rating` |
+| Share: Only me/Public/Share now | UI_ONLY | علامات محلية + Toast؛ لا endpoint |
+| Copy link / WhatsApp / X / LinkedIn | UI_ONLY | رابط `?session=` لا يُقرأ في التطبيق ولا يوجد endpoint عام |
+| Collaborate / Invite | UI_ONLY | `/api/session/collaborators` يخزّن email/role فقط؛ لا دعوة ولا صلاحيات |
+| Workspace drawer (Terminal/Editor/Browser/Plan/Files/Usage/Tools/Traces) | REAL (قراءة) | عرض SSE و`/api/files`, `/api/traces`, `/api/plan`؛ بدون إدخال أوامر |
+| Resume / Continue | REAL | `/api/sessions/resume`, `/api/sessions/continue` |
+
+### الصفحة الرئيسية (All Tasks)
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| قائمة المهام والبحث والتبديل وNew task | REAL | البحث محلي فوق الجلسات المحمّلة |
+| Models card | CONFIG_REQUIRED | نفس نافذة النماذج |
+| Computers card | REAL | عارض traces حقيقي، ليس كونسول حاسوب |
+| Projects card | REAL | `/api/projects` |
+| Design Studio card | REAL | `/design-studio` + `/api/canvas` (SVG/HTML export) |
+| Admin & Billing card | PARTIAL | يتطلب `ETHOS_ADMIN_TOKEN`؛ الخطة تُغيّر حساب `default` فقط |
+| Library card | REAL | صفحة الملفات |
+| Scheduled card | PARTIAL | CRUD حقيقي؛ خيارات متقدمة تُتجاهل |
+| Account card | REAL | نافذة المصادقة |
+| Workspace Hub card | PARTIAL | Apps/Games وStorage/Backup تعمل؛ تبويب Automations & Connectors فارغ دائماً بسبب mismatch في أسماء الحقول |
+| Task Templates card | REAL | `/api/templates` تملأ الـ prompt فقط |
+
+### المحادثة (Composer / Dots)
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| Send / Stream / Cancel / Queue / Steer | REAL | `/api/chat/stream`, `/api/chat/cancel` |
+| أوضاع Composer (Slides/Website/Apps/Spreadsheets/Games/Research/Email) | PARTIAL | مجرد prefix للنص، بدون تخصيص أدوات أو تنسيق إخراج |
+| رفع ملفات / صور / كاميرا | PARTIAL / مكسور | الواجهة ترسل multipart بينما الخادم يرفض إلا JSON |
+| Library / Recent tasks / Skills | REAL / UI_ONLY / REAL قراءة | Recent tasks قائمة غير قابلة للنقر |
+| Connectors pill/sheet | UI_ONLY | يكتب `connectors.json` أسماء فقط؛ غير موصول بـ ConnectorsHub/MCP/OAuth |
+| Ethos's computer live timeline | REAL | `/api/traces` + أحداث SSE |
+| Voice input | CONFIG_REQUIRED | Web Speech API في المتصفح + قاموس محلي |
+| Add to project | REAL | `/api/projects` + `/api/session/meta` |
+| Copy task link | UI_ONLY | الرابط لا يُفتح |
+| Rename / Pin / Favorite / Archive | REAL | `/api/session/meta` |
+| Schedule task | PARTIAL | يفتح الجدولة |
+| Quote in new task | REAL | جلسة جديدة + اقتباس |
+| Delete task | REAL | `/api/session/delete` |
+
+### الملفات
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| List / Download | REAL | `/api/files`, `/api/files/download` |
+| Preview / Edit / Save | REAL | `/api/files/read`, `/api/files/write`; معاينة HTML sandboxed |
+| Upload | PARTIAL / مكسور | multipart مرفوض |
+
+### البروفايل والصفحات الفرعية
+
+| الصفحة/الإجراء | الحالة | ملاحظة |
+|---|---|---|
+| Account: name/email/avatar | UI_ONLY (metadata) | لا يحدّث حساب الدخول الحقيقي في الموقع |
+| Sign-in & security | UI_ONLY | Toast فقط |
+| Logout / Delete Account | REAL | `/api/account/logout`, `/api/account/delete` |
+| Language / Appearance | REAL | حفظ + ترجمة/ثيم |
+| Voice input dictionary | REAL (عميل) | يصحّح نص Web Speech فقط |
+| Knowledge (تفعيل/إضافة/تعديل/حذف/بحث) | REAL | `/api/profile/state` + `/api/knowledge/search` |
+| Mail Ethos: العنوان | UI_ONLY | `soufyane@ethos.bot` ثابت للجميع |
+| Mail Ethos: workflows/senders | UI_ONLY metadata | لا بريد وارد حقيقي |
+| Mail Ethos: Run Email Task | PARTIAL | يشغّل مهمة محلياً؛ لا إرسال/استقبال SMTP/IMAP |
+| Data controls | PARTIAL | تصنيف heuristic: كل HTML = مواقع، كل كود = تطبيقات، كل الملفات = shared |
+| Cloud Browser (persist login/cookies) | CONFIG_REQUIRED | حقيقي عبر `browser.py`; يحتاج Chrome/Playwright |
+| Skills | REAL | `/api/skills`, `/api/skills/manage`; 3 مهارات demo ثابتة عند الفشل |
+| Connectors: Trip/Google/Calendar/Gmail/Slack | UI_ONLY | قائمة ثابتة + sheet محلي |
+| Integrations (Slack/Telegram/Cue) | PARTIAL / CONFIG_REQUIRED | tokens تُحفظ وتُستعمل؛ Test Webhook يشتغل بـ `skip_outbound=true` فلا يرسل رسالة فعلية |
+| Email (email-agent) | CONFIG_REQUIRED | SMTP/IMAP حقيقي عبر `EmailGateway` |
+| Phone: Scan ADB Devices | CONFIG_REQUIRED | `GET /api/phone/devices` فقط قراءة؛ لا واجهة للأوامر |
+| My computer: telemetry | REAL | `/api/computer/status` |
+| My computer: Add your device | UI_ONLY | يخزن name/host/token فقط؛ لا يتصل بـ desktop daemon |
+| My computer: Create a Cloud Computer | UI_ONLY | يضيف metadata فقط؛ `CloudSandboxManager` غير مستدعى |
+| Wallet: usage/cost | REAL | `/api/wallet` + `/api/usage` |
+| Wallet: Budget | UI_ONLY | يُحفظ ولا يُفرض |
+| Wallet: Payment / billing tags | UI_ONLY | لا بوابة دفع، والمودال غير قابل للوصول من زر |
+| Projects (CRUD/assign/memory) | REAL | `/api/projects`, `/api/projects/{id}/memory` |
+| Evaluation | REAL قراءة | بيانات eval/telemetry خام |
+| Rate this app / Get help / Version | UI_ONLY | Toast/نص ثابت |
+| Clear cache | REAL | `/api/cache/clear` |
+| Workspace Hub: Apps & Games | REAL عرض/فتح | لا واجهة إنشاء؛ الإنشاء عبر أدوات الوكيل |
+| Workspace Hub: Automations & Connectors | PARTIAL / مكسور العرض | مفاتيح استجابة غير متطابقة |
+| Workspace Hub: Storage & Backup | REAL | `/api/system/storage-stats`, `/api/system/backup` (بدون تنزيل/استرجاع) |
+| /admin | PARTIAL / CONFIG_REQUIRED | `ETHOS_ADMIN_TOKEN`؛ خطط منفصلة عن الحسابات الحقيقية |
+
+### قدرات خلفية غير مُتاحة من واجهة الموقع
+
+| القدرة | الحالة | الوصول |
+|---|---|---|
+| Hosted apps (`/api/apps`) | PARTIAL | عبر أدوات الوكيل فقط |
+| Games (`/api/games`) | PARTIAL | عبر أدوات الوكيل فقط |
+| Mobile app builder (`/api/mobile-apps`) | PARTIAL backend-only | لا شاشة موقع |
+| Video timelines (`/api/video-timelines`) | CONFIG_REQUIRED backend-only | يحتاج ffmpeg؛ أدوات الوكيل فقط |
+| Google Workspace tools/OAuth | CONFIG_REQUIRED | أدوات الوكيل؛ Connectors الويب لا يبدأ OAuth |
+
+---
+
+## 3) تطبيق أندرويد
+
+### الإعداد والدخول
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| Remote URL + Connect | REAL | `/healthz` + `/api/auth/me`; HTTPS إلزامي للبعيد |
+| مزوّد Gemini/OpenAI + نموذج | REAL (محلي) | يُحفظ في Keystore |
+| Start local server | CONFIG_REQUIRED | PRoot + تنزيل Ubuntu ARM64 + apt + فك `ethos-server.zip`؛ يحتاج إنترنت ومفتاح API |
+| Stop local | REAL | إيقاف الخدمة |
+| Login/Create Account | REAL | `/api/auth/login` / `register` |
+| Change Server | REAL | رجوع للإعداد |
+
+### الرئيسية
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| Profile icon | REAL | يفتح البروفايل ويحمّل الحالة |
+| Search | PARTIAL | فلترة محلية فوق المهام المحمّلة |
+| Task item / New task / FAB | REAL | `/api/session/switch`, `/api/sessions/reset` |
+| Shortcuts Account / Library / Scheduled | REAL | تفتح الشاشات |
+| Shortcuts Models / Computers / Projects / Design Studio / Admin & Billing / Workspace Hub / Task Templates | UI_ONLY | Toast: "coming in the next parity milestone" |
+
+### المحادثة
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| Streaming / Stop / Cancel / Queue / Steer | REAL | `/api/chat/stream`, `/api/chat/cancel` |
+| Suggestion chips | REAL | ترسل نصاً عادياً |
+| Share & Collaborate | UI_ONLY | نسخ النص فقط |
+| Usage & Cost | REAL | `/api/usage` + تقييم |
+| Add to chat (＋) | PARTIAL | يفتح Library فقط؛ لا رفع مرفقات |
+| Connectors | REAL nav إلى صفحة غير موصولة فعلياً | — |
+| Execution preview | PARTIAL | إعادة تشغيل محلية للخطوات المستلمة، لا كونسول حي |
+| Voice input | CONFIG_REQUIRED | RecognizerIntent الخاص بالنظام |
+| Copy / Listen (TTS) | REAL محلي | Clipboard + TextToSpeech |
+| Continue in new task / Regenerate | REAL | جلسة جديدة/إعادة إرسال |
+| Message rating | REAL | `/api/usage/rating` (تقييم واحد حديث) |
+| Artifact Open/Download/Stop preview | REAL | `/api/files/download`, `/api/previews` |
+| Model picker (presets + BYOK) | PARTIAL | `selectModel` يفرض `provider=gemini` مما يكسر إعداد OpenAI/Ollama |
+| Add to project | REAL | `/api/projects` |
+| Copy task link | UI_ONLY | لا مشاركة حقيقية |
+| Rename / Pin / Favorite / Archive / Delete | REAL | `/api/session/meta`, `/api/session/delete` |
+| Schedule task / View all files | REAL nav | — |
+
+### الملفات
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| File list / Open / Edit / Save | REAL | `/api/files*`; الحفظ يسطّح المسار إلى basename |
+| Upload / New / Delete / Rename / PDF preview | غير متوفر | — |
+
+### البروفايل والصفحات الفرعية
+
+| العنصر | الحالة | ملاحظة |
+|---|---|---|
+| Avatar/name card, Switch Model, Tokens Used | REAL | نفس caveat `provider=gemini` |
+| Rate this app / Get help / Version / bell Activity & Alerts / Info icon | UI_ONLY | Toast/نص ثابت/no-op |
+| Log out | REAL | `/api/auth/logout` |
+| Scheduled tasks (CRUD/run/toggle/delete/view result) | REAL | `/api/cron`; لا خيارات مشروع/وكيل/sandbox/interval |
+| Projects (CRUD/assign/memory) | REAL | حذف بدون تأكيد |
+| Knowledge (CRUD/search/toggle) | REAL | `/api/knowledge/search`, profile state |
+| Mail Ethos | PARTIAL | حفظ metadata؛ Trigger يشغّل الوكيل ولا يرسل بريداً؛ يفشل مع 403 إلا إذا كان المرسل ضمن approved_senders |
+| Data controls | REAL قراءة/إجراء | تصنيف heuristic كالموقع |
+| Cloud Browser (persist/cookies/clear) | CONFIG_REQUIRED | يحتاج Chrome/Playwright على الخادم |
+| Skills (list/toggle/create/delete) | REAL | `/api/skills`, `/api/skills/manage` |
+| Connectors | UI_ONLY | يكتب `profile_dir/connectors.json` منفصل عن `ConnectorsHub` ولا يفعّل أدوات |
+| Integrations (Slack/Telegram/Webhook) | UI_ONLY | قراءة فقط + Toast "coming in the next parity pass" |
+| Evaluation & Training Data | PARTIAL قراءة | JSON خام؛ بدون تصدير/تشغيل |
+| Email subpage | UI_ONLY | قراءة فقط؛ `/api/email/send` و`sync` غير مستدعاة |
+| Phone subpage | UI_ONLY | قراءة فقط؛ `/api/phone/*` غير مستدعاة |
+| My computer subpage | UI_ONLY | قراءة فقط؛ `/api/computer/*` غير مستدعاة |
+| Wallet: Payment & Budget row | UI_ONLY | `onClick = {}` بلا أي إجراء |
+| Wallet: Budget limit dialog | PARTIAL | يحفظ `budget_limit_usd` فقط بلا فرض |
+| Wallet: cost/tokens/calls | REAL قراءة | `/api/wallet` |
+| Account: profile picture | UI_ONLY | غير قابل للنقر |
+| Account: color / name | REAL | `/api/profile/state`, `/api/account/update` |
+| Account: email | PARTIAL | metadata فقط؛ لا يغيّر بريد الدخول في local_open |
+| Account: password | PARTIAL | `/api/account/update`؛ في local_open لا يغيّر شيئاً وبدون تحقق من الحالية |
+| Delete Account | REAL | `/api/account/delete` |
+| Language | PARTIAL | جزء من النصوص فقط مترجم |
+| Appearance | REAL | يُحفظ ويُزامَن |
+| Voice input dictionary | UI_ONLY | يُحفظ ولا يقرأه أي كود في الخادم |
+| Clear cache | REAL | `/api/cache/clear` |
+| Help | UI_ONLY | بطاقة ثابتة |
+
+### فروقات التطبيق مقابل الموقع
+
+- لا رفع مرفقات/صور/مستندات، ولا STT/TTS من الخادم، ولا استعمال فعلي لقاموس الصوت.
+- لا مشاركة/تعاون حقيقي ولا روابط عامة.
+- Connectors/Integrations/Email/Phone/My computer بلا نماذج إعداد ولا ربط بالخادم الحقيقي.
+- Preset النماذج يفرض Gemini.
+- Home shortcuts أغلبها "قريباً"؛ لا Templates/Sandboxes/Admin/Design Studio/Apps.
+- لا خطط/فواتير/ترقية؛ Wallet قراءة فقط تقريباً.
+- Files بلا إنشاء/حذف/رفع/تنزيل للجهاز.
+
+---
+
+## 4) الخلاصة العملية
+
+### يعمل فعلاً
+المحادثة، الحسابات، الجلسات والمشاريع، الذاكرة والمعرفة والمهارات، الملفات والتنفيذ، المتصفح والبحث، نشر المواقع/الألعاب/المعاينات، الجدولة الأساسية، التتبع، الإعدادات، الباكاب، Design Studio (ويب)، 147 أداة خادم.
+
+### يحتاج إعداداً/خدمة خارجية
+النماذج (Gemini/OpenAI/Ollama)، SMTP/IMAP، Google OAuth، Slack/Telegram tokens، Chrome/Playwright، ADB، Docker/E2B، ffmpeg، إضافة متصفح، Desktop daemon Rust غير الموجود.
+
+### واجهة فقط أو ناقص
+- Cloud computer creation (الموقع) — metadata فقط.
+- Wallet payments/budget enforcement.
+- Connectors (الموقع والتطبيق) — metadata منفصلة عن Hub/MCP.
+- Mail Ethos alias/inbound — عنوان ثابت ومحاكاة.
+- Sharing/Collaborate — بلا صلاحيات ولا روابط عامة قابلة للفتح.
+- رفع الملفات في الموقع — مكسور (multipart).
+- Workspace Hub → Automations & Connectors — مفاتيح خاطئة، يعرض فارغ.
+- Cron options المتقدمة — تُخزن ولا تُطبَّق.
+- Admin plan changes — منفصلة عن حصص الحسابات الحقيقية.
+- My computer / Phone / Email / Integrations في التطبيق — قراءة/Toast فقط.
+- Home shortcuts في التطبيق — "قريباً".
+- Account email/password edits في الموقع — metadata/Toast.
+- Mobile builder / hosted apps / games / video timelines — backends غير متاحة من واجهة مباشرة.
+
+### ترتيب إصلاح مقترح (أولوية)
+1. رفع الملفات (multipart) + مرفقات المحادثة في الموقع.
+2. توحيد Connectors مع `ConnectorsHub`/MCP وإظهار Automations Hub (إصلاح مفاتيح الاستجابة).
+3. ربط Cloud Computer بالأداة الحقيقية `CloudSandboxManager` أو إخفاء زر الإنشاء حتى يتوفر E2B/Docker.
+4. Wallet: فرض الميزانية أو إخفاء الأزرار الوهمية، وتوضيح أن الدفع غير مدعوم.
+5. Mail Ethos: توضيح أنه يتطلب SMTP/IMAP أو ربطه بـ Email Gateway؛ إزالة العنوان الثابت المضلل.
+6. Share/Collaborate: إما تنفيذ روابط عامة/صلاحيات حقيقية أو إخفاء الأزرار.
+7. التطبيق: إزالة "قريباً" أو ربط الاختصارات الحقيقية؛ ربط Email/Phone/My computer/Connectors بنماذج حقيقية؛ إصلاح `selectModel` provider.
+8. Cron: تطبيق خيارات المشروع/الوكيل/sandbox/skip-confirm.
+9. Account: تحديث البريد/كلمة المرور فعلياً مع تحقق، أو تحويلها لإعدادات بروفايل فقط بتسمية واضحة.
+10. Admin/Billing: ربط الخطط بحصص الحسابات الحقيقية أو توضيح أنها Portal إداري محلي.
+
+---
+
+*لم تُغيَّر أي أكواد في هذا الجرد؛ الملف توثيقي فقط.*

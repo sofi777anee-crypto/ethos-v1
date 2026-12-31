@@ -141,7 +141,7 @@ fun ProfileScreen(
     onToggleSkill: (String, Boolean) -> Unit,
     onCreateSkill: (String, String) -> Unit,
     onDeleteSkill: (String) -> Unit,
-    onAddConnector: (String) -> Unit,
+    onAddConnector: (String, String, String, String) -> Unit,
     onToggleConnector: (String, Boolean) -> Unit,
     onRunDataControl: (String, String, String) -> Unit,
     onSetBudget: (Double) -> Unit,
@@ -446,8 +446,9 @@ fun ProfileScreen(
     if (createSkill) TwoFieldDialog("Create Personal Skill", "Skill name", "What should Ethos do?", onDismiss = { createSkill = false }) { title, desc ->
         createSkill = false; onCreateSkill(title, desc)
     }
-    if (addConnector) TextEntryDialog("Add Connector", "", "Connector / MCP server name", onDismiss = { addConnector = false }) {
-        addConnector = false; onAddConnector(it)
+    if (addConnector) ConnectorDialog(onDismiss = { addConnector = false }) { provider, name, endpointUrl, apiKey ->
+        addConnector = false
+        onAddConnector(provider, name, endpointUrl, apiKey)
     }
     if (budgetDialog) TextEntryDialog("Monthly BYOK Budget (USD)", "", "0.00", keyboard = KeyboardType.Decimal,
         onDismiss = { budgetDialog = false }) { budget -> budgetDialog = false; onSetBudget(budget.toDoubleOrNull() ?: 0.0) }
@@ -773,6 +774,7 @@ private fun ColumnScope.ProfileSubpage(
                         }
                     }
                 }
+                if (state.connectors.isEmpty()) EmptyMessage(ethosUiText("No connectors configured"))
                 SmallAction(ethosUiText("+ Add connector")) { onAddConnector() }
             }
             "data-controls" -> DataControlsSubpage(state.dataControls, onRunDataControl)
@@ -1297,6 +1299,36 @@ private fun TwoFieldDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
                 PillDarkButton("Save", onClick = { onSave(first, second) }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectorDialog(
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    var provider by remember { mutableStateOf("zapier") }
+    var name by remember { mutableStateOf("") }
+    var endpointUrl by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
+            Text(ethosUiText("Add Connector"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(14.dp))
+            EthosTextField(provider, { provider = it }, "Provider (e.g. zapier, github, slack)")
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(name, { name = it }, "Connection name")
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(endpointUrl, { endpointUrl = it }, "Endpoint / webhook URL (optional)", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(apiKey, { apiKey = it }, "API key / token (optional)", visualTransformation = PasswordVisualTransformation())
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton("Save", onClick = { onSave(provider, name, endpointUrl, apiKey) }, modifier = Modifier.weight(1f))
             }
         }
     }

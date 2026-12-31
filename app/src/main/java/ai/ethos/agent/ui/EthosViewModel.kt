@@ -2011,8 +2011,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun reloadConnectors() {
-        val data = api.connectors()
-        val list = data.arr("connectors")?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val data = api.hubConnectors()
+        val list = ConnectorHubModel.parseConfigured(data)
         _uiState.update { it.copy(connectors = list, subLoading = false, subError = null) }
     }
 
@@ -2020,7 +2020,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
-                api.manageConnector("toggle", id = id, enabled = enabled)
+                api.manageHubConnector("toggle_connector", connectorId = id, enabled = enabled)
                 reloadConnectors()
                 _uiState.update { it.copy(toast = if (enabled) "Connector enabled" else "Connector disabled") }
             } catch (e: Exception) {
@@ -2029,15 +2029,21 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addConnector(name: String) {
+    fun addConnector(provider: String, name: String, endpointUrl: String, apiKey: String) {
         if (name.trim().isBlank()) {
-            showToast("Connector name is required")
+            showToast("Connection name is required")
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
-                api.manageConnector("add", name = name.trim())
+                api.manageHubConnector(
+                    "register_connector",
+                    provider = provider.trim().ifBlank { "custom" },
+                    name = name.trim(),
+                    endpointUrl = endpointUrl.trim(),
+                    apiKey = apiKey.trim(),
+                )
                 reloadConnectors()
                 _uiState.update { it.copy(toast = "Added ${name.trim()}") }
             } catch (e: Exception) {
