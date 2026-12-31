@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Face
@@ -62,7 +63,9 @@ import ai.ethos.agent.ui.theme.ethosUiText
 private data class HomeShortcut(
     val label: String,
     val icon: ImageVector,
+    val subpage: String? = null,
     val opensProfile: Boolean = false,
+    val opensFiles: Boolean = false,
 )
 
 @Composable
@@ -72,24 +75,21 @@ fun HomeScreen(
     onOpenTask: (TaskSummary) -> Unit,
     onCreateTask: () -> Unit,
     onOpenFiles: () -> Unit,
-    onOpenScheduled: () -> Unit,
-    onComingSoon: (String) -> Unit,
+    onOpenSubpage: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
     val shortcuts = listOf(
-        HomeShortcut("Models", Icons.Default.Star),
-        HomeShortcut("Computers", Icons.Default.Home),
-        HomeShortcut("Projects", Icons.Default.List),
-        HomeShortcut("Design Studio", Icons.Default.Face),
-        HomeShortcut("Admin & Billing", Icons.Default.Lock),
-        HomeShortcut("Library", Icons.Default.Menu),
-        HomeShortcut("Scheduled", Icons.Default.DateRange),
+        HomeShortcut("Models", Icons.Default.Star, subpage = "models"),
+        HomeShortcut("Computers", Icons.Default.Home, subpage = "my-computer"),
+        HomeShortcut("Projects", Icons.Default.List, subpage = "projects"),
+        HomeShortcut("Library", Icons.Default.Menu, opensFiles = true),
+        HomeShortcut("Scheduled", Icons.Default.DateRange, subpage = "scheduled"),
+        HomeShortcut("Task Templates", Icons.Default.Send, subpage = "templates"),
+        HomeShortcut("Connectors", Icons.Default.Build, subpage = "connectors"),
         HomeShortcut("Account", Icons.Default.AccountCircle, opensProfile = true),
-        HomeShortcut("Workspace Hub", Icons.Default.List),
-        HomeShortcut("Task Templates", Icons.Default.Send),
     )
     val filteredTasks = if (query.isBlank()) {
         state.tasks
@@ -157,10 +157,11 @@ fun HomeScreen(
                             .background(colors.surface)
                             .border(1.dp, colors.softBorder, RoundedCornerShape(14.dp))
                             .clickable {
-                                if (shortcut.opensProfile) onOpenProfile()
-                                else if (shortcut.label == "Library") onOpenFiles()
-                                else if (shortcut.label == "Scheduled") onOpenScheduled()
-                                else onComingSoon("${shortcut.label} is coming in the next parity milestone.")
+                                when {
+                                    shortcut.opensProfile -> onOpenProfile()
+                                    shortcut.opensFiles -> onOpenFiles()
+                                    shortcut.subpage != null -> onOpenSubpage(shortcut.subpage)
+                                }
                             }
                             .padding(12.dp),
                     ) {

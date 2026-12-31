@@ -168,6 +168,69 @@ class EthosApi(
         executeJson("POST", "/api/profile/state", patch)
     }
 
+    suspend fun templates(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/templates")
+    }
+
+    suspend fun shareState(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/session/share")
+    }
+
+    suspend fun setShareMode(mode: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/session/share", buildJsonObject { put("mode", mode) })
+    }
+
+    suspend fun phoneDevices(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/phone/devices")
+    }
+
+    suspend fun phoneCommand(serial: String, command: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/phone/command",
+            buildJsonObject {
+                put("serial", serial)
+                put("command", command)
+            },
+        )
+    }
+
+    suspend fun sendEmail(to: String, subject: String, body: String): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/email/send",
+            buildJsonObject {
+                put("to", to)
+                put("subject", subject)
+                put("body", body)
+            },
+        )
+    }
+
+    suspend fun syncEmail(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("POST", "/api/email/sync", buildJsonObject { })
+    }
+
+    suspend fun sendIntegration(
+        platform: String,
+        text: String,
+        target: String = "",
+        chatId: String = "",
+        channel: String = "",
+    ): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/integrations/send",
+            buildJsonObject {
+                put("platform", platform)
+                put("text", text)
+                if (target.isNotBlank()) put("target", target)
+                if (chatId.isNotBlank()) put("chat_id", chatId)
+                if (channel.isNotBlank()) put("channel", channel)
+            },
+        )
+    }
+
     suspend fun updateAccount(name: String? = null, email: String? = null, newPassword: String? = null): JsonObject =
         withContext(Dispatchers.IO) {
             val body = buildJsonObject {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -115,6 +117,8 @@ fun ProfileScreen(
     onUpdateEmail: (String) -> Unit,
     onUpdatePassword: (String) -> Unit,
     onChooseModel: (String) -> Unit,
+    onDiscoverModels: (String, String, String) -> Unit,
+    onChooseCustomModel: (String, String, String, String, String) -> Unit,
     onCreateProject: (String, String) -> Unit,
     onUpdateProject: (String, String, String) -> Unit,
     onAssignProject: (String) -> Unit,
@@ -134,6 +138,14 @@ fun ProfileScreen(
     onToggleKnowledgeItem: (Int, Boolean) -> Unit,
     onSearchKnowledge: (String) -> Unit,
     onTriggerMail: (String, String) -> Unit,
+    onConfigureEmail: (String, String, String, Int, String, Int) -> Unit,
+    onSendEmail: (String, String, String) -> Unit,
+    onSyncEmail: () -> Unit,
+    onScanPhoneDevices: () -> Unit,
+    onRunPhoneCommand: (String, String) -> Unit,
+    onSaveIntegrations: (String, String, String) -> Unit,
+    onSendIntegration: (String, String, String, String) -> Unit,
+    onUseTemplate: (String) -> Unit,
     onAddWorkflow: (String, String) -> Unit,
     onRemoveWorkflow: (Int) -> Unit,
     onAddSender: (String) -> Unit,
@@ -156,7 +168,6 @@ fun ProfileScreen(
     onRunScheduledTask: (JsonObject) -> Unit,
     onDeleteScheduledTask: (JsonObject) -> Unit,
     onOpenScheduledResult: (String, String) -> Unit,
-    onComingSoon: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     var logoutConfirm by remember { mutableStateOf(false) }
@@ -181,6 +192,11 @@ fun ProfileScreen(
     var projectDialog by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<JsonObject?>(null) }
     var memoryProjectId by remember { mutableStateOf<String?>(null) }
+    var emailConfigDialog by remember { mutableStateOf(false) }
+    var emailSendDialog by remember { mutableStateOf(false) }
+    var integrationsDialog by remember { mutableStateOf(false) }
+    var integrationSendDialog by remember { mutableStateOf(false) }
+    var phoneCommandSerial by remember { mutableStateOf<String?>(null) }
 
     val name = state.profileName.ifBlank { "Account" }
     val appearanceLabel = when (state.appearance) {
@@ -189,8 +205,6 @@ fun ProfileScreen(
         else -> "Light mode"
     }
     val subpage = state.profileSubpage
-
-    val soon: (String) -> () -> Unit = { label -> { onComingSoon("$label is not available yet.") } }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.bg)) {
         Row(
@@ -209,11 +223,7 @@ fun ProfileScreen(
                 fontSize = if (subpage.isBlank()) 18.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            EthosIconButton(
-                icon = if (subpage.isBlank()) Icons.Default.Notifications else Icons.Default.Info,
-                contentDescription = if (subpage.isBlank()) "Activity & Alerts" else "Information",
-                onClick = if (subpage.isBlank()) soon("Activity & Alerts") else { { } },
-            )
+            Spacer(Modifier.size(34.dp))
         }
 
         if (subpage.isBlank()) {
@@ -294,7 +304,6 @@ fun ProfileScreen(
 
                 CardGroup {
                     MenuRows(listOf(
-                        ProfileMenuItem("Rate this app", Icons.Default.Favorite, action = { onComingSoon("Thanks for rating Ethos ★") }),
                         ProfileMenuItem("Get help", Icons.Default.Info, subpage = "help"),
                         ProfileMenuItem("Version", Icons.Default.Info, trailing = "Ethos ${BuildConfig.VERSION_NAME}"),
                     ), onOpenSubpage)
@@ -311,7 +320,6 @@ fun ProfileScreen(
                 onCloseSubpage = onCloseSubpage,
                 onLogout = onLogout,
                 onDeleteAccount = { deleteConfirm = true },
-                onComingSoon = onComingSoon,
                 onEditName = { editName = true },
                 onEditEmail = { editEmail = true },
                 onEditPassword = { passwordDialog = true },
@@ -340,6 +348,15 @@ fun ProfileScreen(
                 onProvisionCloudComputer = onProvisionCloudComputer,
                 onDestroyCloudComputer = onDestroyCloudComputer,
                 onTriggerMail = onTriggerMail,
+                onOpenModelPicker = { modelDialog = true },
+                onOpenEmailConfig = { emailConfigDialog = true },
+                onOpenSendEmail = { emailSendDialog = true },
+                onSyncEmail = onSyncEmail,
+                onScanPhoneDevices = onScanPhoneDevices,
+                onCommandPhone = { serial -> phoneCommandSerial = serial },
+                onOpenIntegrations = { integrationsDialog = true },
+                onOpenIntegrationSend = { integrationSendDialog = true },
+                onUseTemplate = onUseTemplate,
                 onClearCache = onClearCache,
                 onSetCloudPersist = onSetCloudPersist,
                 onClearBrowserCookies = onClearBrowserCookies,
@@ -392,10 +409,20 @@ fun ProfileScreen(
         visualTransformation = PasswordVisualTransformation(),
         onDismiss = { passwordDialog = false },
     ) { passwordDialog = false; onUpdatePassword(it) }
-    if (modelDialog) ProfileModelDialog(state.modelLabel, onClose = { modelDialog = false }) {
-        modelDialog = false
-        onChooseModel(it)
-    }
+    if (modelDialog) ModelPickerDialog(
+        state = state,
+        selected = state.modelLabel,
+        onSelect = { mode ->
+            modelDialog = false
+            onChooseModel(mode)
+        },
+        onDiscover = onDiscoverModels,
+        onChooseCustom = { provider, baseUrl, apiKey, model, displayName ->
+            modelDialog = false
+            onChooseCustomModel(provider, baseUrl, apiKey, model, displayName)
+        },
+        onClose = { modelDialog = false },
+    )
     if (projectDialog) TwoFieldDialog(
         "Create project", "Project name", "Custom instructions (optional)",
         onDismiss = { projectDialog = false },
@@ -459,6 +486,41 @@ fun ProfileScreen(
     if (mailTaskDialog) TwoFieldDialog("Send Email Task to Ethos", "Subject", "Task instructions", onDismiss = { mailTaskDialog = false }) { subject, body ->
         mailTaskDialog = false; onTriggerMail(subject, body)
     }
+    if (emailConfigDialog) EmailConfigDialog(
+        email = state.profileState?.obj("email_agent"),
+        onDismiss = { emailConfigDialog = false },
+    ) { address, password, smtpHost, smtpPort, imapHost, imapPort ->
+        emailConfigDialog = false
+        onConfigureEmail(address, password, smtpHost, smtpPort, imapHost, imapPort)
+    }
+    if (emailSendDialog) EmailSendDialog(
+        onDismiss = { emailSendDialog = false },
+    ) { to, subject, body ->
+        emailSendDialog = false
+        onSendEmail(to, subject, body)
+    }
+    if (integrationsDialog) IntegrationsDialog(
+        integrations = state.profileState?.obj("integrations"),
+        onDismiss = { integrationsDialog = false },
+    ) { slack, telegram, cue ->
+        integrationsDialog = false
+        onSaveIntegrations(slack, telegram, cue)
+    }
+    if (integrationSendDialog) IntegrationSendDialog(
+        onDismiss = { integrationSendDialog = false },
+    ) { platform, text, target, chatId ->
+        integrationSendDialog = false
+        onSendIntegration(platform, text, target, chatId)
+    }
+    phoneCommandSerial?.let { serial ->
+        PhoneCommandDialog(
+            serial = serial,
+            onDismiss = { phoneCommandSerial = null },
+        ) { command ->
+            phoneCommandSerial = null
+            onRunPhoneCommand(serial, command)
+        }
+    }
     if (scheduledTaskDialog) ScheduledTaskDialog(
         initial = editingScheduledTask,
         onDismiss = { scheduledTaskDialog = false; editingScheduledTask = null },
@@ -506,7 +568,6 @@ private fun ColumnScope.ProfileSubpage(
     onCloseSubpage: () -> Unit,
     onLogout: () -> Unit,
     onDeleteAccount: () -> Unit,
-    onComingSoon: (String) -> Unit,
     onEditName: () -> Unit,
     onEditEmail: () -> Unit,
     onEditPassword: () -> Unit,
@@ -535,6 +596,15 @@ private fun ColumnScope.ProfileSubpage(
     onProvisionCloudComputer: () -> Unit,
     onDestroyCloudComputer: () -> Unit,
     onTriggerMail: (String, String) -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenEmailConfig: () -> Unit,
+    onOpenSendEmail: () -> Unit,
+    onSyncEmail: () -> Unit,
+    onScanPhoneDevices: () -> Unit,
+    onCommandPhone: (String) -> Unit,
+    onOpenIntegrations: () -> Unit,
+    onOpenIntegrationSend: () -> Unit,
+    onUseTemplate: (String) -> Unit,
     onClearCache: () -> Unit,
     onSetCloudPersist: (Boolean) -> Unit,
     onClearBrowserCookies: () -> Unit,
@@ -578,6 +648,57 @@ private fun ColumnScope.ProfileSubpage(
         }
 
         when (state.profileSubpage) {
+            "models" -> {
+                CardGroup {
+                    CardRow("Provider", trailingText = state.modelProvider.ifBlank { "Not configured" })
+                    RowDivider()
+                    CardRow("Model", trailingText = state.modelId.ifBlank { "Not configured" })
+                    RowDivider()
+                    CardRow("Base URL", trailingText = state.modelBaseUrl.ifBlank { "Provider default" })
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    ethosUiText("Presets keep your configured provider unless it is Gemini. Use the custom provider section to switch provider, endpoint, or API key."),
+                    color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                PillDarkButton("Change model", onClick = onOpenModelPicker, modifier = Modifier.fillMaxWidth())
+            }
+            "templates" -> {
+                val isArabic = state.language == "العربية" || state.language == "Arabic" || state.language == "ar"
+                if (state.templates.isEmpty()) EmptyMessage(ethosUiText("No templates available"))
+                state.templates.forEach { item ->
+                    val title = if (isArabic) {
+                        item.str("title_ar").ifBlank { item.str("title_en") }
+                    } else {
+                        item.str("title_en").ifBlank { item.str("title_ar") }
+                    }
+                    val description = if (isArabic) {
+                        item.str("desc_ar").ifBlank { item.str("desc_en") }
+                    } else {
+                        item.str("desc_en").ifBlank { item.str("desc_ar") }
+                    }
+                    val prompt = if (isArabic) {
+                        item.str("prompt_ar").ifBlank { item.str("prompt_en") }
+                    } else {
+                        item.str("prompt_en").ifBlank { item.str("prompt_ar") }
+                    }
+                    CardGroup(modifier = Modifier.padding(bottom = 10.dp), contentPadding = PaddingValues(14.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(item.str("icon").ifBlank { "✨" }, fontSize = 20.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(title, color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(item.str("category"), color = colors.muted, fontSize = 11.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(description, color = colors.muted, fontSize = 13.sp, lineHeight = 18.sp)
+                        Spacer(Modifier.height(8.dp))
+                        SmallAction(ethosUiText("Use template")) { onUseTemplate(prompt) }
+                    }
+                }
+            }
             "account" -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     ProfileAvatar(state.profileName.take(1), parseHexColor(state.avatarColor), size = 68.dp, fontSize = 26)
@@ -1009,36 +1130,143 @@ private fun ColumnScope.ProfileSubpage(
                 val integrations = profile?.obj("integrations")
                 val slack = integrations?.obj("slack")
                 val cue = integrations?.obj("cue_apps")
+                val slackConfigured = slack?.bool("connected") == true || !slack?.str("webhook").isNullOrBlank()
+                val telegramConfigured = !cue?.str("telegram_token").isNullOrBlank()
+                val cueConfigured = !cue?.str("webhook").isNullOrBlank()
                 CardGroup {
-                    CardRow("Slack", icon = Icons.Default.Send, trailingText = if (slack?.bool("connected") == true) "Connected" else "Not configured",
-                        showChevron = true, onClick = { onComingSoon("Slack settings are coming in the next parity pass.") })
+                    CardRow("Slack", icon = Icons.Default.Send,
+                        trailingText = if (slackConfigured) "Configured" else "Not configured",
+                        showChevron = true, onClick = onOpenIntegrations)
                     RowDivider()
-                    CardRow("Telegram / Webhook", icon = Icons.Default.Share,
-                        trailingText = if (cue?.str("webhook").isNullOrBlank()) "Not configured" else "Configured",
-                        showChevron = true, onClick = { onComingSoon("Webhook settings are coming in the next parity pass.") })
+                    CardRow("Telegram bot", icon = Icons.Default.Send,
+                        trailingText = if (telegramConfigured) "Configured" else "Not configured",
+                        showChevron = true, onClick = onOpenIntegrations)
+                    RowDivider()
+                    CardRow("Cue / Custom webhook", icon = Icons.Default.Share,
+                        trailingText = if (cueConfigured) "Configured" else "Not configured",
+                        showChevron = true, onClick = onOpenIntegrations)
                 }
-                Spacer(Modifier.height(12.dp))
-                EmptyMessage(ethosUiText("External messaging connections require service credentials."))
+                Spacer(Modifier.height(10.dp))
+                PillDarkButton("Configure integrations", onClick = onOpenIntegrations, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                PillLightButton("Send test message", onClick = onOpenIntegrationSend, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    ethosUiText("Incoming webhooks: POST /api/webhooks/slack, /api/webhooks/telegram, and /api/webhooks/cue. Outbound test messages use the saved credentials."),
+                    color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+                )
             }
             "eval" -> JsonDataCard(state.evalData)
             "email-agent" -> {
                 val email = profile?.obj("email_agent")
+                val inbox = email?.arr("inbox").orEmpty()
+                val smtpHost = email?.str("smtp_host").orEmpty()
+                val smtpPort = email?.int("smtp_port")?.takeIf { it > 0 } ?: 465
+                val imapHost = email?.str("imap_host").orEmpty()
+                val imapPort = email?.int("imap_port")?.takeIf { it > 0 } ?: 993
                 CardGroup {
                     CardRow("Email service", trailingText = if (email?.bool("configured") == true) "Configured" else "Not configured")
                     RowDivider()
                     CardRow("Address", trailingText = email?.str("address").orEmpty().ifBlank { "Not set" })
+                    RowDivider()
+                    CardRow("SMTP", trailingText = if (smtpHost.isBlank()) "Not set" else "$smtpHost:$smtpPort")
+                    RowDivider()
+                    CardRow("IMAP", trailingText = if (imapHost.isBlank()) "Not set" else "$imapHost:$imapPort")
+                    RowDivider()
+                    CardRow("App password", trailingText = if (email?.bool("has_password") == true) "Saved" else "Not set")
                 }
-                Spacer(Modifier.height(10.dp))
-                EmptyMessage(ethosUiText("SMTP/IMAP credentials are configured on the server. The native setup form is part of the next channel pass."))
+                if (email?.bool("configured") != true) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        ethosUiText("Real sending and receiving require valid SMTP/IMAP credentials saved on the server."),
+                        color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                PillDarkButton("Configure SMTP/IMAP", onClick = onOpenEmailConfig, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillLightButton("Sync inbox", onSyncEmail, Modifier.weight(1f))
+                    PillLightButton("Send email", onOpenSendEmail, Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(12.dp))
+                SectionTitle(ethosUiText("Inbox"))
+                if (inbox.isEmpty()) {
+                    EmptyMessage(ethosUiText("No emails synced yet"))
+                } else {
+                    inbox.forEach { element ->
+                        val entry = element as? JsonObject ?: return@forEach
+                        CardGroup(modifier = Modifier.padding(bottom = 10.dp), contentPadding = PaddingValues(14.dp)) {
+                            Text(entry.str("sender"), color = colors.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(4.dp))
+                            Text(entry.str("subject").ifBlank { "(No subject)" }, color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            if (entry.str("date").isNotBlank()) {
+                                Text(entry.str("date"), color = colors.muted, fontSize = 11.5.sp)
+                            }
+                            if (entry.str("body").isNotBlank()) {
+                                Spacer(Modifier.height(5.dp))
+                                Text(entry.str("body"), color = colors.muted, fontSize = 13.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
             }
             "phone-agent" -> {
                 val phone = profile?.obj("phone_agent")
+                val info = state.phoneInfo
+                val adbInstalled = info?.bool("adb_installed") == true
+                val devices = info?.arr("devices").orEmpty()
                 CardGroup {
                     CardRow("Device", trailingText = phone?.str("name").orEmpty().ifBlank { "Ethos Mobile-01" })
                     RowDivider()
                     CardRow("Status", trailingText = phone?.str("status").orEmpty().ifBlank { "stopped" })
+                    RowDivider()
+                    CardRow("ADB bridge", trailingText = when {
+                        info == null -> "Not checked"
+                        adbInstalled -> "ADB ready"
+                        else -> "ADB not installed"
+                    })
                 }
-                EmptyMessage(ethosUiText("Phone control uses the configured server bridge."))
+                if (!info?.str("message").isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(info.str("message"), color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                PillDarkButton("Scan ADB devices", onClick = onScanPhoneDevices, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                if (devices.isEmpty()) {
+                    EmptyMessage(ethosUiText(if (adbInstalled) "No ADB devices connected" else "ADB is not available on the server"))
+                } else {
+                    devices.forEach { element ->
+                        val device = element as? JsonObject ?: return@forEach
+                        val serial = device.str("serial")
+                        CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(serial, color = colors.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        listOf(device.str("state"), device.str("raw")).filter { it.isNotBlank() }.joinToString(" · "),
+                                        color = colors.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                SmallActionInline(ethosUiText("Run command")) { onCommandPhone(serial) }
+                            }
+                        }
+                    }
+                    if (state.phoneCommandOutput.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        SectionTitle(ethosUiText("Command output"))
+                        Text(
+                            state.phoneCommandOutput,
+                            color = colors.text,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(colors.inputBg).padding(12.dp),
+                        )
+                    }
+                }
             }
             "my-computer" -> {
                 val computer = profile?.obj("my_computer")
@@ -1299,23 +1527,226 @@ private fun ConfirmDialog(
 }
 
 @Composable
-private fun ProfileModelDialog(selected: String, onClose: () -> Unit, onSelect: (String) -> Unit) {
+private fun EmailConfigDialog(
+    email: JsonObject?,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, Int, String, Int) -> Unit,
+) {
     val colors = LocalEthosColors.current
-    Dialog(onDismissRequest = onClose) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(18.dp)) {
-            Text(ethosUiText("Choose a model"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            listOf("max" to "Ethos Max", "standard" to "Ethos Standard", "lite" to "Ethos Lite").forEach { (key, label) ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { onSelect(key) }.padding(horizontal = 4.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(ethosUiText(label), color = colors.text, fontSize = 14.sp)
-                    if (selected == label) Text(ethosUiText("✓"), color = colors.blue, fontWeight = FontWeight.Bold)
-                }
-                RowDivider()
+    var address by remember { mutableStateOf(email?.str("address").orEmpty()) }
+    var password by remember { mutableStateOf("") }
+    var smtpHost by remember { mutableStateOf(email?.str("smtp_host").orEmpty().ifBlank { "smtp.gmail.com" }) }
+    var smtpPort by remember { mutableStateOf((email?.int("smtp_port")?.takeIf { it > 0 } ?: 465).toString()) }
+    var imapHost by remember { mutableStateOf(email?.str("imap_host").orEmpty().ifBlank { "imap.gmail.com" }) }
+    var imapPort by remember { mutableStateOf((email?.int("imap_port")?.takeIf { it > 0 } ?: 993).toString()) }
+    val savedPassword = email?.bool("has_password") == true
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
+                .clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp),
+        ) {
+            Text(ethosUiText("Email SMTP/IMAP settings"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                ethosUiText("Use an app password for Gmail and most providers. Credentials are stored on your server."),
+                color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            EthosTextField(address, { address = it }, "Email address", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(
+                password,
+                { password = it },
+                if (savedPassword) "App password (saved — leave blank to keep)" else "App password",
+                visualTransformation = PasswordVisualTransformation(),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EthosTextField(smtpHost, { smtpHost = it }, "SMTP host", modifier = Modifier.weight(1.8f))
+                EthosTextField(smtpPort, { smtpPort = it.filter(Char::isDigit) }, "Port", modifier = Modifier.weight(0.8f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
-            PillLightButton("Close", onClose, Modifier.padding(top = 10.dp))
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EthosTextField(imapHost, { imapHost = it }, "IMAP host", modifier = Modifier.weight(1.8f))
+                EthosTextField(imapPort, { imapPort = it.filter(Char::isDigit) }, "Port", modifier = Modifier.weight(0.8f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton(
+                    "Save",
+                    onClick = {
+                        onSave(
+                            address,
+                            password,
+                            smtpHost,
+                            smtpPort.toIntOrNull() ?: 465,
+                            imapHost,
+                            imapPort.toIntOrNull() ?: 993,
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmailSendDialog(
+    onDismiss: () -> Unit,
+    onSend: (String, String, String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    var to by remember { mutableStateOf("") }
+    var subject by remember { mutableStateOf("") }
+    var body by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
+                .clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp),
+        ) {
+            Text(ethosUiText("Send email"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(14.dp))
+            EthosTextField(to, { to = it }, "Recipient email", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(subject, { subject = it }, "Subject")
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(body, { body = it }, "Message", singleLine = false, minHeight = 110.dp)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton("Send", onClick = { onSend(to, subject, body) }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun IntegrationsDialog(
+    integrations: JsonObject?,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    val slack = integrations?.obj("slack")
+    val cue = integrations?.obj("cue_apps")
+    var slackWebhook by remember { mutableStateOf(slack?.str("webhook").orEmpty()) }
+    var telegramToken by remember { mutableStateOf(cue?.str("telegram_token").orEmpty()) }
+    var cueWebhook by remember { mutableStateOf(cue?.str("webhook").orEmpty()) }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
+                .clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp),
+        ) {
+            Text(ethosUiText("Configure integrations"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                ethosUiText("Outbound messages use these saved credentials. Leave a field blank to clear it."),
+                color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            EthosTextField(
+                slackWebhook,
+                { slackWebhook = it },
+                "Slack incoming webhook URL",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(
+                telegramToken,
+                { telegramToken = it },
+                "Telegram bot token",
+                visualTransformation = PasswordVisualTransformation(),
+            )
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(
+                cueWebhook,
+                { cueWebhook = it },
+                "Cue / custom webhook URL",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton("Save", onClick = { onSave(slackWebhook, telegramToken, cueWebhook) }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun IntegrationSendDialog(
+    onDismiss: () -> Unit,
+    onSend: (String, String, String, String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    var platform by remember { mutableStateOf("Slack") }
+    var target by remember { mutableStateOf("") }
+    var chatId by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    val platforms = listOf("Slack", "Telegram", "Cue")
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
+                .clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp),
+        ) {
+            Text(ethosUiText("Send test message"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                platforms.forEach { name ->
+                    val selected = platform == name
+                    Box(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) colors.darkButton else colors.inputBg)
+                            .clickable { platform = name }.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            name,
+                            color = if (selected) colors.darkButtonText else colors.text,
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(target, { target = it }, "Override target (optional — uses saved credential)")
+            Spacer(Modifier.height(10.dp))
+            if (platform == "Telegram") {
+                EthosTextField(chatId, { chatId = it }, "Telegram chat ID")
+                Spacer(Modifier.height(10.dp))
+            }
+            EthosTextField(text, { text = it }, "Message", singleLine = false, minHeight = 90.dp)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton("Send", onClick = { onSend(platform, text, target, chatId) }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneCommandDialog(
+    serial: String,
+    onDismiss: () -> Unit,
+    onRun: (String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    var command by remember { mutableStateOf("getprop ro.product.model") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
+            Text(ethosUiText("Run ADB command"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(serial, color = colors.muted, fontSize = 12.5.sp)
+            Spacer(Modifier.height(14.dp))
+            EthosTextField(command, { command = it }, "Shell command (e.g. getprop ro.product.model)")
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton("Run", onClick = { onRun(command) }, modifier = Modifier.weight(1f))
+            }
         }
     }
 }

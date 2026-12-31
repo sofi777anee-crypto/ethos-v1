@@ -110,8 +110,7 @@ fun EthosApp(
                 onOpenTask = viewModel::openTask,
                 onCreateTask = viewModel::createNewTask,
                 onOpenFiles = viewModel::openFiles,
-                onOpenScheduled = { viewModel.openProfile(); viewModel.openProfileSubpage("scheduled") },
-                onComingSoon = viewModel::showToast,
+                onOpenSubpage = viewModel::openProfileAt,
             )
 
             AppScreen.FILES -> ai.ethos.agent.ui.screens.FilesScreen(
@@ -133,7 +132,7 @@ fun EthosApp(
                 onRemoveQueued = viewModel::removeQueuedMessage,
                 onUpdateQueued = viewModel::updateQueuedMessage,
                 onOpenUsage = viewModel::openUsage,
-                onComingSoon = viewModel::showToast,
+                onToast = viewModel::showToast,
                 onChooseModel = viewModel::selectModel,
                 onDiscoverModels = viewModel::discoverCustomModels,
                 onChooseCustomModel = viewModel::selectCustomModel,
@@ -143,6 +142,7 @@ fun EthosApp(
                 onOpenFiles = viewModel::openFiles,
                 onOpenScheduled = viewModel::openScheduledFromChat,
                 onOpenConnectors = viewModel::openConnectorsFromChat,
+                onCopyShareLink = viewModel::copyShareLink,
                 onRenameTask = viewModel::renameCurrentTask,
                 onToggleTaskFlag = viewModel::toggleCurrentTaskFlag,
                 onQuoteTask = viewModel::quoteCurrentTask,
@@ -164,6 +164,8 @@ fun EthosApp(
                 onUpdateEmail = viewModel::updateProfileEmail,
                 onUpdatePassword = viewModel::updatePassword,
                 onChooseModel = viewModel::selectModel,
+                onDiscoverModels = viewModel::discoverCustomModels,
+                onChooseCustomModel = viewModel::selectCustomModel,
                 onCycleAvatar = viewModel::cycleAvatarColor,
                 onSetLanguage = viewModel::updateLanguage,
                 onSetAppearance = viewModel::updateAppearance,
@@ -176,6 +178,14 @@ fun EthosApp(
                 onToggleKnowledgeItem = viewModel::toggleKnowledgeItem,
                 onSearchKnowledge = viewModel::searchKnowledge,
                 onTriggerMail = viewModel::triggerMailTask,
+                onConfigureEmail = viewModel::configureEmail,
+                onSendEmail = viewModel::sendEmail,
+                onSyncEmail = viewModel::syncEmail,
+                onScanPhoneDevices = viewModel::scanPhoneDevices,
+                onRunPhoneCommand = viewModel::runPhoneCommand,
+                onSaveIntegrations = viewModel::saveIntegrations,
+                onSendIntegration = viewModel::sendIntegrationTest,
+                onUseTemplate = viewModel::createTaskFromTemplate,
                 onAddWorkflow = viewModel::addWorkflowEmail,
                 onRemoveWorkflow = viewModel::removeWorkflowEmail,
                 onAddSender = viewModel::addApprovedSender,
@@ -205,7 +215,6 @@ fun EthosApp(
                 onAddProjectMemory = viewModel::addProjectMemory,
                 onClearProjectMemory = viewModel::clearProjectMemory,
                 onOpenTask = viewModel::openTask,
-                onComingSoon = viewModel::showToast,
             )
         }
 

@@ -86,6 +86,9 @@ data class EthosUiState(
     val isStreaming: Boolean = false,
     val statusText: String = "",
     val modelLabel: String = "Ethos Lite",
+    val modelProvider: String = "gemini",
+    val modelId: String = "",
+    val modelBaseUrl: String = "",
     val discoveredModels: List<String> = emptyList(),
     val discoveringModels: Boolean = false,
     val modelDiscoveryError: String? = null,
@@ -106,12 +109,15 @@ data class EthosUiState(
     val subLoading: Boolean = false,
     val subError: String? = null,
     val skills: List<JsonObject> = emptyList(),
+    val templates: List<JsonObject> = emptyList(),
     val connectors: List<JsonObject> = emptyList(),
     val dataControls: JsonObject? = null,
     val evalData: JsonObject? = null,
     val walletData: JsonObject? = null,
     val cloudComputers: CloudComputerState = CloudComputerState(),
     val browserData: JsonObject? = null,
+    val phoneInfo: JsonObject? = null,
+    val phoneCommandOutput: String = "",
     val knowledgeSearchResults: List<JsonObject> = emptyList(),
     val cronJobs: List<JsonObject> = emptyList(),
     val projects: List<JsonObject> = emptyList(),
@@ -286,12 +292,13 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         val sessions = runCatching { api.sessions() }.getOrNull()
         val usage = runCatching { api.usage() }.getOrNull()
         val model = runCatching { api.modelSettings() }.getOrNull()
+        val modelProvider = model?.str("provider").orEmpty()
         val modelName = model?.str("model").orEmpty()
-        val modelLabel = when (modelName) {
-            "gemini-2.5-pro" -> "Ethos Max"
-            "gemini-2.5-flash" -> if (model?.bool("enable_reflection") == true) "Ethos Standard" else "Ethos Lite"
-            "" -> _uiState.value.modelLabel
-            else -> modelName
+        val modelBaseUrl = model?.str("base_url").orEmpty()
+        val modelLabel = if (model != null) {
+            ModelPresetPolicy.labelFor(modelProvider, modelName, model.bool("enable_reflection"))
+        } else {
+            _uiState.value.modelLabel
         }
         if (sessions != null) {
             val current = sessions.str("current_session_id").ifBlank { settings.conversationId() }
@@ -306,6 +313,9 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 error = null,
                 activeConversationId = settings.conversationId(),
                 modelLabel = modelLabel,
+                modelProvider = modelProvider.ifBlank { it.modelProvider },
+                modelId = modelName.ifBlank { it.modelId },
+                modelBaseUrl = modelBaseUrl,
             )
         }
     }
@@ -622,13 +632,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openScheduledFromChat() {
-        _uiState.update { it.copy(screen = AppScreen.PROFILE, profileSubpage = "", subError = null) }
-        openProfileSubpage("scheduled")
+        openProfileAt("scheduled")
     }
 
     fun openConnectorsFromChat() {
-        _uiState.update { it.copy(screen = AppScreen.PROFILE, profileSubpage = "", subError = null) }
-        openProfileSubpage("connectors")
+        openProfileAt("connectors")
     }
 
     suspend fun reloadProjects() {
@@ -757,58 +765,111 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(profileSubpage = name, subError = null, subLoading = true) }
         viewModelScope.launch {
             try {
-                when (name) {
-                    "skills" -> reloadSkills()
-                    "connectors" -> reloadConnectors()
-                    "data-controls" -> {
-                        val data = api.dataControls()
-                        _uiState.update { it.copy(dataControls = data, subLoading = false) }
-                    }
-                    "eval" -> {
-                        val data = api.eval()
-                        _uiState.update { it.copy(evalData = data, subLoading = false) }
-                    }
-                    "wallet" -> {
-                        val data = api.wallet()
-                        _uiState.update { it.copy(walletData = data, subLoading = false) }
-                    }
-                    "my-computer" -> {
-                        val profile = runCatching { api.profileState() }.getOrNull()
-                        val sandboxes = api.sandboxes()
-                        if (profile != null) applyProfile(profile, _uiState.value.usage, null)
-                        _uiState.update {
-                            it.copy(
-                                cloudComputers = CloudComputerModel.parse(sandboxes),
-                                subLoading = false,
-                            )
-                        }
-                    }
-                    "cloud-browser" -> {
-                        val data = api.browserCookies()
-                        _uiState.update { it.copy(browserData = data, subLoading = false) }
-                    }
-                    "scheduled" -> {
-                        val data = api.cron()
-                        val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
-                        _uiState.update { it.copy(cronJobs = jobs, subLoading = false) }
-                    }
-                    "projects" -> reloadProjects()
-                    "account" -> {
-                        val profile = api.profileState()
-                        val projects = api.projects()
-                        applyProfile(profile, _uiState.value.usage, null)
-                        _uiState.update { it.copy(projects = projects.arr("projects")?.mapNotNull { item -> item as? JsonObject } ?: emptyList(), subLoading = false) }
-                    }
-                    "clear-cache" -> _uiState.update { it.copy(subLoading = false) }
-                    else -> {
-                        val profile = api.profileState()
-                        applyProfile(profile, _uiState.value.usage, null)
-                        _uiState.update { it.copy(subLoading = false) }
-                    }
-                }
+                loadProfileSubpage(name)
             } catch (e: Exception) {
                 _uiState.update { it.copy(subLoading = false, subError = e.message ?: "Could not load data") }
             }
+        }
+    }
+
+    fun openProfileAt(name: String) {
+        _uiState.update {
+            it.copy(
+                screen = AppScreen.PROFILE,
+                profileSubpage = name,
+                subError = null,
+                subLoading = true,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                loadProfileSubpage(name)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subLoading = false, subError = e.message ?: "Could not load data") }
+            }
+        }
+    }
+
+    private suspend fun loadProfileSubpage(name: String) {
+        when (name) {
+            "skills" -> reloadSkills()
+            "connectors" -> reloadConnectors()
+            "data-controls" -> {
+                val data = api.dataControls()
+                _uiState.update { it.copy(dataControls = data, subLoading = false) }
+            }
+            "eval" -> {
+                val data = api.eval()
+                _uiState.update { it.copy(evalData = data, subLoading = false) }
+            }
+            "wallet" -> {
+                val data = api.wallet()
+                _uiState.update { it.copy(walletData = data, subLoading = false) }
+            }
+            "my-computer" -> {
+                val profile = runCatching { api.profileState() }.getOrNull()
+                val sandboxes = api.sandboxes()
+                if (profile != null) applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update {
+                    it.copy(
+                        cloudComputers = CloudComputerModel.parse(sandboxes),
+                        subLoading = false,
+                    )
+                }
+            }
+            "cloud-browser" -> {
+                val data = api.browserCookies()
+                _uiState.update { it.copy(browserData = data, subLoading = false) }
+            }
+            "scheduled" -> {
+                val data = api.cron()
+                val jobs = data.arr("jobs")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                _uiState.update { it.copy(cronJobs = jobs, subLoading = false) }
+            }
+            "projects" -> reloadProjects()
+            "models" -> {
+                val model = api.modelSettings()
+                applyModelSettings(model)
+                _uiState.update { it.copy(subLoading = false) }
+            }
+            "templates" -> {
+                val data = api.templates()
+                val items = data.arr("templates")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                _uiState.update { it.copy(templates = items, subLoading = false) }
+            }
+            "phone-agent" -> {
+                val profile = runCatching { api.profileState() }.getOrNull()
+                if (profile != null) applyProfile(profile, _uiState.value.usage, null)
+                val info = api.phoneDevices()
+                _uiState.update { it.copy(phoneInfo = info, subLoading = false) }
+            }
+            "account" -> {
+                val profile = api.profileState()
+                val projects = api.projects()
+                applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update { it.copy(projects = projects.arr("projects")?.mapNotNull { item -> item as? JsonObject } ?: emptyList(), subLoading = false) }
+            }
+            "clear-cache" -> _uiState.update { it.copy(subLoading = false) }
+            else -> {
+                val profile = api.profileState()
+                applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update { it.copy(subLoading = false) }
+            }
+        }
+    }
+
+    private fun applyModelSettings(model: JsonObject) {
+        val provider = model.str("provider")
+        val modelName = model.str("model")
+        val baseUrl = model.str("base_url")
+        val label = ModelPresetPolicy.labelFor(provider, modelName, model.bool("enable_reflection"))
+        _uiState.update {
+            it.copy(
+                modelProvider = provider.ifBlank { it.modelProvider },
+                modelId = modelName.ifBlank { it.modelId },
+                modelBaseUrl = baseUrl,
+                modelLabel = if (modelName.isNotBlank() || provider.isNotBlank()) label else it.modelLabel,
+            )
         }
     }
 
@@ -1512,22 +1573,39 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectModel(mode: String) {
-        val selection = when (mode) {
-            "max" -> Triple("gemini", "gemini-2.5-pro", "Ethos Max")
-            "standard" -> Triple("gemini", "gemini-2.5-flash", "Ethos Standard")
-            else -> Triple("gemini", "gemini-2.5-flash", "Ethos Lite")
-        }
         viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
+                val current = runCatching { api.modelSettings() }.getOrNull()
+                val provider = current?.str("provider")?.ifBlank { _uiState.value.modelProvider }
+                    ?: _uiState.value.modelProvider
+                val model = current?.str("model")?.ifBlank { _uiState.value.modelId }
+                    ?: _uiState.value.modelId
+                val selection = ModelPresetPolicy.selection(mode, provider, model)
                 api.updateModelSettings(
-                    provider = selection.first,
-                    model = selection.second,
-                    enableReflection = mode != "lite",
-                    enableCache = mode == "lite",
+                    provider = selection.provider,
+                    model = selection.model,
+                    enableReflection = selection.enableReflection,
+                    enableCache = selection.enableCache,
+                    reinitLlm = true,
                 )
-                _uiState.update { it.copy(modelLabel = selection.third, toast = "Switched to ${selection.third}") }
+                _uiState.update {
+                    it.copy(
+                        modelProvider = selection.provider,
+                        modelId = selection.model,
+                        modelLabel = selection.label,
+                        subLoading = false,
+                        toast = "Switched to ${selection.label}",
+                    )
+                }
             } catch (e: Exception) {
-                _uiState.update { it.copy(toast = e.message ?: "Could not change model") }
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not change model",
+                    )
+                }
             }
         }
     }
@@ -1580,7 +1658,16 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     reinitLlm = true,
                 )
                 val label = displayName.trim().ifBlank { "$provider · $model" }
-                _uiState.update { it.copy(modelLabel = label, loading = false, toast = "Connected to $label") }
+                _uiState.update {
+                    it.copy(
+                        modelLabel = label,
+                        modelProvider = provider.trim().lowercase(),
+                        modelId = model,
+                        modelBaseUrl = normalizedBaseUrl,
+                        loading = false,
+                        toast = "Connected to $label",
+                    )
+                }
             } catch (error: Exception) {
                 _uiState.update { it.copy(loading = false, toast = error.message ?: "Could not configure this provider") }
             }
@@ -1967,6 +2054,324 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         toast = e.message ?: "Could not queue email task",
                     )
                 }
+            }
+        }
+    }
+
+    fun copyShareLink() {
+        viewModelScope.launch {
+            try {
+                var share = api.shareState()
+                if (share.str("share_mode") != "public" || share.str("share_token").isBlank()) {
+                    share = api.setShareMode("public")
+                }
+                val token = share.str("share_token")
+                if (token.isBlank()) throw IllegalStateException("Could not create share link")
+                val base = if (_uiState.value.serverMode == "local") {
+                    "http://127.0.0.1:18180"
+                } else {
+                    _uiState.value.remoteUrl.trimEnd('/')
+                }
+                val link = "$base/?share=$token"
+                val clip = getApplication<Application>().getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as? android.content.ClipboardManager
+                clip?.setPrimaryClip(android.content.ClipData.newPlainText("Ethos public share link", link))
+                _uiState.update { it.copy(toast = "Public read-only link copied") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(toast = e.message ?: "Could not copy share link") }
+            }
+        }
+    }
+
+    fun configureEmail(
+        address: String,
+        password: String,
+        smtpHost: String,
+        smtpPort: Int,
+        imapHost: String,
+        imapPort: Int,
+    ) {
+        val cleanAddress = address.trim()
+        val smtp = smtpHost.trim()
+        val imap = imapHost.trim()
+        if (cleanAddress.isBlank()) {
+            showToast("Email address is required")
+            return
+        }
+        if (smtp.isBlank() && imap.isBlank()) {
+            showToast("SMTP or IMAP host is required")
+            return
+        }
+        val existingPassword = _uiState.value.profileState?.obj("email_agent")?.bool("has_password") == true
+        if (password.isBlank() && !existingPassword) {
+            showToast("App password is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val patch = buildJsonObject {
+                    put("email_agent", buildJsonObject {
+                        put("configured", true)
+                        put("address", cleanAddress)
+                        put("smtp_host", smtp)
+                        put("smtp_port", smtpPort)
+                        put("imap_host", imap)
+                        put("imap_port", imapPort)
+                        if (password.isNotBlank()) put("password", password)
+                    })
+                }
+                api.updateProfileState(patch)
+                val profile = api.profileState()
+                applyProfile(profile, _uiState.value.usage, null)
+                _uiState.update { it.copy(subLoading = false, toast = "SMTP/IMAP saved") }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not save email settings",
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendEmail(to: String, subject: String, body: String) {
+        val recipient = to.trim()
+        if (recipient.isBlank()) {
+            showToast("Recipient email is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val res = api.sendEmail(recipient, subject.trim(), body)
+                if (!res.bool("ok")) {
+                    throw IllegalStateException(res.str("error").ifBlank { "Failed to send email" })
+                }
+                _uiState.update { it.copy(subLoading = false, toast = "Email sent to $recipient") }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Failed to send email",
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncEmail() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val res = api.syncEmail()
+                if (!res.bool("ok")) {
+                    throw IllegalStateException(res.str("error").ifBlank { "IMAP sync failed" })
+                }
+                val profile = api.profileState()
+                applyProfile(profile, _uiState.value.usage, null)
+                val count = res.arr("messages")?.size ?: 0
+                _uiState.update { it.copy(subLoading = false, toast = "Synced $count messages") }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "IMAP sync failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun scanPhoneDevices() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val info = api.phoneDevices()
+                val count = info.arr("devices")?.size ?: 0
+                _uiState.update {
+                    it.copy(
+                        phoneInfo = info,
+                        subLoading = false,
+                        toast = if (info.bool("adb_installed")) "Found $count device(s)" else "ADB is not installed on the server",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not scan ADB devices",
+                    )
+                }
+            }
+        }
+    }
+
+    fun runPhoneCommand(serial: String, command: String) {
+        val cleanSerial = serial.trim()
+        val cleanCommand = command.trim()
+        if (cleanSerial.isBlank()) {
+            showToast("Device serial is required")
+            return
+        }
+        if (cleanCommand.isBlank()) {
+            showToast("Command is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val res = api.phoneCommand(cleanSerial, cleanCommand)
+                val ok = res.bool("ok")
+                val output = buildString {
+                    val stdout = res.str("stdout").trimEnd()
+                    val stderr = res.str("stderr").trimEnd()
+                    val error = res.str("error")
+                    if (stdout.isNotBlank()) append(stdout)
+                    if (stderr.isNotBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append(stderr)
+                    }
+                    if (error.isNotBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append(error)
+                    }
+                    if (isEmpty()) append(if (ok) "Command finished with no output." else "Command failed.")
+                }
+                _uiState.update {
+                    it.copy(
+                        phoneCommandOutput = output,
+                        subLoading = false,
+                        toast = if (ok) "Command executed" else "Command failed",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not run command",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveIntegrations(slackWebhook: String, telegramToken: String, cueWebhook: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val current = _uiState.value.profileState?.obj("integrations")
+                val existingSlack = current?.obj("slack")
+                val existingCue = current?.obj("cue_apps")
+                val slackValue = slackWebhook.trim()
+                val telegramValue = telegramToken.trim()
+                val cueValue = cueWebhook.trim()
+                val patch = buildJsonObject {
+                    put("integrations", buildJsonObject {
+                        current?.get("log")?.let { put("log", it) }
+                        put("slack", buildJsonObject {
+                            existingSlack?.forEach { (key, value) ->
+                                if (key != "connected" && key != "webhook") put(key, value)
+                            }
+                            put("connected", slackValue.isNotBlank())
+                            put("webhook", slackValue)
+                        })
+                        put("cue_apps", buildJsonObject {
+                            existingCue?.forEach { (key, value) ->
+                                if (key != "webhook" && key != "telegram_token" && key != "telegram") put(key, value)
+                            }
+                            put("webhook", cueValue)
+                            put("telegram_token", telegramValue)
+                            put("telegram", telegramValue.isNotBlank())
+                        })
+                    })
+                }
+                val updated = api.updateProfileState(patch)
+                applyProfile(updated, _uiState.value.usage, null)
+                _uiState.update { it.copy(subLoading = false, toast = "Integrations saved") }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not save integrations",
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendIntegrationTest(platform: String, text: String, target: String = "", chatId: String = "") {
+        val cleanPlatform = platform.trim().ifBlank { "Slack" }
+        val cleanText = text.trim()
+        if (cleanText.isBlank()) {
+            showToast("Message text is required")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                val res = api.sendIntegration(
+                    platform = cleanPlatform,
+                    text = cleanText,
+                    target = target.trim(),
+                    chatId = chatId.trim(),
+                )
+                if (!res.bool("ok")) {
+                    throw IllegalStateException(res.str("error").ifBlank { "Integration send failed" })
+                }
+                _uiState.update { it.copy(subLoading = false, toast = "Test message sent to $cleanPlatform") }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Integration send failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun createTaskFromTemplate(prompt: String) {
+        val draft = prompt.trim()
+        if (draft.isBlank()) {
+            showToast("Template prompt is empty")
+            return
+        }
+        startNewTaskWithDraft(draft, "Template loaded")
+    }
+
+    private fun startNewTaskWithDraft(draft: String, message: String) {
+        viewModelScope.launch {
+            try {
+                val result = api.newSession()
+                val sid = result.str("session_id")
+                if (sid.isNotBlank()) settings.setConversationId(sid)
+                val meta = runCatching { api.sessionMeta() }.getOrNull()
+                _uiState.update {
+                    it.copy(
+                        screen = AppScreen.CHAT,
+                        activeConversationId = sid,
+                        chatMessages = emptyList(),
+                        sessionMeta = meta,
+                        composerDraft = draft,
+                        isStreaming = false,
+                        executionSteps = emptyList(),
+                        livePreview = null,
+                        chatArtifacts = emptyList(),
+                        queuedMessages = emptyList(),
+                        toast = message,
+                    )
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Could not start a new task")
             }
         }
     }
