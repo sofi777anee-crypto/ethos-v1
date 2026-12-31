@@ -2929,21 +2929,31 @@ def create_http_server(
                 self._send_json(200, {"ok": True, "budget_limit_usd": max(0.0, limit_val)})
                 return
             if self.path == "/api/account/update":
+                wants_email = bool(str(body.get("email") or "").strip())
+                wants_password = bool(body.get("new_password"))
+                if not user_id and (wants_email or wants_password):
+                    self._send_json(400, {"error": "Sign in to an account to change email or password."})
+                    return
                 with target_lock:
+                    updated_acct = None
+                    if user_id:
+                        try:
+                            updated_acct = tenant_manager.account_manager.update_account(
+                                user_id,
+                                email=str(body.get("email") or "").strip() or None,
+                                new_password=body.get("new_password"),
+                                current_password=body.get("current_password"),
+                            )
+                        except ValueError as exc:
+                            self._send_json(400, {"error": str(exc)})
+                            return
                     pstate = _profile_state_for(target_agent, user_id)
                     prefs = pstate.setdefault("preferences", {})
                     if body.get("name"):
                         prefs["name"] = str(body["name"]).strip()
-                    if body.get("email"):
-                        prefs["email"] = str(body["email"]).strip()
+                    if updated_acct and updated_acct.get("email"):
+                        prefs["email"] = str(updated_acct["email"])
                     _save_profile_state(target_agent.config.profile_dir, pstate)
-                    updated_acct = None
-                    if user_id:
-                        updated_acct = tenant_manager.account_manager.update_account(
-                            user_id,
-                            email=body.get("email"),
-                            new_password=body.get("new_password"),
-                        )
                 self._send_json(200, {"ok": True, "preferences": prefs, "account": updated_acct})
                 return
             if self.path == "/api/account/logout":

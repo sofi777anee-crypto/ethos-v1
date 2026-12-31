@@ -231,12 +231,18 @@ class EthosApi(
         )
     }
 
-    suspend fun updateAccount(name: String? = null, email: String? = null, newPassword: String? = null): JsonObject =
+    suspend fun updateAccount(
+        name: String? = null,
+        email: String? = null,
+        newPassword: String? = null,
+        currentPassword: String? = null,
+    ): JsonObject =
         withContext(Dispatchers.IO) {
             val body = buildJsonObject {
                 if (name != null) put("name", name)
                 if (email != null) put("email", email)
                 if (newPassword != null) put("new_password", newPassword)
+                if (currentPassword != null) put("current_password", currentPassword)
             }
             executeJson("POST", "/api/account/update", body)
         }

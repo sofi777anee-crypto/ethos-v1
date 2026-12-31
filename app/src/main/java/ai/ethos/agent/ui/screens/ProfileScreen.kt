@@ -115,8 +115,8 @@ fun ProfileScreen(
     onDeleteAccount: () -> Unit,
     onOpenUsage: () -> Unit,
     onUpdateName: (String) -> Unit,
-    onUpdateEmail: (String) -> Unit,
-    onUpdatePassword: (String) -> Unit,
+    onUpdateEmail: (String, String) -> Unit,
+    onUpdatePassword: (String, String) -> Unit,
     onChooseModel: (String) -> Unit,
     onDiscoverModels: (String, String, String) -> Unit,
     onChooseCustomModel: (String, String, String, String, String) -> Unit,
@@ -402,14 +402,32 @@ fun ProfileScreen(
     if (editName) TextEntryDialog("Edit Name", state.profileName, "Name", onDismiss = { editName = false }) {
         editName = false; onUpdateName(it)
     }
-    if (editEmail) TextEntryDialog("Edit Email", state.profileEmail, "Email", keyboard = KeyboardType.Email,
-        onDismiss = { editEmail = false }) { editEmail = false; onUpdateEmail(it) }
-    if (passwordDialog) TextEntryDialog(
-        "Change Password", "", "New password (at least 6 characters)",
-        keyboard = KeyboardType.Password,
-        visualTransformation = PasswordVisualTransformation(),
+    if (editEmail) AccountCredentialsDialog(
+        title = "Edit Email",
+        firstPlaceholder = "Email address",
+        secondPlaceholder = "Current password",
+        initialFirst = state.profileEmail,
+        firstKeyboard = KeyboardType.Email,
+        secondKeyboard = KeyboardType.Password,
+        secondPassword = true,
+        onDismiss = { editEmail = false },
+    ) { email, currentPassword ->
+        editEmail = false
+        onUpdateEmail(email, currentPassword)
+    }
+    if (passwordDialog) AccountCredentialsDialog(
+        title = "Change Password",
+        firstPlaceholder = "Current password",
+        secondPlaceholder = "New password (at least 6 characters)",
+        firstKeyboard = KeyboardType.Password,
+        secondKeyboard = KeyboardType.Password,
+        firstPassword = true,
+        secondPassword = true,
         onDismiss = { passwordDialog = false },
-    ) { passwordDialog = false; onUpdatePassword(it) }
+    ) { currentPassword, newPassword ->
+        passwordDialog = false
+        onUpdatePassword(currentPassword, newPassword)
+    }
     if (modelDialog) ModelPickerDialog(
         state = state,
         selected = state.modelLabel,
@@ -702,21 +720,41 @@ private fun ColumnScope.ProfileSubpage(
                 }
             }
             "account" -> {
+                val canManageAccount = state.accountMode
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    ProfileAvatar(state.profileName.take(1), parseHexColor(state.avatarColor), size = 68.dp, fontSize = 26)
+                    Box(modifier = Modifier.clip(CircleShape).clickable { onCycleAvatar() }) {
+                        ProfileAvatar(state.profileName.take(1), parseHexColor(state.avatarColor), size = 68.dp, fontSize = 26)
+                    }
                     Spacer(Modifier.height(8.dp))
-                    Text(ethosUiText("Tap to change profile picture"), color = colors.muted, fontSize = 13.sp)
+                    Text(ethosUiText("Tap to change profile color"), color = colors.muted, fontSize = 13.sp)
                     Spacer(Modifier.height(14.dp))
+                }
+                if (!canManageAccount) {
+                    Text(
+                        ethosUiText("Sign in with an account to change your email or password."),
+                        color = colors.muted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
                 }
                 CardGroup {
                     CardRow("Name\n${state.profileName}", icon = Icons.Default.Edit, showChevron = true, onClick = onEditName)
                     RowDivider()
-                    CardRow("Email\n${state.profileEmail}", icon = Icons.Default.Email, showChevron = true, onClick = onEditEmail)
+                    CardRow(
+                        "Email\n${state.profileEmail}",
+                        icon = Icons.Default.Email,
+                        showChevron = canManageAccount,
+                        onClick = if (canManageAccount) onEditEmail else null,
+                    )
                     RowDivider()
                     CardRow("User ID\n${state.profileUserId}", icon = Icons.Default.AccountCircle)
                     RowDivider()
-                    CardRow("Sign-in & security", icon = Icons.Default.Lock, showChevron = true,
-                        onClick = onEditPassword)
+                    CardRow(
+                        "Sign-in & security",
+                        icon = Icons.Default.Lock,
+                        showChevron = canManageAccount,
+                        onClick = if (canManageAccount) onEditPassword else null,
+                    )
                     RowDivider()
                     CardRow("Delete Account", icon = Icons.Default.Delete, titleColor = colors.danger,
                         showChevron = true, onClick = onDeleteAccount)
@@ -1748,6 +1786,50 @@ private fun PhoneCommandDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
                 PillDarkButton("Run", onClick = { onRun(command) }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountCredentialsDialog(
+    title: String,
+    firstPlaceholder: String,
+    secondPlaceholder: String,
+    initialFirst: String = "",
+    firstKeyboard: KeyboardType = KeyboardType.Text,
+    secondKeyboard: KeyboardType = KeyboardType.Text,
+    firstPassword: Boolean = false,
+    secondPassword: Boolean = false,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    var first by remember(title) { mutableStateOf(initialFirst) }
+    var second by remember(title) { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
+            Text(ethosUiText(title), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(14.dp))
+            EthosTextField(
+                value = first,
+                onValueChange = { first = it },
+                placeholder = firstPlaceholder,
+                keyboardOptions = KeyboardOptions(keyboardType = firstKeyboard),
+                visualTransformation = if (firstPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            )
+            Spacer(Modifier.height(10.dp))
+            EthosTextField(
+                value = second,
+                onValueChange = { second = it },
+                placeholder = secondPlaceholder,
+                keyboardOptions = KeyboardOptions(keyboardType = secondKeyboard),
+                visualTransformation = if (secondPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                PillDarkButton("Save", onClick = { onSave(first, second) }, modifier = Modifier.weight(1f))
             }
         }
     }

@@ -31,7 +31,7 @@ class AccountAndCacheTests(unittest.TestCase):
 
         manager.record_usage(account["user_id"], 2500)
         self.assertEqual(manager.get_account(account["user_id"])["tokens_used"], 2500)
-        manager.update_account(account["user_id"], new_password="newsecret456")
+        manager.update_account(account["user_id"], new_password="newsecret456", current_password="secret123")
         self.assertEqual(manager.login("user@example.com", "newsecret456")["user_id"], account["user_id"])
 
         updated = manager.update_plan(account["user_id"], "pro")

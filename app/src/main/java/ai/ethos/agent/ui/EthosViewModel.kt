@@ -70,6 +70,7 @@ data class EthosUiState(
     val error: String? = null,
     val toast: String? = null,
     val authenticated: Boolean = false,
+    val accountMode: Boolean = false,
     val userName: String = "",
     val userEmail: String = "",
     val userId: String = "",
@@ -263,6 +264,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     authenticated = true,
+                    accountMode = true,
                     userId = map["user_id"].orEmpty(),
                     userEmail = map["email"].orEmpty(),
                     userName = map["name"].orEmpty(),
@@ -276,6 +278,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     authenticated = true,
+                    accountMode = false,
                     userName = settings.userName.ifBlank { "Local User" },
                     userEmail = settings.userEmail,
                     userId = settings.userId,
@@ -533,6 +536,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         authenticated = true,
+                        accountMode = true,
                         userId = map["user_id"].orEmpty(),
                         userEmail = map["email"].orEmpty(),
                         userName = map["name"].orEmpty(),
@@ -565,6 +569,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     screen = AppScreen.LOGIN,
                     loading = false,
                     authenticated = false,
+                    accountMode = false,
                     userName = "",
                     userEmail = "",
                     userId = "",
@@ -602,6 +607,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     screen = AppScreen.LOGIN,
                     loading = false,
                     authenticated = false,
+                    accountMode = false,
                     userName = "",
                     userEmail = "",
                     userId = "",
@@ -1815,38 +1821,66 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateProfileEmail(email: String) {
+    fun updateProfileEmail(email: String, currentPassword: String) {
         val clean = email.trim()
         if (clean.isBlank()) {
             showToast("Email is required")
             return
         }
+        if (currentPassword.isBlank()) {
+            showToast("Current password is required")
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
-                api.updateAccount(email = clean)
+                val result = api.updateAccount(email = clean, currentPassword = currentPassword)
+                val updatedEmail = result.obj("account")?.str("email").orEmpty().ifBlank { clean }
                 val profile = api.profileState()
-                settings.userEmail = clean
+                settings.userEmail = updatedEmail
                 applyProfile(profile, _uiState.value.usage, null)
-                _uiState.update { it.copy(subLoading = false, toast = "Email saved") }
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        userEmail = updatedEmail,
+                        profileEmail = updatedEmail,
+                        toast = "Email updated",
+                    )
+                }
             } catch (e: Exception) {
-                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Save failed") }
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not update account",
+                    )
+                }
             }
         }
     }
 
-    fun updatePassword(password: String) {
-        if (password.length < 6) {
+    fun updatePassword(currentPassword: String, newPassword: String) {
+        if (currentPassword.isBlank()) {
+            showToast("Current password is required")
+            return
+        }
+        if (newPassword.length < 6) {
             showToast("Password must be at least 6 characters")
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(subLoading = true, subError = null) }
             try {
-                api.updateAccount(newPassword = password)
+                api.updateAccount(newPassword = newPassword, currentPassword = currentPassword)
                 _uiState.update { it.copy(subLoading = false, toast = "Password updated") }
             } catch (e: Exception) {
-                _uiState.update { it.copy(subLoading = false, subError = e.message, toast = e.message ?: "Could not update password") }
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not update password",
+                    )
+                }
             }
         }
     }
