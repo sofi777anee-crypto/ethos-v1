@@ -9,6 +9,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from agent.memory import Message, SessionStore
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DIR = ROOT / "server" / "ethos"
 
@@ -247,6 +249,119 @@ class ProjectWorkspaceServerTests(unittest.TestCase):
         status, memory = self._request("GET", f"/api/projects/{pid}/memory")
         self.assertEqual(memory["items"], [])
 
+    def test_projects_get_uses_conversation_context_for_active_project(self):
+        project = self._create_project("Alpha")
+        other_session = self._new_session()
+        status, data = self._request("GET", "/api/projects", headers={"X-Conversation-ID": self.session_id})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["active_project_id"], project["id"])
+        status, data = self._request("GET", "/api/projects", headers={"X-Conversation-ID": other_session})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["active_project_id"], "")
+        status, data = self._request("GET", f"/api/projects?session_id={self.session_id}")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["active_project_id"], project["id"])
+
+    def test_create_and_assign_honor_explicit_or_header_session(self):
+        old_session = self.session_id
+        account_session = self._new_session()
+        status, data = self._request(
+            "POST", "/api/projects",
+            {
+                "action": "create",
+                "name": "Alpha",
+                "assign_current": True,
+                "target_session_id": old_session,
+            },
+        )
+        self.assertEqual(status, 200, data)
+        pid = data["project"]["id"]
+        status, listing = self._request("GET", "/api/projects")
+        self.assertEqual(status, 200, listing)
+        self.assertEqual(listing["session_projects"].get(old_session), pid)
+        self.assertNotIn(account_session, listing["session_projects"])
+        status, meta = self._request("GET", "/api/session/meta", headers={"X-Conversation-ID": old_session})
+        self.assertEqual(status, 200, meta)
+        self.assertEqual(meta["project_name"], "Alpha")
+
+        third_session = self._new_session()
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "assign", "project_id": pid},
+            headers={"X-Conversation-ID": old_session},
+        )
+        self.assertEqual(status, 200, data)
+        status, listing = self._request("GET", "/api/projects")
+        self.assertEqual(listing["session_projects"].get(old_session), pid)
+        self.assertNotIn(third_session, listing["session_projects"])
+
+    def test_legacy_migration_create_binds_sessions_by_project_name(self):
+        legacy_session = self.session_id
+        status, data = self._request(
+            "POST", "/api/session/meta",
+            {"project_name": "Legacy"},
+            headers={"X-Conversation-ID": legacy_session},
+        )
+        self.assertEqual(status, 200, data)
+        other_session = self._new_session()
+        status, data = self._request(
+            "POST", "/api/session/meta",
+            {"project_name": "Other"},
+            headers={"X-Conversation-ID": other_session},
+        )
+        self.assertEqual(status, 200, data)
+        status, data = self._request(
+            "POST", "/api/projects",
+            {
+                "action": "create",
+                "name": "Legacy",
+                "assign_current": False,
+                "bind_legacy_sessions": True,
+            },
+        )
+        self.assertEqual(status, 200, data)
+        pid = data["project"]["id"]
+        status, listing = self._request("GET", "/api/projects")
+        self.assertEqual(status, 200, listing)
+        self.assertEqual(listing["session_projects"].get(legacy_session), pid)
+        self.assertNotIn(other_session, listing["session_projects"])
+
+    def test_update_and_delete_clean_sessions_missing_from_recent_list(self):
+        old_sessions = []
+        for _ in range(3):
+            sid = self._new_session()
+            status, data = self._request(
+                "POST", "/api/session/meta",
+                {"project_name": "Alpha"},
+                headers={"X-Conversation-ID": sid},
+            )
+            self.assertEqual(status, 200, data)
+            old_sessions.append(sid)
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "create", "name": "Alpha", "assign_current": False},
+        )
+        self.assertEqual(status, 200, data)
+        pid = data["project"]["id"]
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "update", "project_id": pid, "name": "Beta"},
+        )
+        self.assertEqual(status, 200, data)
+        for sid in old_sessions:
+            status, meta = self._request("GET", "/api/session/meta", headers={"X-Conversation-ID": sid})
+            self.assertEqual(status, 200, meta)
+            self.assertEqual(meta["project_name"], "Beta")
+        status, data = self._request(
+            "POST", "/api/projects",
+            {"action": "delete", "project_id": pid},
+        )
+        self.assertEqual(status, 200, data)
+        for sid in old_sessions:
+            status, meta = self._request("GET", "/api/session/meta", headers={"X-Conversation-ID": sid})
+            self.assertEqual(status, 200, meta)
+            self.assertEqual(meta["project_name"], "")
+
     def test_project_memory_rejects_empty_content(self):
         project = self._create_project("Alpha")
         pid = project["id"]
@@ -255,6 +370,30 @@ class ProjectWorkspaceServerTests(unittest.TestCase):
             {"action": "learn", "content": ""},
         )
         self.assertEqual(status, 400, data)
+
+
+class ProjectSessionStoreBulkMetaTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.store = SessionStore(Path(self.temp_dir.name) / "sessions.db")
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_project_meta_bulk_operations_cover_more_than_recent_limit(self):
+        sids = []
+        for index in range(60):
+            sid = self.store.new_session(title=f"Task {index}")
+            self.store.log_message(sid, Message(role="user", content=f"message {index}"))
+            self.store.update_session_meta(sid, project_name="Alpha")
+            sids.append(sid)
+        self.assertEqual(len(self.store.session_ids_for_project("Alpha")), 60)
+        self.assertEqual(self.store.rename_project_meta("Alpha", "Beta"), 60)
+        for sid in sids:
+            self.assertEqual(self.store.get_session_meta(sid)["project_name"], "Beta")
+        self.assertEqual(self.store.clear_project_meta("Beta"), 60)
+        for sid in sids:
+            self.assertEqual(self.store.get_session_meta(sid)["project_name"], "")
 
 
 class WebProjectWorkspaceStaticTests(unittest.TestCase):
@@ -271,7 +410,8 @@ class WebProjectWorkspaceStaticTests(unittest.TestCase):
 
     def test_browser_loads_projects_from_server(self):
         self.assertIn("async function loadProjects", self.html)
-        self.assertIn("fetch('/api/projects')", self.html)
+        self.assertIn("fetch(endpoint)", self.html)
+        self.assertIn("/api/projects?session_id=", self.html)
         self.assertIn('action: "assign"', self.html)
         self.assertNotIn("updateMeta({ project_name: val }", self.html)
 
@@ -286,6 +426,21 @@ class WebProjectWorkspaceStaticTests(unittest.TestCase):
             "unassignProject",
         ):
             self.assertTrue(marker in self.html, f"missing project workspace behavior: {marker}")
+
+    def test_browser_migration_is_retryable_and_binds_legacy_sessions(self):
+        start = self.html.index("async function migrateLegacyProjects")
+        end = self.html.index("async function loadProjects")
+        migration = self.html[start:end]
+        self.assertIn("bind_legacy_sessions: true", migration)
+        self.assertIn("if (!res.ok)", migration)
+        self.assertIn("return false", migration)
+        self.assertIn("removeItem(LEGACY_PROJECTS_STORAGE_KEY)", migration)
+        self.assertLess(migration.index("return false"), migration.index("removeItem(LEGACY_PROJECTS_STORAGE_KEY)"))
+
+    def test_browser_passes_current_session_for_project_context(self):
+        self.assertIn("session_id=${encodeURIComponent(currentMeta.session_id)}", self.html)
+        self.assertIn('target_session_id: currentMeta.session_id || ""', self.html)
+        self.assertGreaterEqual(self.html.count('target_session_id: currentMeta.session_id || ""'), 5)
 
 
 if __name__ == "__main__":

@@ -1972,24 +1972,35 @@
         const name = String(rawName || "").trim();
         if (!name) continue;
         try {
-          await fetch("/api/projects", {
+          const res = await fetch("/api/projects", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "create", name, assign_current: false })
+            body: JSON.stringify({
+              action: "create", name, assign_current: false, bind_legacy_sessions: true
+            })
           });
-        } catch (_) {}
+          if (!res.ok) return false;
+        } catch (_) {
+          return false;
+        }
       }
       try { localStorage.removeItem(LEGACY_PROJECTS_STORAGE_KEY); } catch (_) {}
+      return true;
     }
+    let _legacyProjectsMigration = null;
 
     async function loadProjects() {
       if (!["account", "local_open"].includes(window.ethosSessionState)) return projectsState;
       if (!_legacyProjectsMigrated) {
-        _legacyProjectsMigrated = true;
-        await migrateLegacyProjects();
+        if (!_legacyProjectsMigration) _legacyProjectsMigration = migrateLegacyProjects();
+        const migrated = await _legacyProjectsMigration;
+        _legacyProjectsMigration = null;
+        if (migrated) _legacyProjectsMigrated = true;
       }
+      const sid = currentMeta.session_id || "";
+      const endpoint = sid ? `/api/projects?session_id=${encodeURIComponent(currentMeta.session_id)}` : '/api/projects';
       try {
-        const res = await fetch('/api/projects');
+        const res = await fetch(endpoint);
         if (!res.ok) return projectsState;
         const data = await res.json();
         projectsState = {
@@ -2077,7 +2088,7 @@
         const res = await fetch("/api/projects", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "assign", project_id: projectId || "" })
+          body: JSON.stringify({ action: "assign", project_id: projectId || "", target_session_id: currentMeta.session_id || "" })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Could not update project");
@@ -2111,7 +2122,7 @@
         const res = await fetch("/api/projects", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "create", name: val, instructions, assign_current: true })
+          body: JSON.stringify({ action: "create", name: val, instructions, assign_current: true, target_session_id: currentMeta.session_id || "" })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Could not create project");
@@ -6613,7 +6624,7 @@
       try {
         const res = await fetch('/api/projects', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'create', name, instructions, assign_current: true })
+          body: JSON.stringify({ action: 'create', name, instructions, assign_current: true, target_session_id: currentMeta.session_id || "" })
         });
         if (!res.ok) throw new Error('create failed');
       } catch (_) { showToast('Could not create project'); return; }
@@ -6651,7 +6662,7 @@
     try {
       const res = await fetch('/api/projects', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'assign', project_id: pid })
+        body: JSON.stringify({ action: 'assign', project_id: pid, target_session_id: currentMeta.session_id || "" })
       });
       if (!res.ok) throw new Error('assign failed');
     } catch (_) { showToast('Could not activate project'); return; }
@@ -6665,7 +6676,7 @@
     try {
       const res = await fetch('/api/projects', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'assign', project_id: '' })
+        body: JSON.stringify({ action: 'assign', project_id: '', target_session_id: currentMeta.session_id || "" })
       });
       if (!res.ok) throw new Error('unassign failed');
     } catch (_) { showToast('Could not remove project'); return; }
