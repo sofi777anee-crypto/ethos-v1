@@ -757,6 +757,40 @@ class TaskPlanner:
             self._turn_budget["tool_calls"] += max(0, int(tool_calls))
             self._turn_budget["cost_usd"] += max(0.0, float(cost_usd))
 
+    def restore_budget(self, snapshot: Dict[str, Any]) -> None:
+        """Restores persisted tool/cost usage and limits, resetting elapsed time."""
+        data = self._load()
+        if not data.get("steps") or data.get("status") != "active":
+            return None
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        metrics = dict(data.get("metrics") or {})
+        try:
+            if snapshot.get("tool_calls") is not None:
+                metrics["tool_calls"] = max(0, int(snapshot.get("tool_calls") or 0))
+        except (TypeError, ValueError):
+            pass
+        try:
+            if snapshot.get("cost_usd") is not None:
+                metrics["cost_usd"] = round(max(0.0, float(snapshot.get("cost_usd") or 0.0)), 6)
+        except (TypeError, ValueError):
+            pass
+        metrics["elapsed_seconds"] = 0.0
+        data["metrics"] = metrics
+        limits = snapshot.get("limits")
+        if isinstance(limits, dict):
+            budget = dict(data.get("budget") or {})
+            for key in ("max_seconds", "max_tool_calls", "max_cost_usd"):
+                value = limits.get(key)
+                if value is None:
+                    continue
+                try:
+                    budget[key] = int(value) if key == "max_tool_calls" else float(value)
+                except (TypeError, ValueError):
+                    continue
+            data["budget"] = budget
+        self._save(data)
+        return None
+
     def check_budget(self, elapsed_seconds: Optional[float] = None) -> Dict[str, Any]:
         data = self._load()
         has_plan = bool(data.get("steps")) and data.get("status") == "active"
