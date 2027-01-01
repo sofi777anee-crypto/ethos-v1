@@ -159,37 +159,105 @@ ETHOS_VERSION = "0.5.8"
 
 
 _CONFIRMATION_REDACTED_KEYS = (
-    "password", "passwd", "secret", "token", "api_key", "apikey",
-    "authorization", "cookie", "credential", "private_key",
+    "password", "passwd", "passphrase", "secret", "token", "api_key", "api-key",
+    "apikey", "authorization", "auth", "cookie", "credential", "private_key",
+    "privatekey", "access_key", "access-key", "session", "signature", "bearer",
+    "key",
+)
+_CONFIRMATION_SENSITIVE_CONTAINER_KEYS = frozenset({
+    "header", "headers", "http_headers", "request_headers", "response_headers",
+    "cookies", "credentials",
+})
+_CONFIRMATION_SECRET_VALUE_RE = re.compile(
+    r"(?i)\b(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}"
 )
 
 
+def _redact_confirmation_text(value: Any, max_value: int = 200) -> str:
+    text = "" if value is None else str(value)
+    text = _CONFIRMATION_SECRET_VALUE_RE.sub("[REDACTED]", text)
+    text = redact_secrets(text)
+    if len(text) > max_value:
+        text = text[:max_value] + "…"
+    return text
+
+
+def _sanitize_confirmation_reason(reason: Any, max_value: int = 300) -> str:
+    return _redact_confirmation_text(reason, max_value=max_value)
+
+
+def _summarize_confirmation_value(
+    value: Any,
+    *,
+    depth: int,
+    max_items: int,
+    max_value: int,
+    max_depth: int,
+    state: Dict[str, int],
+    mask_all: bool = False,
+) -> Any:
+    if mask_all:
+        return "[REDACTED]"
+    if depth >= max_depth:
+        return "[TRUNCATED]"
+    state["nodes"] = state.get("nodes", 0) + 1
+    if state["nodes"] > 128:
+        return "[TRUNCATED]"
+    if isinstance(value, dict):
+        summary: Dict[str, Any] = {}
+        for index, (raw_key, item) in enumerate(value.items()):
+            if index >= max_items:
+                summary["__truncated__"] = True
+                break
+            key = str(raw_key)[:80]
+            lowered = key.lower()
+            if any(marker in lowered for marker in _CONFIRMATION_REDACTED_KEYS):
+                summary[key] = "[REDACTED]"
+                continue
+            summary[key] = _summarize_confirmation_value(
+                item,
+                depth=depth + 1,
+                max_items=max_items,
+                max_value=max_value,
+                max_depth=max_depth,
+                state=state,
+                mask_all=(
+                    lowered in _CONFIRMATION_SENSITIVE_CONTAINER_KEYS
+                    or lowered.endswith("_headers")
+                ),
+            )
+        return summary
+    if isinstance(value, (list, tuple)):
+        items: list[Any] = []
+        for index, item in enumerate(value):
+            if index >= max_items:
+                items.append("__truncated__")
+                break
+            items.append(_summarize_confirmation_value(
+                item,
+                depth=depth + 1,
+                max_items=max_items,
+                max_value=max_value,
+                max_depth=max_depth,
+                state=state,
+            ))
+        return items
+    return _redact_confirmation_text(value, max_value=max_value)
+
+
 def _summarize_confirmation_arguments(arguments: Any, max_items: int = 12, max_value: int = 200) -> Dict[str, Any]:
-    """Returns a bounded, redacted argument summary safe for SSE clients."""
+    """Returns a bounded, recursively redacted argument summary safe for SSE clients."""
     if not isinstance(arguments, dict):
         return {}
-    summary: Dict[str, Any] = {}
-    for index, (raw_key, value) in enumerate(arguments.items()):
-        if index >= max_items:
-            summary["__truncated__"] = True
-            break
-        key = str(raw_key)[:80]
-        lowered = key.lower()
-        if any(marker in lowered for marker in _CONFIRMATION_REDACTED_KEYS):
-            summary[key] = "[REDACTED]"
-            continue
-        if isinstance(value, (dict, list, tuple)):
-            try:
-                text = json.dumps(value, ensure_ascii=False, default=str)
-            except Exception:
-                text = str(value)
-        else:
-            text = str(value)
-        text = redact_secrets(text)
-        if len(text) > max_value:
-            text = text[:max_value] + "…"
-        summary[key] = text
-    return summary
+    summary = _summarize_confirmation_value(
+        arguments,
+        depth=0,
+        max_items=max_items,
+        max_value=max_value,
+        max_depth=4,
+        state={"nodes": 0},
+    )
+    return summary if isinstance(summary, dict) else {}
 
 
 def _safe_err(exc: Exception) -> str:
@@ -487,6 +555,7 @@ def create_http_server(
     pending_confirmations: Dict[str, Dict[str, Any]] = {}
     pending_confirmations_lock = threading.Lock()
     max_pending_confirmations = 64
+    max_pending_confirmations_per_tenant = 16
 
     def _prune_expired_confirmations_locked(now: float) -> None:
         expired_ids = [
@@ -498,12 +567,28 @@ def create_http_server(
             record = pending_confirmations.pop(cid, None)
             if isinstance(record, dict):
                 record["approved"] = False
+                record["timed_out"] = True
                 event = record.get("event")
                 if event is not None:
                     try:
                         event.set()
                     except Exception:
                         pass
+
+    def _reserve_pending_confirmation_locked(record: Dict[str, Any], now: float) -> bool:
+        _prune_expired_confirmations_locked(now)
+        tenant_key = str(record.get("tenant_id") or "")
+        tenant_count = sum(
+            1
+            for existing in pending_confirmations.values()
+            if str(existing.get("tenant_id") or "") == tenant_key
+        )
+        if tenant_count >= max_pending_confirmations_per_tenant:
+            return False
+        if len(pending_confirmations) >= max_pending_confirmations:
+            return False
+        pending_confirmations[record["id"]] = record
+        return True
 
     def _profile_state_for(agent_obj: GeneralAIAgent, uid: str) -> dict:
         account = None
@@ -3773,26 +3858,34 @@ def create_http_server(
                     return
                 approved = bool(approved_raw)
                 now = time.time()
+                pending: Optional[Dict[str, Any]] = None
+                error_status = 0
+                error_message = ""
                 with pending_confirmations_lock:
                     _prune_expired_confirmations_locked(now)
                     pending = pending_confirmations.get(confirmation_id)
                     if pending is None:
-                        self._send_json(404, {"error": "Confirmation not found or already resolved."})
-                        return
-                    if (
+                        error_status = 404
+                        error_message = "Confirmation not found or already resolved."
+                    elif (
                         str(pending.get("tenant_id") or "") != tenant_id
                         or str(pending.get("user_id") or "") != user_id
                         or str(pending.get("session_id") or "") != str(target_agent.session_id or "")
                     ):
-                        self._send_json(403, {"error": "Confirmation does not belong to this session."})
-                        return
-                    event = pending.get("event")
-                    if event is None or event.is_set():
-                        self._send_json(409, {"error": "Confirmation was already resolved."})
-                        return
-                    pending["approved"] = approved
-                    pending_confirmations.pop(confirmation_id, None)
-                    event.set()
+                        error_status = 403
+                        error_message = "Confirmation does not belong to this session."
+                    else:
+                        event = pending.get("event")
+                        if event is None or event.is_set():
+                            error_status = 409
+                            error_message = "Confirmation was already resolved."
+                        else:
+                            pending["approved"] = approved
+                            pending_confirmations.pop(confirmation_id, None)
+                            event.set()
+                if error_status:
+                    self._send_json(error_status, {"error": error_message})
+                    return
                 try:
                     target_agent.audit_log.append({
                         "session_id": str(pending.get("session_id") or target_agent.session_id),
@@ -3936,10 +4029,14 @@ def create_http_server(
                         last_args: Dict[str, Any] = {}
 
                         def _confirmation_handler(tool_name: str, args: Dict[str, Any], reason: str) -> bool:
-                            timeout = max(
-                                0.05,
-                                float(getattr(target_agent.config, "confirmation_timeout_seconds", 120) or 120),
-                            )
+                            raw_timeout = getattr(target_agent.config, "confirmation_timeout_seconds", 120)
+                            if raw_timeout is None:
+                                raw_timeout = 120
+                            try:
+                                timeout = max(0.0, float(raw_timeout))
+                            except (TypeError, ValueError):
+                                timeout = 120.0
+                            sanitized_reason = _sanitize_confirmation_reason(reason)
                             now = time.time()
                             cid = f"conf-{uuid.uuid4().hex}"
                             event = threading.Event()
@@ -3950,7 +4047,7 @@ def create_http_server(
                                 "user_id": user_id,
                                 "session_id": target_agent.session_id,
                                 "tool": tool_name,
-                                "reason": str(reason or ""),
+                                "reason": sanitized_reason,
                                 "arguments": arguments_summary,
                                 "event": event,
                                 "approved": False,
@@ -3958,10 +4055,8 @@ def create_http_server(
                                 "expires_at": now + timeout,
                             }
                             with pending_confirmations_lock:
-                                _prune_expired_confirmations_locked(now)
-                                if len(pending_confirmations) >= max_pending_confirmations:
+                                if not _reserve_pending_confirmation_locked(record, now):
                                     return False
-                                pending_confirmations[cid] = record
                             turn_pending_ids.append(cid)
                             deadline = time.monotonic() + timeout
                             try:
@@ -3970,32 +4065,50 @@ def create_http_server(
                                         "confirmation_required": {
                                             "id": cid,
                                             "tool": tool_name,
-                                            "reason": record["reason"],
+                                            "reason": sanitized_reason,
                                             "arguments": arguments_summary,
                                             "expires_in": timeout,
                                         }
                                     })
                                 except OSError:
                                     return False
-                                timed_out = False
                                 while True:
                                     remaining = deadline - time.monotonic()
                                     if remaining <= 0:
-                                        timed_out = True
+                                        with pending_confirmations_lock:
+                                            if pending_confirmations.get(cid) is record and not event.is_set():
+                                                pending_confirmations.pop(cid, None)
+                                                record["approved"] = False
+                                                record["timed_out"] = True
+                                                event.set()
                                         break
                                     if event.wait(min(remaining, 0.05)):
                                         break
                                     if _peer_disconnected():
                                         control.cancel()
                                     control.check()
+                                timed_out = False
+                                approved = False
+                                with pending_confirmations_lock:
+                                    if record.get("timed_out"):
+                                        timed_out = True
+                                        record["approved"] = False
+                                        pending_confirmations.pop(cid, None)
+                                        event.set()
+                                    elif event.is_set():
+                                        approved = bool(record.get("approved"))
+                                    elif deadline - time.monotonic() <= 0:
+                                        timed_out = True
+                                        record["approved"] = False
+                                        record["timed_out"] = True
+                                        pending_confirmations.pop(cid, None)
+                                        event.set()
                                 if timed_out:
-                                    record["approved"] = False
                                     try:
                                         send_evt({"confirmation_timeout": {"id": cid, "tool": tool_name}})
                                     except OSError:
                                         control.cancel()
                                     return False
-                                approved = bool(record.get("approved"))
                                 try:
                                     send_evt({"confirmation_resolved": {"id": cid, "approved": approved}})
                                 except OSError:
@@ -4337,4 +4450,6 @@ def create_http_server(
     server.tenant_manager = tenant_manager  # type: ignore[attr-defined]
     server.cron_worker = cron_worker  # type: ignore[attr-defined]
     server.pending_confirmations = pending_confirmations  # type: ignore[attr-defined]
+    server.max_pending_confirmations = max_pending_confirmations  # type: ignore[attr-defined]
+    server.max_pending_confirmations_per_tenant = max_pending_confirmations_per_tenant  # type: ignore[attr-defined]
     return server

@@ -866,12 +866,13 @@ class _ServerCase(unittest.TestCase):
             pass
         cls.temp.cleanup()
 
-    def _request(self, method, path, payload=None):
+    def _request(self, method, path, payload=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
-        headers = {"Content-Type": "application/json"}
+        req_headers = {"Content-Type": "application/json"}
+        req_headers.update(headers or {})
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         try:
-            conn.request(method, path, body=body, headers=headers)
+            conn.request(method, path, body=body, headers=req_headers)
             response = conn.getresponse()
             raw = response.read()
             return response.status, (json.loads(raw) if raw else {})
@@ -882,14 +883,16 @@ class _ServerCase(unittest.TestCase):
 class _SSEStream:
     """Minimal raw HTTP SSE client so tests can read events incrementally and disconnect."""
 
-    def __init__(self, port, path, payload, timeout=15):
+    def __init__(self, port, path, payload, timeout=15, headers=None):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         self.sock.settimeout(timeout)
         raw = json.dumps(payload).encode("utf-8")
+        extra_headers = "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())
         request = (
             f"POST {path} HTTP/1.1\r\n"
             f"Host: 127.0.0.1:{port}\r\n"
             "Content-Type: application/json\r\n"
+            f"{extra_headers}"
             f"Content-Length: {len(raw)}\r\n"
             "Connection: close\r\n\r\n"
         ).encode("utf-8") + raw
@@ -989,13 +992,29 @@ class ServerAutonomyTests(_ServerCase):
             event = record.get("event")
             if event is not None:
                 event.set()
+        # Wait for background stream threads to release their turn controls and
+        # conversation locks before the next test reuses the shared server.
+        self._wait_until(self._server_turns_idle, timeout=5.0)
         self.server.pending_confirmations.clear()
         for agent in [self.agent] + list(self.server.tenant_manager._conversation_agents.values()):
-            agent.policy.confirmation_handler = self._orig_handler
+            if agent.policy.confirmation_handler is not None:
+                agent.policy.confirmation_handler = self._orig_handler
             agent.config.confirmation_timeout_seconds = self._orig_config["confirmation_timeout_seconds"]
             agent.config.auto_plan_enabled = self._orig_config["auto_plan_enabled"]
             agent.config.plan_gate_max_retries = self._orig_config["plan_gate_max_retries"]
             agent.config.auto_review_rounds = self._orig_config["auto_review_rounds"]
+
+    def _server_turns_idle(self):
+        agents = [self.agent] + list(self.server.tenant_manager._conversation_agents.values())
+        for agent in agents:
+            controls = getattr(agent, "_controls", {})
+            if controls:
+                return False
+        for key, lock in list(self.server.tenant_manager._conversation_locks.items()):
+            if not lock.acquire(blocking=False):
+                return False
+            lock.release()
+        return True
 
     def _wait_until(self, predicate, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -1005,8 +1024,14 @@ class ServerAutonomyTests(_ServerCase):
             time.sleep(0.02)
         return predicate()
 
-    def _conversation_agent(self, handler=None):
-        agent, _ = self.server.tenant_manager.get_conversation_agent("default", self.agent.session_id)
+    def _conversation_agent(self, handler=None, tenant_id="default", session_id=None):
+        if session_id is None:
+            if tenant_id == "default":
+                session_id = self.agent.session_id
+            else:
+                base_agent, _ = self.server.tenant_manager.get_agent_and_lock(tenant_id)
+                session_id = base_agent.session_id
+        agent, _ = self.server.tenant_manager.get_conversation_agent(tenant_id, session_id)
         if handler is not None:
             agent.llm = MockLLMProvider(handler)
         agent.config.auto_plan_enabled = False
@@ -1015,21 +1040,22 @@ class ServerAutonomyTests(_ServerCase):
         return agent
 
     @staticmethod
-    def _preview_handler(calls, results=None):
+    def _preview_handler(calls, results=None, arguments=None):
         def handler(messages, system_prompt, tools):
             if "[execution_intro]" in (system_prompt or ""):
                 return LLMResponse(content="سأجهّز المعاينة.")
             calls["n"] += 1
             if calls["n"] == 1:
+                tool_args = arguments if arguments is not None else {
+                    "source_dir": "site",
+                    "duration_minutes": 5,
+                    "api_key": "sk-1234567890abcdef",
+                }
                 return LLMResponse(
                     tool_calls=[ToolCall(
                         id="pub-1",
                         name="public_preview_start",
-                        arguments={
-                            "source_dir": "site",
-                            "duration_minutes": 5,
-                            "api_key": "sk-1234567890abcdef",
-                        },
+                        arguments=tool_args,
                     )]
                 )
             if results is not None:
@@ -1297,3 +1323,191 @@ class ServerAutonomyTests(_ServerCase):
         self.assertTrue(results)
         self.assertIn("confirmation_required", results[0])
         self.assertIs(self.agent.policy.confirmation_handler, self._orig_handler)
+
+    def test_stream_confirmation_redacts_nested_headers_and_tokens(self):
+        calls = {"n": 0}
+        results = []
+        nested_args = {
+            "source_dir": "site",
+            "duration_minutes": 5,
+            "headers": {
+                "Authorization": "Basic dXNlcjpwYXNzd29yZA==",
+                "X-Api-Key": "short-api-key-123",
+                "X-Custom-Token": "custom-token-abc",
+                "X-Custom-Header": "sensitive-header-value",
+            },
+            "auth": {
+                "client_secret": "client-secret-999",
+                "nested": [{"password": "nested-password", "label": "ok"}],
+            },
+            "metadata": {
+                "request_token": "short-request-token",
+                "items": [{"token": "list-token-value"} for _ in range(40)],
+                "note": "x" * 1000,
+            },
+            "tokens": ["first-token", "second-token"],
+        }
+        agent = self._conversation_agent(
+            handler=self._preview_handler(calls, results, arguments=nested_args)
+        )
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "confirm-nested-redact-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: "confirmation_required" in event)
+        required = events[-1]["confirmation_required"]
+        serialized = json.dumps(required, ensure_ascii=False)
+        for secret in (
+            "Basic", "dXNlcjpwYXNzd29yZA==", "short-api-key-123",
+            "custom-token-abc", "sensitive-header-value", "client-secret-999",
+            "nested-password", "short-request-token", "list-token-value",
+            "first-token", "second-token",
+        ):
+            self.assertNotIn(secret, serialized)
+        self.assertEqual(required["arguments"]["source_dir"], "site")
+        self.assertLessEqual(len(required["arguments"]["metadata"]["note"]), 201)
+        self.assertLessEqual(len(required["arguments"]["metadata"]["items"]), 13)
+        cid = required["id"]
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": cid, "approved": False})
+        self.assertEqual(status, 200, data)
+        tail = stream.read_until(lambda event: event.get("done"))
+        self.assertIn("تمت المعاينة بعد الموافقة.", tail[-1].get("reply", ""))
+        self.assertTrue(results)
+        self.assertIn("confirmation_denied", results[0])
+        self.assertTrue(self._wait_until(
+            lambda: agent.policy.confirmation_handler is self._orig_handler
+            and agent.tools.policy is agent.policy
+        ))
+
+    def test_confirmation_argument_and_reason_redaction_helpers(self):
+        from agent.server import _sanitize_confirmation_reason, _summarize_confirmation_arguments
+        summary = _summarize_confirmation_arguments({
+            "headers": {"Authorization": "Basic dXNlcjpwYXNz", "X-Custom": "secret-header"},
+            "nested": {"levels": {"deep": {"deeper": {"token": "deep-secret"}}}},
+            "items": [{"token": "list-secret", "safe": "ok"} for _ in range(40)],
+            "long": "x" * 1000,
+        })
+        serialized = json.dumps(summary)
+        for secret in ("Basic", "dXNlcjpwYXNz", "secret-header", "deep-secret", "list-secret"):
+            self.assertNotIn(secret, serialized)
+        self.assertLessEqual(len(summary["long"]), 201)
+        self.assertLessEqual(len(summary["items"]), 13)
+        reason = _sanitize_confirmation_reason("Basic dXNlcjpwYXNz " + "y" * 800)
+        self.assertNotIn("Basic", reason)
+        self.assertNotIn("dXNlcjpwYXNz", reason)
+        self.assertLessEqual(len(reason), 301)
+
+    def test_pending_confirmation_cap_is_per_tenant(self):
+        cap = self.server.max_pending_confirmations_per_tenant
+        total_cap = self.server.max_pending_confirmations
+        self.assertGreater(cap, 0)
+        expires = time.time() + 120
+        for index in range(cap):
+            self.server.pending_confirmations[f"tenant-a-{index}"] = {
+                "id": f"tenant-a-{index}", "tenant_id": "default", "user_id": "",
+                "session_id": self.agent.session_id, "tool": "public_preview_start",
+                "reason": "publish", "event": threading.Event(), "approved": False,
+                "expires_at": expires,
+            }
+        # Tenant A is at its cap and gets denied without creating a new pending record.
+        calls_a = {"n": 0}
+        results_a = []
+        self._conversation_agent(handler=self._preview_handler(calls_a, results_a))
+        stream_a = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "cap-tenant-a-1",
+        })
+        self._stream = stream_a
+        self.assertEqual(stream_a.status, 200)
+        events_a = stream_a.read_until(lambda event: event.get("done"))
+        stream_a.close()
+        self._stream = None
+        self.assertFalse(any("confirmation_required" in event for event in events_a))
+        self.assertTrue(results_a)
+        self.assertIn("confirmation_denied", results_a[0])
+        self.assertEqual(len(self.server.pending_confirmations), cap)
+
+        # Tenant B can still create and hold a confirmation while tenant A is full.
+        calls_b = {"n": 0}
+        results_b = []
+        agent_b = self._conversation_agent(
+            handler=self._preview_handler(calls_b, results_b), tenant_id="tenant-b"
+        )
+        tenant_b_headers = {"X-Tenant-ID": "tenant-b"}
+        stream_b = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "cap-tenant-b-1",
+        }, headers=tenant_b_headers)
+        self._stream = stream_b
+        self.assertEqual(stream_b.status, 200)
+        events_b = stream_b.read_until(lambda event: "confirmation_required" in event)
+        cid_b = events_b[-1]["confirmation_required"]["id"]
+        self.assertIn(cid_b, self.server.pending_confirmations)
+        self.assertEqual(self.server.pending_confirmations[cid_b]["tenant_id"], "tenant-b")
+        self.assertEqual(self.server.pending_confirmations[cid_b]["session_id"], agent_b.session_id)
+        self.assertLessEqual(len(self.server.pending_confirmations), total_cap)
+        self.assertEqual(len(self.server.pending_confirmations), cap + 1)
+        status, data = self._request(
+            "POST", "/api/chat/confirm", {"confirmation_id": cid_b, "approved": False},
+            headers=tenant_b_headers,
+        )
+        self.assertEqual(status, 200, data)
+        tail_b = stream_b.read_until(lambda event: event.get("done"))
+        self.assertIn("تمت المعاينة بعد الموافقة.", tail_b[-1].get("reply", ""))
+        self.assertNotIn(cid_b, self.server.pending_confirmations)
+        self.assertTrue(self._wait_until(
+            lambda: agent_b.policy.confirmation_handler is self._orig_handler
+            and agent_b.tools.policy is agent_b.policy
+        ))
+
+    def test_stream_expired_confirmation_pruned_by_confirm_emits_timeout(self):
+        calls = {"n": 0}
+        results = []
+        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
+        agent.config.confirmation_timeout_seconds = 5
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "confirm-expired-prune-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: "confirmation_required" in event)
+        cid = events[-1]["confirmation_required"]["id"]
+        pending = self.server.pending_confirmations[cid]
+        pending["expires_at"] = time.time() - 1
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": cid, "approved": True})
+        self.assertIn(status, (404, 409), data)
+        self.assertNotIn(cid, self.server.pending_confirmations)
+        events.extend(stream.read_until(lambda event: "confirmation_timeout" in event))
+        self.assertEqual(events[-1]["confirmation_timeout"]["id"], cid)
+        resolved = [event for event in events if "confirmation_resolved" in event]
+        self.assertEqual(resolved, [])
+        done = stream.read_until(lambda event: event.get("done"))
+        self.assertIn("تمت المعاينة بعد الموافقة.", done[-1].get("reply", ""))
+        self.assertTrue(results)
+        self.assertIn("confirmation_denied", results[0])
+        self.assertFalse(pending["approved"])
+        self.assertTrue(pending["event"].is_set())
+
+    def test_stream_zero_confirmation_timeout_denies_immediately(self):
+        calls = {"n": 0}
+        results = []
+        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
+        agent.config.confirmation_timeout_seconds = 0
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "confirm-zero-timeout-1",
+        }, timeout=2)
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: event.get("done"))
+        required = [event["confirmation_required"] for event in events if "confirmation_required" in event]
+        self.assertEqual(len(required), 1)
+        self.assertEqual(required[0]["expires_in"], 0)
+        self.assertTrue(any(
+            event.get("confirmation_timeout", {}).get("id") == required[0]["id"]
+            for event in events
+        ))
+        self.assertFalse(any("confirmation_resolved" in event for event in events))
+        self.assertIn("تمت المعاينة بعد الموافقة.", events[-1].get("reply", ""))
+        self.assertTrue(results)
+        self.assertIn("confirmation_denied", results[0])
