@@ -1827,6 +1827,88 @@ class GeneralAIAgent:
             "warnings": [w for r in reports for w in (r.get("warnings") or [])],
         }
 
+    def _run_forced_self_review(
+        self,
+        user_input: str,
+        draft_text: str,
+        *,
+        round_number: int,
+    ) -> Dict[str, Any]:
+        """Runs deterministic checks plus critic reflection for an autonomous turn."""
+        self.event_bus.emit("self_review_started", round=round_number)
+        try:
+            req_verify = self.critic.verify_requirements(user_input, draft_text)
+        except Exception as exc:
+            req_verify = {
+                "passed": False,
+                "missing_files": [],
+                "placeholders": [],
+                "issues": [f"verify_requirements: {type(exc).__name__}: {str(exc)[:160]}"],
+            }
+        try:
+            file_issues = (
+                self.verify_turn_modified_files()
+                if getattr(self, "_turn_modified_files", None)
+                else []
+            )
+        except Exception as exc:
+            file_issues = [
+                f"verify_turn_modified_files: {type(exc).__name__}: {str(exc)[:160]}"
+            ]
+        verify_result: Dict[str, Any] = {
+            "passed": bool(req_verify.get("passed", True)) and not file_issues,
+            "requirements": req_verify,
+            "issues": list(req_verify.get("issues") or []) + list(file_issues),
+            "modified_files": list(dict.fromkeys(getattr(self, "_turn_modified_files", []) or [])),
+        }
+        try:
+            reflection = self.critic.reflect_on_response(
+                llm=self.llm,
+                user_input=user_input,
+                draft_response=draft_text,
+                tool_registry_empty=ToolRegistry(),
+                recent_messages=self.conversation.get_messages(),
+                verify_result=verify_result,
+            )
+            if not isinstance(reflection, dict):
+                raise ValueError("invalid self-review result")
+            action = str(reflection.get("action", "accept") or "accept").strip().lower()
+            if action not in ("accept", "revise", "continue_tools"):
+                action = "accept"
+            result = {
+                "passed": bool(reflection.get("passed", False)),
+                "action": action,
+                "critique": str(reflection.get("critique", "") or ""),
+                "improved_response": str(reflection.get("improved_response", "") or ""),
+                "next_instruction": str(reflection.get("next_instruction", "") or ""),
+            }
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:160]}"
+            self.event_bus.emit(
+                "self_review_completed",
+                round=round_number,
+                passed=False,
+                action="accept",
+                critique="",
+                error=error,
+            )
+            return {
+                "passed": False,
+                "action": "accept",
+                "critique": "",
+                "improved_response": "",
+                "next_instruction": "",
+                "error": error,
+            }
+        self.event_bus.emit(
+            "self_review_completed",
+            round=round_number,
+            passed=result["passed"],
+            action=result["action"],
+            critique=result["critique"][:200],
+        )
+        return result
+
     def _finalize_reply(self, raw_content: str) -> str:
         check_cancelled()
         ui = getattr(self, "_turn_ui", None)
@@ -2595,21 +2677,21 @@ class GeneralAIAgent:
                 self.config.model = self._base_model
 
         auto_plan_created = False
+        try:
+            turn_had_active_plan = self.planner.has_incomplete_plan()
+        except Exception:
+            turn_had_active_plan = False
         if (
             not self._is_subagent
             and slash_mode != "fast"
             and bool(getattr(self.config, "auto_plan_enabled", True))
             and should_auto_plan(user_input, intent_info)
         ):
-            try:
-                had_active_plan = self.planner.has_incomplete_plan()
-            except Exception:
-                had_active_plan = False
             allow_plan_llm = getattr(self.config, "provider", "") != "mock"
             bootstrapped = self._bootstrap_auto_plan(
                 user_input, intent_info, allow_llm=allow_plan_llm
             )
-            if bootstrapped and not bootstrapped.get("error") and not had_active_plan:
+            if bootstrapped and not bootstrapped.get("error") and not turn_had_active_plan:
                 auto_plan_created = True
 
         user_msg = Message(role="user", content=user_input)
@@ -2636,6 +2718,8 @@ class GeneralAIAgent:
         self._turn_tool_memo: Dict[str, str] = {}
         calls_used = 0
         reflection_rounds = 0
+        self_review_rounds = 0
+        standard_reflection_iteration = -1
         verify_retries = 0
         action_nudge_retries = 0
         consecutive_tool_errors = 0
@@ -2676,6 +2760,67 @@ class GeneralAIAgent:
             "tool_schema_scoped", count=len(self._active_tool_schemas.list_tools()),
             names=[t.name for t in self._active_tool_schemas.list_tools()],
         )
+
+        def _self_review_due() -> bool:
+            """Autonomous turns with work (active/auto plan or deep mode) need review."""
+            if self._is_subagent or slash_mode == "fast":
+                return False
+            if _is_fast_conversational_query(user_input):
+                return False
+            try:
+                plan_active = bool(self.planner.has_incomplete_plan())
+            except Exception:
+                plan_active = False
+            autonomous = bool(
+                auto_plan_created or turn_had_active_plan or plan_active or slash_mode == "deep"
+            )
+            if not autonomous:
+                return False
+            has_work = bool(
+                calls_used > 0
+                or self._turn_modified_files
+                or plan_active
+                or turn_had_active_plan
+                or auto_plan_created
+            )
+            return has_work
+
+        def _apply_self_review(draft_text: str):
+            """Returns (final_text_or_None, should_continue_loop)."""
+            nonlocal self_review_rounds
+            if not _self_review_due():
+                return None, False
+            if standard_reflection_iteration == iteration:
+                return None, False
+            try:
+                max_rounds = max(0, int(getattr(self.config, "auto_review_rounds", 1) or 0))
+            except (TypeError, ValueError):
+                max_rounds = 1
+            if max_rounds <= 0 or self_review_rounds >= max_rounds:
+                return None, False
+            self_review_rounds += 1
+            review = self._run_forced_self_review(
+                user_input, draft_text, round_number=self_review_rounds
+            )
+            action = review.get("action", "accept")
+            has_budget = (self.config.max_iterations is None) or (
+                iteration < self.config.max_iterations - 1
+            )
+            if action == "continue_tools" and has_budget:
+                self.conversation.add(Message(role="assistant", content=draft_text))
+                critique_note = review.get("critique") or "المسودة تحتاج إلى تحقق أو خطوات إضافية."
+                next_inst = review.get("next_instruction") or "استخدم الأدوات المتاحة لإكمال النقص والتحقق من النتيجة."
+                self.conversation.add(
+                    Message(
+                        role="user",
+                        content=f"[مراجعة ذاتية / Self-Review]: {critique_note}\nالتوجيه: {next_inst}",
+                    )
+                )
+                return None, True
+            if action == "revise" and review.get("improved_response"):
+                return review["improved_response"], False
+            return None, False
+
         iteration = 0
         while self.config.max_iterations is None or iteration < self.config.max_iterations:
             check_cancelled()
@@ -2721,6 +2866,7 @@ class GeneralAIAgent:
                     continue
                 if reflection_enabled and reflection_rounds < self.config.max_reflection_rounds:
                     reflection_rounds += 1
+                    standard_reflection_iteration = iteration
                     self.event_bus.emit("reflection_started", round=reflection_rounds)
                     if self.model_router is not None:
                         self._route_model(user_input, phase="reflect", iteration=iteration)
@@ -2848,7 +2994,20 @@ class GeneralAIAgent:
                         )
                         if not partial_text:
                             partial_text = "لم تكتمل المهمة بالكامل بعد."
-                        return self._finalize_reply(partial_text + note)
+                        final_partial = partial_text + note
+                        review_text, keep_going = _apply_self_review(final_partial)
+                        if keep_going:
+                            iteration += 1
+                            continue
+                        if review_text is not None:
+                            return self._finalize_reply(review_text)
+                        return self._finalize_reply(final_partial)
+                review_text, keep_going = _apply_self_review(response.content or "")
+                if keep_going:
+                    iteration += 1
+                    continue
+                if review_text is not None:
+                    return self._finalize_reply(review_text)
                 return self._finalize_reply(response.content)
             if not self._turn_ui["intro"] and not (response.content or "").strip():
                 # Even a short question can require execution (for example,

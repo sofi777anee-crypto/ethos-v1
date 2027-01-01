@@ -261,3 +261,106 @@ class AutoPlanTests(unittest.TestCase):
         self.assertTrue(replanned)
         self.assertIsInstance(replanned[-1].payload["steps"], list)
         self.assertGreaterEqual(len(replanned[-1].payload["steps"]), 1)
+
+
+class SelfReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        ws, data = root / "ws", root / "data"
+        ws.mkdir(); data.mkdir()
+        self.agent = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock", workspace_dir=ws,
+                               data_dir=data, enable_reflection=False, auto_review_rounds=1),
+            llm=MockLLMProvider(),
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_autonomous_tool_turn_runs_self_review_event(self):
+        self.agent.planner.create_plan("goal", ["one"])
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e.event_type))
+        # Force critic to accept while disabling provider reflection default.
+        self.agent.critic.reflect_on_response = lambda **kwargs: {
+            "passed": True, "action": "accept", "critique": "", "improved_response": "", "next_instruction": ""
+        }
+        self.agent.run("write a file")
+        self.assertIn("self_review_started", events)
+        self.assertIn("self_review_completed", events)
+
+    def test_review_skipped_for_casual_fast_turn(self):
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e.event_type))
+        self.agent.run("مرحبا")
+        self.assertNotIn("self_review_started", events)
+
+    def test_review_skipped_when_auto_review_rounds_zero(self):
+        self.agent.config.auto_review_rounds = 0
+        self.agent.planner.create_plan("goal", ["one"])
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e.event_type))
+        self.agent.run("write a file")
+        self.assertNotIn("self_review_started", events)
+
+    def test_revise_finalizes_improved_response(self):
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.planner.create_plan("goal", ["one"])
+        self.agent.llm = MockLLMProvider(
+            handler=lambda messages, system_prompt, tools: LLMResponse(content="draft reply")
+        )
+        self.agent.critic.reflect_on_response = lambda **kwargs: {
+            "passed": False, "action": "revise", "critique": "polish",
+            "improved_response": "improved reply", "next_instruction": ""
+        }
+        reply = self.agent.run("write a file")
+        self.assertIn("improved reply", reply)
+
+    def test_continue_tools_injects_instruction_and_retries(self):
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.config.auto_review_rounds = 2
+        self.agent.planner.create_plan("goal", ["one"])
+        calls = {"count": 0}
+
+        def handler(messages, system_prompt, tools):
+            calls["count"] += 1
+            return LLMResponse(content=f"draft {calls['count']}")
+
+        self.agent.llm = MockLLMProvider(handler=handler)
+        reviews = {"count": 0}
+
+        def fake_review(**kwargs):
+            reviews["count"] += 1
+            if reviews["count"] == 1:
+                return {"passed": False, "action": "continue_tools", "critique": "need tool",
+                        "improved_response": "", "next_instruction": "call calculator"}
+            return {"passed": True, "action": "accept", "critique": "",
+                    "improved_response": "", "next_instruction": ""}
+
+        self.agent.critic.reflect_on_response = fake_review
+        self.agent.run("write a file")
+        self.assertEqual(reviews["count"], 2)
+        user_msgs = [m.content for m in self.agent.conversation.get_messages() if m.role == "user"]
+        self.assertTrue(any("call calculator" in (c or "") for c in user_msgs))
+
+    def test_review_error_emits_failed_completed_and_delivers(self):
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.planner.create_plan("goal", ["one"])
+        self.agent.llm = MockLLMProvider(
+            handler=lambda messages, system_prompt, tools: LLMResponse(content="final draft")
+        )
+
+        def boom(**kwargs):
+            raise RuntimeError("critic down")
+
+        self.agent.critic.reflect_on_response = boom
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e))
+        reply = self.agent.run("write a file")
+        self.assertIn("final draft", reply)
+        completed = [e for e in events if e.event_type == "self_review_completed"]
+        self.assertEqual(len(completed), 1)
+        self.assertFalse(completed[0].payload["passed"])
+        self.assertEqual(completed[0].payload["action"], "accept")
+        self.assertIn("error", completed[0].payload)
