@@ -634,6 +634,10 @@ class EthosApi(
         executeJson("GET", "/api/sessions/resume")
     }
 
+    suspend fun plan(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/plan")
+    }
+
     suspend fun confirmChat(confirmationId: String, approved: Boolean): JsonObject = withContext(Dispatchers.IO) {
         executeJson(
             "POST",

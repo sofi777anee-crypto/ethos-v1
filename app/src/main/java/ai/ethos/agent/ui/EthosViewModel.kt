@@ -101,6 +101,7 @@ data class EthosUiState(
     val chatArtifacts: List<JsonObject> = emptyList(),
     val currentPlan: JsonObject? = null,
     val pendingConfirmation: PendingConfirmation? = null,
+    val confirmingConfirmationId: String? = null,
     val resumableTasks: List<ResumableTask> = emptyList(),
     val queuedMessages: List<String> = emptyList(),
     val isStreaming: Boolean = false,
@@ -607,6 +608,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     chatMessages = emptyList(),
                     currentPlan = null,
                     pendingConfirmation = null,
+                    confirmingConfirmationId = null,
                     resumableTasks = emptyList(),
                     isStreaming = false,
                     statusText = "",
@@ -646,6 +648,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     activeConversationId = "",
                     currentPlan = null,
                     pendingConfirmation = null,
+                    confirmingConfirmationId = null,
                     resumableTasks = emptyList(),
                     isStreaming = false,
                     usage = null,
@@ -1038,7 +1041,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyResumableTasks(data: JsonObject) {
-        val raw = data.arr("resumable") ?: data.arr("resumable_tasks") ?: return
+        val raw = data.arr("resumable") ?: data.arr("resumable_tasks") ?: JsonArray(emptyList())
         val tasks = raw.mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
             val sessionId = item.str("session_id")
@@ -1066,17 +1069,22 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         val task = _uiState.value.resumableTasks.firstOrNull { it.sessionId == sid }
         val label = localized("Resume task", "استئناف المهمة") +
             if (task?.goal.isNullOrBlank()) "" else ": ${task?.goal}"
-        _uiState.update { it.copy(screen = AppScreen.CHAT) }
         startMessage("", resume = true, resumeSessionId = sid, displayMessage = label)
     }
 
     fun confirmPendingTool(approved: Boolean) {
-        val pending = _uiState.value.pendingConfirmation ?: return
+        val state = _uiState.value
+        val pending = state.pendingConfirmation ?: return
         val confirmationId = pending.id
+        if (state.confirmingConfirmationId != null) return
         val statusLabel = localized(
             if (approved) "Tool approved" else "Tool denied",
             if (approved) "تمت الموافقة على الأداة" else "تم رفض الأداة",
         )
+        _uiState.update {
+            if (it.pendingConfirmation?.id != confirmationId || it.confirmingConfirmationId != null) it
+            else it.copy(confirmingConfirmationId = confirmationId)
+        }
         viewModelScope.launch {
             try {
                 api.confirmChat(confirmationId, approved)
@@ -1089,10 +1097,19 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 val statusCode = (e as? EthosApiException)?.statusCode
-                val expired = statusCode == 404 || statusCode == 409
-                val message = e.message ?: localized("Could not send your decision", "تعذر إرسال قرارك")
+                val permanent = statusCode != null && statusCode in 400..499
+                val message = if (permanent) {
+                    when (statusCode) {
+                        404, 409 -> localized("This confirmation is no longer active.", "لم يعد هذا التأكيد نشطًا.")
+                        403 -> localized("You cannot approve this action for this session.", "لا يمكنك الموافقة على هذا الإجراء لهذه الجلسة.")
+                        else -> localized("Could not send your decision", "تعذر إرسال قرارك")
+                    }
+                } else {
+                    e.message?.takeIf { it.isNotBlank() }
+                        ?: localized("Could not send your decision", "تعذر إرسال قرارك")
+                }
                 _uiState.update { state ->
-                    if (expired) {
+                    if (permanent) {
                         state.copy(
                             pendingConfirmation = if (state.pendingConfirmation?.id == confirmationId) null else state.pendingConfirmation,
                             toast = message,
@@ -1100,6 +1117,10 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         state.copy(error = message, toast = message)
                     }
+                }
+            } finally {
+                _uiState.update { state ->
+                    if (state.confirmingConfirmationId == confirmationId) state.copy(confirmingConfirmationId = null) else state
                 }
             }
         }
@@ -1134,6 +1155,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         chatArtifacts = emptyList(),
                         currentPlan = null,
                         pendingConfirmation = null,
+                        confirmingConfirmationId = null,
                         loading = false,
                         isStreaming = false,
                         statusText = "",
@@ -1177,6 +1199,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         chatArtifacts = emptyList(),
                         currentPlan = null,
                         pendingConfirmation = null,
+                        confirmingConfirmationId = null,
                         loading = false,
                         isStreaming = false,
                         statusText = "",
@@ -1539,11 +1562,20 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         val startStatus = if (resume) localized("Resuming task", "جارٍ استئناف المهمة") else "Thinking"
 
         _uiState.update { state ->
+            val crossSessionResume = resume && (
+                state.screen != AppScreen.CHAT ||
+                    resumeSessionId.isBlank() ||
+                    resumeSessionId != state.activeConversationId
+            )
+            val priorMessages = if (crossSessionResume) emptyList() else state.chatMessages
             state.copy(
-                chatMessages = state.chatMessages + listOf(
+                screen = if (resume) AppScreen.CHAT else state.screen,
+                activeConversationId = if (resume && resumeSessionId.isNotBlank()) resumeSessionId else state.activeConversationId,
+                chatMessages = priorMessages + listOf(
                     ChatMessage(userId, "user", displayMessage),
                     ChatMessage(assistantId, "assistant", "", streaming = true, startedAtMs = startedAtMs),
                 ),
+                sessionMeta = if (crossSessionResume) null else state.sessionMeta,
                 composerDraft = "",
                 queuedMessages = state.queuedMessages,
                 executionIntro = "",
@@ -1551,8 +1583,9 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 executionSteps = emptyList(),
                 livePreview = null,
                 chatArtifacts = emptyList(),
-                currentPlan = if (resume) state.currentPlan else null,
+                currentPlan = null,
                 pendingConfirmation = null,
+                confirmingConfirmationId = null,
                 isStreaming = true,
                 statusText = startStatus,
                 error = null,
@@ -1580,6 +1613,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                             isStreaming = false,
                             statusText = "",
                             pendingConfirmation = null,
+                            confirmingConfirmationId = null,
                         )
                     }
                 }
@@ -1607,6 +1641,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                                     statusText = "Completed",
                                     toast = "Response restored from conversation history",
                                     pendingConfirmation = null,
+                                    confirmingConfirmationId = null,
                                 )
                             }
                         }
@@ -1625,16 +1660,18 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                             isStreaming = false,
                             statusText = "",
                             pendingConfirmation = null,
+                            confirmingConfirmationId = null,
                         )
                     }
                 }
             } finally {
                 if (activeRequestId == requestId) {
                     activeRequestId = null
-                    if (_uiState.value.pendingConfirmation != null) {
-                        _uiState.update { it.copy(pendingConfirmation = null) }
+                    if (_uiState.value.pendingConfirmation != null || _uiState.value.confirmingConfirmationId != null) {
+                        _uiState.update { it.copy(pendingConfirmation = null, confirmingConfirmationId = null) }
                     }
                 }
+                viewModelScope.launch { reloadResumableTasks() }
                 viewModelScope.launch {
                     if (!_uiState.value.isStreaming) {
                         val steer = pendingSteerMessage
@@ -1666,8 +1703,37 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleStreamEvent(event: JsonObject, assistantId: String) = handleReducedStreamEvent(event, assistantId)
 
+    private fun remainingStepsText(remaining: Int): String {
+        if (isArabicLanguage(_uiState.value.language)) {
+            return when (remaining) {
+                1 -> "خطوة واحدة متبقية"
+                2 -> "خطوتان متبقيتان"
+                in 3..10 -> "$remaining خطوات متبقية"
+                else -> "$remaining خطوة متبقية"
+            }
+        }
+        return "$remaining step${if (remaining == 1) "" else "s"} remaining"
+    }
+
+    private fun hydrateResumedPlan(sessionId: String) {
+        val sid = sessionId.trim()
+        if (sid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val fetched = runCatching { api.plan() }.getOrNull() ?: return@launch
+            val nested = fetched.obj("plan")
+            val plan = if (nested != null && fetched.arr("steps") == null) nested else fetched
+            val hasPlan = (plan.arr("steps")?.isNotEmpty() == true) || plan.str("goal").isNotBlank()
+            _uiState.update { state ->
+                if (state.activeConversationId != sid) state
+                else state.copy(currentPlan = if (hasPlan) plan else null)
+            }
+        }
+    }
+
     private fun handleReducedStreamEvent(event: JsonObject, assistantId: String) {
         val sessionTitle = event.str("session_title")
+        // Server wraps autonomy events as {"plan": payload} and emits plan_created/
+        // plan_updated/plan_replanned internally; accept both wrapper and raw event keys.
         val planPayload = event.obj("plan")
             ?: event.obj("plan_created")
             ?: event.obj("plan_updated")
@@ -1682,8 +1748,9 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             val remaining = payload.int("remaining").let { count ->
                 if (count > 0) count else payload.arr("steps")?.size ?: 0
             }
-            if (arabic) "الخطة غير مكتملة: $remaining خطوات متبقية"
-            else "Plan incomplete: $remaining step${if (remaining == 1) "" else "s"} remaining"
+            val remainingLabel = remainingStepsText(remaining)
+            if (arabic) "الخطة غير مكتملة: $remainingLabel"
+            else "Plan incomplete: $remainingLabel"
         }
 
         _uiState.update { state ->
@@ -1719,6 +1786,11 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 val nested = planPayload.obj("plan")
                 plan = if (nested != null && planPayload.arr("steps") == null) nested else planPayload
             }
+            if (resumedPayload != null && planPayload == null) {
+                // The resume event precedes plan replay; drop the previous session's
+                // plan immediately and re-hydrate it from /api/plan below.
+                plan = null
+            }
 
             var activeConversationId = state.activeConversationId
             var resumable = state.resumableTasks
@@ -1739,7 +1811,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     forked -> "Task resumed in a new branch"
                     else -> "Task resumed in place"
                 }
-                toast = if (remaining > 0) "$headline · $remaining" else headline
+                toast = if (remaining > 0) "$headline · ${remainingStepsText(remaining)}" else headline
             }
 
             var tasks = state.tasks
@@ -1766,8 +1838,12 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 toast = toast,
             )
         }
-        resumedPayload?.str("session_id")?.takeIf { it.isNotBlank() }?.let { resumedSid ->
-            if (resumedSid != settings.conversationId()) settings.setConversationId(resumedSid)
+        resumedPayload?.let { payload ->
+            val resumedSid = payload.str("session_id").ifBlank { payload.str("checkpoint_session_id") }
+            if (resumedSid.isNotBlank()) {
+                if (resumedSid != settings.conversationId()) settings.setConversationId(resumedSid)
+                hydrateResumedPlan(resumedSid)
+            }
         }
     }
 
@@ -1808,6 +1884,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                 isStreaming = false,
                 statusText = "Stopped",
                 pendingConfirmation = null,
+                confirmingConfirmationId = null,
             )
         }
     }
@@ -2803,6 +2880,9 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         sessionMeta = meta,
                         composerDraft = draft,
                         isStreaming = false,
+                        currentPlan = null,
+                        pendingConfirmation = null,
+                        confirmingConfirmationId = null,
                         executionSteps = emptyList(),
                         livePreview = null,
                         chatArtifacts = emptyList(),

@@ -1581,3 +1581,11 @@ class AutonomyAppApiTests(unittest.TestCase):
         snippet = self.vm[start:start + 6000]
         for marker in ("plan_created", "plan_updated", "confirmation_required", "confirmation_resolved", "plan_incomplete"):
             self.assertIn(marker, snippet)
+
+    def test_resume_confirmation_guards_and_plan_hydration_exist(self):
+        for marker in ("confirmingConfirmationId", "suspend fun plan(", "/api/plan",
+                       "remainingStepsText(", "hydrateResumedPlan("):
+            self.assertIn(marker, self.api + self.vm)
+        start = self.vm.index("private fun applyResumableTasks(")
+        snippet = self.vm[start:start + 1400]
+        self.assertIn("JsonArray(emptyList())", snippet)
