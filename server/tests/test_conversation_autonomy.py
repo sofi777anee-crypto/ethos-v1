@@ -15,6 +15,7 @@ from agent.planner import TaskPlanner
 from agent.server import create_http_server
 
 ROOT = Path(__file__).resolve().parents[2]
+APP = ROOT / "app" / "src" / "main" / "java" / "ai" / "ethos" / "agent"
 
 
 class CheckpointStoreTests(unittest.TestCase):
@@ -1559,3 +1560,24 @@ class AutonomyWebTests(unittest.TestCase):
             "async function refreshAuthStatus(){", 1
         )[0]
         self.assertIn("clearResumableTasks();", logout_source)
+
+
+class AutonomyAppApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.api = (APP / "data/EthosApi.kt").read_text(encoding="utf-8")
+        cls.vm = (APP / "ui/EthosViewModel.kt").read_text(encoding="utf-8")
+
+    def test_api_and_state_support_resume_and_confirmation(self):
+        for marker in ("suspend fun confirmChat(", "suspend fun resumeState(", "/api/chat/confirm",
+                       "/api/sessions/resume", "resume: Boolean = false", "resume_session_id"):
+            self.assertIn(marker, self.api + self.vm)
+        for marker in ("PendingConfirmation", "ResumableTask", "currentPlan", "pendingConfirmation",
+                       "resumableTasks", "fun resumeTask(", "fun confirmPendingTool(", "fun loadResumableTasks("):
+            self.assertIn(marker, self.vm)
+
+    def test_stream_events_update_plan_and_confirmation(self):
+        start = self.vm.index("private fun handleReducedStreamEvent(")
+        snippet = self.vm[start:start + 6000]
+        for marker in ("plan_created", "plan_updated", "confirmation_required", "confirmation_resolved", "plan_incomplete"):
+            self.assertIn(marker, snippet)

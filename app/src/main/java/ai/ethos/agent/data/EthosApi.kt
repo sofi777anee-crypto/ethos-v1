@@ -630,6 +630,21 @@ class EthosApi(
         executeJson("GET", path)
     }
 
+    suspend fun resumeState(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/sessions/resume")
+    }
+
+    suspend fun confirmChat(confirmationId: String, approved: Boolean): JsonObject = withContext(Dispatchers.IO) {
+        executeJson(
+            "POST",
+            "/api/chat/confirm",
+            buildJsonObject {
+                put("confirmation_id", confirmationId)
+                put("approved", approved)
+            },
+        )
+    }
+
     suspend fun sessionMeta(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/session/meta")
     }
@@ -733,11 +748,15 @@ class EthosApi(
     suspend fun streamChat(
         message: String,
         requestId: String,
+        resume: Boolean = false,
+        resumeSessionId: String = "",
         onEvent: (JsonObject) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("message", message)
             put("request_id", requestId)
+            put("resume", resume)
+            if (resumeSessionId.isNotBlank()) put("resume_session_id", resumeSessionId)
         }
         val request = requestBuilder("/api/chat/stream")
             .header("Accept", "text/event-stream")
