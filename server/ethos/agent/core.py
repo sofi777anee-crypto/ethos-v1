@@ -2,7 +2,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timezone
 import ast
+import hashlib
 import json
 import os
 import re
@@ -15,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .backends import ExecutionBackend, LocalLinuxBackend, resolve_execution_backend
 from .cancellation import TurnControl, TurnCancelled, cancellation_scope, check_cancelled, current_control
+from .checkpoints import CheckpointStore
 from .browser import ChromeBrowser
 from .cache import CacheHub, LLMCache, UnifiedCache
 from .config import AgentConfig
@@ -406,6 +409,7 @@ class GeneralAIAgent:
         self._controls_lock = threading.Lock()
 
         self.memory_store = MarkdownMemoryStore(self.config.memories_dir)
+        self.checkpoint_store = CheckpointStore(self.config.data_dir)
         self.session_store = session_store or SessionStore(self.config.sessions_db_path)
         self.session_id = initial_session_id or self.session_store.new_session(title="subagent" if _is_subagent else "interactive")
         self.skill_manager = SkillManager(self.config.skills_dir)
@@ -435,6 +439,7 @@ class GeneralAIAgent:
         self.on_stream_reset: Optional[Callable[[], None]] = None
         self._turn_snapshot_id: Optional[str] = None
         self._last_turn_snapshot_id: Optional[str] = None
+        self._turn_modified_files: List[str] = []
         self.last_cascade_report: Dict[str, Any] = {
             "matched_skills": [],
             "recalled_count": 0,
@@ -1141,56 +1146,405 @@ class GeneralAIAgent:
             "review": outcome.get("review", {}),
         }
 
+    def _workspace_key(self) -> str:
+        try:
+            root = str(Path(self.config.workspace_dir).resolve())
+        except Exception:
+            root = str(self.config.workspace_dir)
+        return hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
+
+    def _workspace_relative_modified_files(self) -> List[str]:
+        try:
+            workspace = self.config.workspace_dir.resolve()
+        except Exception:
+            workspace = self.config.workspace_dir
+        result: List[str] = []
+        for raw in getattr(self, "_turn_modified_files", []) or []:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            try:
+                path = Path(text)
+                if path.is_absolute():
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(workspace):
+                        continue
+                    rel = resolved.relative_to(workspace).as_posix()
+                else:
+                    rel = path.as_posix()
+                    while rel.startswith("./"):
+                        rel = rel[2:]
+                    if not rel or rel == "." or rel == ".." or rel.startswith("../"):
+                        continue
+            except Exception:
+                continue
+            if rel not in result:
+                result.append(rel)
+        return result
+
+    @staticmethod
+    def _checkpoint_status_from_plan(plan: Dict[str, Any]) -> str:
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        if not isinstance(steps, list) or not steps:
+            return "completed"
+        statuses = [
+            str(step.get("status") or "pending")
+            for step in steps
+            if isinstance(step, dict)
+        ]
+        plan_status = str(plan.get("status") or "")
+        if plan_status == "completed" or (statuses and all(s == "completed" for s in statuses)):
+            return "completed"
+        if plan_status in ("failed", "blocked"):
+            return "failed"
+        if statuses and not any(s in ("pending", "in_progress") for s in statuses):
+            return "failed"
+        return "active"
+
     def save_checkpoint(self, name: str = "") -> Path:
         ckpt_dir = self.config.data_dir / "checkpoints"
         ckpt_dir.mkdir(parents=True, exist_ok=True)
-        fname = f"{name or self.session_id}.json"
-        path = ckpt_dir / fname
+        try:
+            plan = self.planner.get_plan()
+        except Exception:
+            plan = {"goal": "", "steps": []}
+        if not isinstance(plan, dict):
+            plan = {"goal": "", "steps": []}
+        try:
+            summary = self.planner.get_plan_summary()
+        except Exception:
+            summary = {}
+        if not isinstance(summary, dict):
+            summary = {}
+        status = self._checkpoint_status_from_plan(plan)
+        current_step = summary.get("current_step")
+        active_step_id = current_step.get("step_id") if isinstance(current_step, dict) else None
+        metrics = plan.get("metrics") if isinstance(plan.get("metrics"), dict) else {}
+        budget = plan.get("budget") if isinstance(plan.get("budget"), dict) else {}
+        goal = str(
+            plan.get("goal")
+            or summary.get("goal")
+            or getattr(self, "_active_user_input", "")
+            or ""
+        )
+        saved_at = datetime.now(timezone.utc).isoformat()
         payload = {
             "session_id": self.session_id,
-            "frozen_system_prompt": self._frozen_system_prompt,
+            "frozen_system_prompt": getattr(self, "_frozen_system_prompt", ""),
             "messages": [m.to_dict() for m in self.conversation.get_messages()],
-            "plan": self.planner.get_plan(),
+            "plan": plan,
+            "goal": goal,
+            "active_step_id": active_step_id,
+            "active_turn_state": "active" if status == "active" else "completed",
+            "modified_files": self._workspace_relative_modified_files(),
+            "last_turn_snapshot_id": getattr(self, "_last_turn_snapshot_id", None),
+            "budget_snapshot": {
+                "tool_calls": int(metrics.get("tool_calls") or 0),
+                "cost_usd": float(metrics.get("cost_usd") or 0.0),
+                "elapsed_seconds": float(metrics.get("elapsed_seconds") or 0.0),
+                "limits": {
+                    "max_seconds": budget.get("max_seconds"),
+                    "max_tool_calls": budget.get("max_tool_calls"),
+                    "max_cost_usd": budget.get("max_cost_usd"),
+                },
+            },
+            "saved_at": saved_at,
+            "status": status,
+            "workspace_key": self._workspace_key(),
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.event_bus.emit("checkpoint_saved", path=str(path))
-        return path
+        path = self.checkpoint_store.save(self.session_id, payload)
+        alias_path: Optional[Path] = None
+        if name and name not in ("latest", self.session_id):
+            try:
+                alias_path = ckpt_dir / f"{Path(str(name)).name}.json"
+                alias_path.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            except OSError:
+                alias_path = None
+        self.event_bus.emit("checkpoint_saved", path=str(path), session_id=self.session_id)
+        return alias_path or path
 
-    def load_checkpoint(self, checkpoint_path: Path) -> None:
-        payload = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
-        self.session_id = payload["session_id"]
-        self._frozen_system_prompt = payload["frozen_system_prompt"]
+    def _apply_checkpoint_payload(
+        self, payload: Dict[str, Any], session_id: Optional[str] = None
+    ) -> None:
+        target_sid = str(session_id or payload.get("session_id") or self.session_id)
+        self.session_id = target_sid
+        frozen = payload.get("frozen_system_prompt")
+        if isinstance(frozen, str) and frozen:
+            self._frozen_system_prompt = frozen
+        elif not getattr(self, "_frozen_system_prompt", ""):
+            self._frozen_system_prompt = self._assemble_system_prompt()
         self.conversation.clear()
-        for m in payload.get("messages", []):
+        for item in payload.get("messages", []) or []:
+            if not isinstance(item, dict) or not item.get("role"):
+                continue
             self.conversation.add(
                 Message(
-                    role=m["role"],
-                    content=m.get("content", ""),
-                    tool_calls=m.get("tool_calls"),
-                    tool_call_id=m.get("tool_call_id"),
-                    name=m.get("name"),
+                    role=str(item.get("role")),
+                    content=str(item.get("content") or ""),
+                    tool_calls=item.get("tool_calls"),
+                    tool_call_id=item.get("tool_call_id"),
+                    name=item.get("name"),
+                    images=item.get("images"),
                 )
             )
-        if "plan" in payload and isinstance(payload["plan"], dict) and payload["plan"].get("steps"):
-            self.planner._save(payload["plan"])
+        plan = payload.get("plan")
+        if isinstance(plan, dict) and plan.get("steps"):
+            try:
+                self.planner._save(self.planner._normalise_plan(plan))
+            except Exception:
+                try:
+                    self.planner._save(plan)
+                except Exception:
+                    pass
+        snapshot = payload.get("budget_snapshot")
+        try:
+            self.planner.restore_budget(snapshot if isinstance(snapshot, dict) else {})
+        except Exception:
+            pass
         try:
             self.planner.reset_observations()
         except Exception:
             pass
+        if "modified_files" in payload and isinstance(payload.get("modified_files"), list):
+            self._turn_modified_files = [
+                str(p) for p in payload.get("modified_files") or [] if str(p).strip()
+            ]
+        if "last_turn_snapshot_id" in payload:
+            snap = payload.get("last_turn_snapshot_id")
+            self._last_turn_snapshot_id = str(snap) if snap else None
         self.event_bus.emit("checkpoint_loaded", session_id=self.session_id)
+
+    def load_checkpoint(self, checkpoint_path: Path) -> None:
+        payload: Optional[Any] = None
+        path = Path(checkpoint_path)
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                payload = None
+        if not isinstance(payload, dict):
+            fallback = self.checkpoint_store.load_latest(str(checkpoint_path))
+            if isinstance(fallback, dict):
+                payload = fallback
+        if not isinstance(payload, dict):
+            raise ValueError(f"Invalid checkpoint: {checkpoint_path}")
+        self._apply_checkpoint_payload(payload)
+
+    def _session_exists_in_store(self, session_id: str) -> bool:
+        if not session_id:
+            return False
+        try:
+            meta = self.session_store.get_session_meta(session_id)
+            if isinstance(meta, dict) and meta.get("created_at"):
+                return True
+        except Exception:
+            pass
+        try:
+            return bool(self.session_store.get_session_messages(session_id))
+        except Exception:
+            return False
+
+    def _checkpoint_has_newer_messages(
+        self, payload: Dict[str, Any], checkpoint_session_id: str
+    ) -> bool:
+        cp_pairs: List[tuple] = []
+        raw_messages = payload.get("messages")
+        if isinstance(raw_messages, list):
+            for item in raw_messages:
+                if isinstance(item, dict):
+                    cp_pairs.append(
+                        (str(item.get("role") or ""), str(item.get("content") or ""))
+                    )
+        try:
+            stored = self.session_store.get_session_messages(checkpoint_session_id)
+        except Exception:
+            stored = []
+        pos = 0
+        for row in stored or []:
+            if not isinstance(row, dict):
+                continue
+            pair = (str(row.get("role") or ""), str(row.get("content") or ""))
+            matched = False
+            while pos < len(cp_pairs):
+                candidate = cp_pairs[pos]
+                pos += 1
+                if candidate == pair:
+                    matched = True
+                    break
+            if not matched:
+                return True
+        if self.session_id == checkpoint_session_id:
+            pos = 0
+            for message in self.conversation.get_messages():
+                pair = (str(message.role or ""), str(message.content or ""))
+                matched = False
+                while pos < len(cp_pairs):
+                    candidate = cp_pairs[pos]
+                    pos += 1
+                    if candidate == pair:
+                        matched = True
+                        break
+                if not matched:
+                    return True
+        return False
+
+    def _create_resume_fork(
+        self, source_session_id: str, payload: Dict[str, Any]
+    ) -> str:
+        meta: Dict[str, Any] = {}
+        try:
+            meta = self.session_store.get_session_meta(source_session_id) or {}
+        except Exception:
+            meta = {}
+        goal = str(payload.get("goal") or "").strip()
+        base_title = str(meta.get("title") or goal or "Task").strip()
+        title = f"{base_title} (Resumed)" if base_title else "Resumed task"
+        new_sid = self.session_store.new_session(title=title)
+        project = str(meta.get("project_name") or "").strip()
+        if project:
+            try:
+                self.session_store.update_session_meta(new_sid, project_name=project)
+            except Exception:
+                pass
+        for item in payload.get("messages") or []:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip()
+            content = str(item.get("content") or "")
+            if not role or not content.strip():
+                continue
+            try:
+                self.session_store.log_message(new_sid, Message(role=role, content=content))
+            except Exception:
+                continue
+        return new_sid
+
+    def resumable_tasks(self) -> List[Dict[str, Any]]:
+        return self.checkpoint_store.list_resumable()
+
+    def restore_checkpoint_for_resume(
+        self, resume_session_id: str = "", fork: bool = False
+    ) -> Dict[str, Any]:
+        requested = str(resume_session_id or "").strip()
+        checkpoint_session_id = ""
+        payload: Optional[Dict[str, Any]] = None
+        if requested:
+            checkpoint_session_id = requested
+            candidate = self.checkpoint_store.load_latest(requested)
+            if isinstance(candidate, dict):
+                payload = candidate
+        else:
+            current_sid = str(self.session_id or "").strip()
+            if current_sid:
+                candidate = self.checkpoint_store.load_latest(current_sid)
+                if isinstance(candidate, dict):
+                    payload = candidate
+                    checkpoint_session_id = current_sid
+            if payload is None:
+                candidate = self.checkpoint_store.load_latest()
+                if isinstance(candidate, dict):
+                    payload = candidate
+                    checkpoint_session_id = str(candidate.get("session_id") or "").strip()
+
+        def _failure(message: str) -> Dict[str, Any]:
+            return {
+                "ok": False,
+                "session_id": self.session_id,
+                "forked": False,
+                "checkpoint_session_id": checkpoint_session_id,
+                "remaining_steps": 0,
+                "error": message,
+            }
+
+        if not isinstance(payload, dict):
+            return _failure("No checkpoint found for this session.")
+        stored_sid = str(payload.get("session_id") or checkpoint_session_id or "").strip()
+        if not stored_sid:
+            return _failure("Checkpoint is missing its session id.")
+        if requested and stored_sid != requested:
+            return _failure("Checkpoint does not belong to this session.")
+        workspace_key = payload.get("workspace_key")
+        if workspace_key and str(workspace_key) != self._workspace_key():
+            return _failure("Checkpoint belongs to another workspace.")
+        if (
+            "messages" in payload
+            and payload.get("messages") is not None
+            and not isinstance(payload.get("messages"), list)
+        ):
+            return _failure("Checkpoint payload is invalid.")
+        if payload.get("plan") is not None and not isinstance(payload.get("plan"), dict):
+            return _failure("Checkpoint payload is invalid.")
+        if not self._session_exists_in_store(stored_sid):
+            return _failure("Session is not available to this agent.")
+        checkpoint_session_id = stored_sid
+        should_fork = bool(fork) or self._checkpoint_has_newer_messages(payload, stored_sid)
+        forked = False
+        try:
+            if should_fork:
+                new_sid = self._create_resume_fork(stored_sid, payload)
+                self._apply_checkpoint_payload(payload, session_id=new_sid)
+                forked = True
+            else:
+                self._apply_checkpoint_payload(payload, session_id=stored_sid)
+        except Exception as exc:
+            return _failure(f"Failed to restore checkpoint: {exc}")
+        self._active_turn_t0 = time.perf_counter()
+        try:
+            summary = self.planner.get_plan_summary()
+            remaining = sum(
+                1
+                for step in (summary.get("steps") or [])
+                if isinstance(step, dict)
+                and step.get("status") in ("pending", "in_progress")
+            )
+        except Exception:
+            remaining = 0
+        self.event_bus.emit(
+            "checkpoint_resumed",
+            session_id=self.session_id,
+            forked=forked,
+            checkpoint_session_id=stored_sid,
+            remaining_steps=remaining,
+        )
+        return {
+            "ok": True,
+            "session_id": self.session_id,
+            "forked": forked,
+            "checkpoint_session_id": stored_sid,
+            "remaining_steps": remaining,
+        }
+
+    def _maybe_save_checkpoint_on_finalize(self) -> None:
+        if self._is_subagent or not getattr(self.config, "auto_checkpoint", True):
+            return
+        try:
+            plan = self.planner.get_plan()
+            status = self._checkpoint_status_from_plan(plan if isinstance(plan, dict) else {})
+            if status == "active" and self.checkpoint_store.load_latest(self.session_id) is not None:
+                return
+            self.save_checkpoint(name="latest")
+        except Exception:
+            pass
 
     def resume_latest_checkpoint(self) -> bool:
         """Restores the most recent auto-saved checkpoint if available."""
-        latest = self.config.data_dir / "checkpoints" / "latest.json"
-        if not latest.is_file():
-            return False
-        self.load_checkpoint(latest)
-        return True
+        result = self.restore_checkpoint_for_resume("")
+        return bool(result.get("ok"))
 
-    def resume_task(self, instruction: str = "أكمل المهمة من حيث توقفت.") -> str:
+    def resume_task(
+        self,
+        instruction: str = "أكمل المهمة من حيث توقفت.",
+        session_id: str = "",
+        fork: bool = False,
+    ) -> str:
         """Resumes the latest checkpointed task and continues execution."""
-        if not self.resume_latest_checkpoint():
-            return "لا توجد نقطة حفظ سابقة لاستئنافها."
+        result = self.restore_checkpoint_for_resume(session_id, fork=fork)
+        if not result.get("ok"):
+            if not session_id:
+                return "لا توجد نقطة حفظ سابقة لاستئنافها."
+            return f"تعذر استئناف المهمة: {result.get('error', '')}"
         return self.run(instruction)
 
     def _route_model(
@@ -1976,6 +2330,7 @@ class GeneralAIAgent:
         self._update_session_title(final_text)
         self.event_bus.emit("turn_completed", length=len(final_text), reply=final_text)
         self._distill_turn_memory(final_text)
+        self._maybe_save_checkpoint_on_finalize()
         return final_text
 
     def _update_session_title(self, final_text: str) -> None:
@@ -2723,6 +3078,16 @@ class GeneralAIAgent:
             )
         self.conversation.add(user_msg)
         self.session_store.log_message(self.session_id, user_msg)
+        if (
+            auto_plan_created
+            and getattr(self.config, "auto_checkpoint", True)
+            and not self._is_subagent
+        ):
+            try:
+                self._turn_modified_files = []
+                self.save_checkpoint(name="latest")
+            except Exception:
+                pass
 
         msgs = self.conversation.get_messages()
         total_chars = sum(len(m.content or "") for m in msgs)

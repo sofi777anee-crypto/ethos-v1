@@ -513,3 +513,134 @@ class SelfReviewTests(unittest.TestCase):
         self.assertEqual(len(completed), 1)
         self.assertEqual(completed[0].payload["action"], "accept")
         self.assertIn("draft", reply)
+
+
+class CheckpointResumeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        ws, data = root / "ws", root / "data"
+        ws.mkdir(); data.mkdir()
+        self.agent = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock", workspace_dir=ws,
+                               data_dir=data, enable_reflection=False),
+            llm=MockLLMProvider(),
+        )
+        self.agent.planner.create_plan("finish report", ["draft", "review"])
+        self.agent.run("start")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_checkpoint_contains_resume_fields_and_restores_budget(self):
+        self.agent.planner.tick_budget(elapsed_seconds=20, tool_calls=3, cost_usd=0.5)
+        self.agent.save_checkpoint(name="latest")
+        cp = self.agent.checkpoint_store.load_latest(self.agent.session_id)
+        self.assertIn("budget_snapshot", cp)
+        self.assertEqual(cp["budget_snapshot"]["tool_calls"], 3)
+        res = self.agent.restore_checkpoint_for_resume(self.agent.session_id)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["forked"])
+        metrics = self.agent.planner.get_plan()["metrics"]
+        self.assertEqual(metrics["elapsed_seconds"], 0.0)
+        self.assertEqual(metrics["tool_calls"], 3)
+
+    def test_newer_messages_after_checkpoint_fork_instead_of_overwrite(self):
+        sid = self.agent.session_id
+        self.agent.save_checkpoint(name="latest")
+        self.agent.run("a later unrelated message")
+        res = self.agent.restore_checkpoint_for_resume(sid)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["forked"])
+        self.assertNotEqual(self.agent.session_id, sid)
+        old_msgs = self.agent.session_store.get_session_messages(sid)
+        self.assertTrue(any("later unrelated message" in str(m.get("content")) for m in old_msgs))
+
+    def test_parent_tenant_cannot_resume_other_session(self):
+        other = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock", workspace_dir=self.agent.config.workspace_dir,
+                               data_dir=self.agent.config.data_dir, enable_reflection=False),
+            llm=MockLLMProvider(),
+        )
+        res = other.restore_checkpoint_for_resume("missing-session")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res.get("error"))
+
+    def test_checkpoint_payload_has_resume_metadata_and_lists_resumable(self):
+        sid = self.agent.session_id
+        self.agent._turn_modified_files = ["out.txt", "/tmp/outside-secret.txt"]
+        self.agent._last_turn_snapshot_id = "snap-7"
+        self.agent.save_checkpoint(name="latest")
+        cp = self.agent.checkpoint_store.load_latest(sid)
+        self.assertEqual(cp["goal"], "finish report")
+        self.assertEqual(cp["status"], "active")
+        self.assertEqual(cp["active_turn_state"], "active")
+        self.assertEqual(cp["active_step_id"], 1)
+        self.assertEqual(cp["modified_files"], ["out.txt"])
+        self.assertEqual(cp["last_turn_snapshot_id"], "snap-7")
+        self.assertIn("limits", cp["budget_snapshot"])
+        self.assertIn("saved_at", cp)
+        resumable = self.agent.resumable_tasks()
+        self.assertIn(sid, {item["session_id"] for item in resumable})
+
+    def test_fork_copies_checkpoint_conversation_and_plan_into_fork(self):
+        sid = self.agent.session_id
+        self.agent.save_checkpoint(name="latest")
+        self.agent.run("a later unrelated message")
+        res = self.agent.restore_checkpoint_for_resume(sid)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["forked"])
+        self.assertEqual(res["checkpoint_session_id"], sid)
+        self.assertEqual(res["session_id"], self.agent.session_id)
+        self.assertEqual(res["remaining_steps"], 2)
+        fork_msgs = self.agent.session_store.get_session_messages(self.agent.session_id)
+        fork_contents = [str(m.get("content")) for m in fork_msgs]
+        self.assertTrue(any("start" in c for c in fork_contents))
+        self.assertFalse(any("later unrelated message" in c for c in fork_contents))
+        self.assertEqual(self.agent.planner.get_plan()["goal"], "finish report")
+
+    def test_finalization_marks_completed_checkpoint_not_resumable(self):
+        sid = self.agent.session_id
+        self.agent.planner.update_step(1, "completed")
+        self.agent.planner.update_step(2, "completed")
+        self.agent.run("ok")
+        cp = self.agent.checkpoint_store.load_latest(sid)
+        self.assertEqual(cp["status"], "completed")
+        self.assertEqual(cp["active_turn_state"], "completed")
+        self.assertNotIn(sid, {item["session_id"] for item in self.agent.resumable_tasks()})
+
+    def test_legacy_checkpoint_payload_still_loads(self):
+        sid = self.agent.session_id
+        legacy_path = self.agent.config.data_dir / "checkpoints" / "legacy.json"
+        legacy_path.write_text(json.dumps({
+            "session_id": sid,
+            "frozen_system_prompt": "legacy prompt",
+            "messages": [{"role": "user", "content": "old message"}],
+            "plan": {
+                "goal": "legacy goal",
+                "status": "active",
+                "steps": [{"step_id": 1, "title": "legacy step", "status": "pending"}],
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+        self.agent.load_checkpoint(legacy_path)
+        self.assertEqual(self.agent.session_id, sid)
+        self.assertEqual(self.agent._frozen_system_prompt, "legacy prompt")
+        self.assertEqual(self.agent.conversation.get_messages()[0].content, "old message")
+        self.assertEqual(self.agent.planner.get_plan()["goal"], "legacy goal")
+
+    def test_restore_rejects_other_workspace_and_invalid_checkpoint(self):
+        other = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock",
+                               workspace_dir=Path(self.temp.name) / "other-ws",
+                               data_dir=self.agent.config.data_dir, enable_reflection=False),
+            llm=MockLLMProvider(),
+        )
+        res = other.restore_checkpoint_for_resume(self.agent.session_id)
+        self.assertFalse(res["ok"])
+        self.assertIn("workspace", res.get("error", "").lower())
+
+        sid = self.agent.session_id
+        self.agent.checkpoint_store.session_path(sid).write_text("{broken", encoding="utf-8")
+        res = self.agent.restore_checkpoint_for_resume(sid)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res.get("error"))
