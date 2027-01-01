@@ -1833,6 +1833,7 @@ class GeneralAIAgent:
         draft_text: str,
         *,
         round_number: int,
+        can_continue: bool = True,
     ) -> Dict[str, Any]:
         """Runs deterministic checks plus critic reflection for an autonomous turn."""
         self.event_bus.emit("self_review_started", round=round_number)
@@ -1869,11 +1870,14 @@ class GeneralAIAgent:
                 tool_registry_empty=ToolRegistry(),
                 recent_messages=self.conversation.get_messages(),
                 verify_result=verify_result,
+                strict=True,
             )
             if not isinstance(reflection, dict):
                 raise ValueError("invalid self-review result")
             action = str(reflection.get("action", "accept") or "accept").strip().lower()
             if action not in ("accept", "revise", "continue_tools"):
+                action = "accept"
+            if action == "continue_tools" and not can_continue:
                 action = "accept"
             result = {
                 "passed": bool(reflection.get("passed", False)),
@@ -1888,6 +1892,7 @@ class GeneralAIAgent:
                 "self_review_completed",
                 round=round_number,
                 passed=False,
+                verified=bool(verify_result.get("passed", True)),
                 action="accept",
                 critique="",
                 error=error,
@@ -1904,6 +1909,7 @@ class GeneralAIAgent:
             "self_review_completed",
             round=round_number,
             passed=result["passed"],
+            verified=bool(verify_result.get("passed", True)),
             action=result["action"],
             critique=result["critique"][:200],
         )
@@ -2499,6 +2505,7 @@ class GeneralAIAgent:
         stream: bool = False,
         on_token: Optional[Callable[[str], None]] = None,
         limit_note: str = "",
+        self_review: Optional[Callable[[str], Optional[str]]] = None,
     ) -> str:
         """Attempts one tool-free synthesis turn when max_iterations or a task budget is reached."""
         note = f" {limit_note.strip()}." if (limit_note or "").strip() else ""
@@ -2520,6 +2527,10 @@ class GeneralAIAgent:
                     messages=msgs, system_prompt=self._frozen_system_prompt, tools=empty_tools
                 )
             if resp.content and resp.content.strip():
+                if self_review is not None:
+                    reviewed = self_review(resp.content)
+                    if isinstance(reviewed, str) and reviewed:
+                        return self._finalize_reply(reviewed)
                 return self._finalize_reply(resp.content)
         except Exception:
             pass
@@ -2677,13 +2688,19 @@ class GeneralAIAgent:
                 self.config.model = self._base_model
 
         auto_plan_created = False
-        try:
-            turn_had_active_plan = self.planner.has_incomplete_plan()
-        except Exception:
-            turn_had_active_plan = False
-        if (
+        plan_eligible_turn = (
             not self._is_subagent
             and slash_mode != "fast"
+            and not _is_fast_conversational_query(user_input)
+        )
+        turn_had_active_plan = False
+        if plan_eligible_turn:
+            try:
+                turn_had_active_plan = self.planner.has_incomplete_plan()
+            except Exception:
+                turn_had_active_plan = False
+        if (
+            plan_eligible_turn
             and bool(getattr(self.config, "auto_plan_enabled", True))
             and should_auto_plan(user_input, intent_info)
         ):
@@ -2785,7 +2802,7 @@ class GeneralAIAgent:
             )
             return has_work
 
-        def _apply_self_review(draft_text: str):
+        def _apply_self_review(draft_text: str, *, allow_continue: bool = True):
             """Returns (final_text_or_None, should_continue_loop)."""
             nonlocal self_review_rounds
             if not _self_review_due():
@@ -2798,15 +2815,19 @@ class GeneralAIAgent:
                 max_rounds = 1
             if max_rounds <= 0 or self_review_rounds >= max_rounds:
                 return None, False
-            self_review_rounds += 1
-            review = self._run_forced_self_review(
-                user_input, draft_text, round_number=self_review_rounds
-            )
-            action = review.get("action", "accept")
             has_budget = (self.config.max_iterations is None) or (
                 iteration < self.config.max_iterations - 1
             )
-            if action == "continue_tools" and has_budget:
+            can_continue = bool(allow_continue and has_budget)
+            self_review_rounds += 1
+            review = self._run_forced_self_review(
+                user_input,
+                draft_text,
+                round_number=self_review_rounds,
+                can_continue=can_continue,
+            )
+            action = review.get("action", "accept")
+            if action == "continue_tools" and can_continue:
                 self.conversation.add(Message(role="assistant", content=draft_text))
                 critique_note = review.get("critique") or "المسودة تحتاج إلى تحقق أو خطوات إضافية."
                 next_inst = review.get("next_instruction") or "استخدم الأدوات المتاحة لإكمال النقص والتحقق من النتيجة."
@@ -3066,10 +3087,15 @@ class GeneralAIAgent:
                     stream=stream,
                     on_token=on_token,
                     limit_note="تم استنفاد ميزانية المهمة (" + "؛ ".join(reasons) + ")",
+                    self_review=lambda text: _apply_self_review(text, allow_continue=False)[0],
                 )
             iteration += 1
 
-        return self._synthesize_on_limit(stream=stream, on_token=on_token)
+        return self._synthesize_on_limit(
+            stream=stream,
+            on_token=on_token,
+            self_review=lambda text: _apply_self_review(text, allow_continue=False)[0],
+        )
 
     def create_turn_control(self, request_id: str = "") -> TurnControl:
         control = TurnControl(request_id or uuid.uuid4().hex)
