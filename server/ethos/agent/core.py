@@ -2535,7 +2535,7 @@ class GeneralAIAgent:
         self.event_bus.emit(
             "plan_created",
             goal=created.get("goal", ""),
-            steps=len(plan_steps),
+            steps=plan_steps,
             step_count=len(plan_steps),
             plan=created,
         )
@@ -2801,9 +2801,13 @@ class GeneralAIAgent:
                     if incomplete:
                         if (response.content or "").strip():
                             plan_gate_candidates.append((response.content or "").strip())
-                        max_gate_retries = max(
-                            0, int(getattr(self.config, "plan_gate_max_retries", 3) or 0)
-                        )
+                        raw_gate_retries = getattr(self.config, "plan_gate_max_retries", 3)
+                        try:
+                            max_gate_retries = max(
+                                0, int(3 if raw_gate_retries is None else raw_gate_retries)
+                            )
+                        except (TypeError, ValueError):
+                            max_gate_retries = 3
                         if plan_gate_retries < max_gate_retries:
                             plan_gate_retries += 1
                             current = plan_summary.get("current_step") or incomplete[0]

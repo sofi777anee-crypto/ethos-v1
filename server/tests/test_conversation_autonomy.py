@@ -162,6 +162,12 @@ class AutoPlanTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertEqual(created[0].payload["goal"], "ابنِ موقعاً كاملاً لمتجر إلكتروني")
         self.assertEqual(created[0].payload["step_count"], 4)
+        self.assertIsInstance(created[0].payload["steps"], list)
+        self.assertEqual(len(created[0].payload["steps"]), 4)
+        self.assertEqual(
+            [s["title"] for s in created[0].payload["steps"]],
+            ["تحليل المتطلبات", "إنشاء الملفات", "التحقق من النتائج", "تسليم المشروع"],
+        )
         reused = self.agent._bootstrap_auto_plan(
             "ابنِ موقعاً كاملاً لمتجر إلكتروني", {"intent": "code_and_files"}
         )
@@ -234,10 +240,24 @@ class AutoPlanTests(unittest.TestCase):
 
         self.agent.llm = MockLLMProvider(handler)
         events = []
-        self.agent.event_bus.subscribe(lambda e: events.append(e.event_type))
+        self.agent.event_bus.subscribe(lambda e: events.append(e))
         self.agent.run("اكمل المهمة")
-        self.assertIn("planner_recovery", events)
-        self.assertIn("plan_replanned", events)
+        event_names = [e.event_type for e in events]
+        self.assertIn("planner_recovery", event_names)
+        self.assertIn("plan_replanned", event_names)
         user_msgs = [m.content for m in self.agent.conversation.get_messages() if m.role == "user"]
         self.assertTrue(any("[Dynamic Re-Planner]" in (c or "") for c in user_msgs))
+        # Proves the observe_action recovery directive itself was injected,
+        # not just the generic consecutive-tool-error fallback text.
+        self.assertTrue(
+            any(
+                "أعيدت الخطة إلى المراجعة" in (c or "")
+                and "الخطوة الحالية الآن" in (c or "")
+                for c in user_msgs
+            )
+        )
         self.assertGreaterEqual(self.agent.planner.get_plan_summary()["revision"], 2)
+        replanned = [e for e in events if e.event_type == "plan_replanned"]
+        self.assertTrue(replanned)
+        self.assertIsInstance(replanned[-1].payload["steps"], list)
+        self.assertGreaterEqual(len(replanned[-1].payload["steps"]), 1)
