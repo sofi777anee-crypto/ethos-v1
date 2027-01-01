@@ -1543,3 +1543,19 @@ class AutonomyWebTests(unittest.TestCase):
             ("Task resumed in a new branch", "تم استئناف المهمة في فرع جديد"),
         ):
             self.assertIn(f'"{english}": "{arabic}"', self.html)
+
+    def test_autonomy_web_edge_cases_are_wired(self):
+        self.assertIn("clearResumableTasks()", self.html)
+        self.assertIn("_confirmationResolving", self.html)
+        self.assertIn("_queuedConfirmationPayload", self.html)
+        self.assertIn("await refreshSessionMeta();", self.html)
+        self.assertIn("await loadHistory();", self.html)
+        self.assertIn("const hadPlanState = Boolean(state.goal || state.steps.length);", self.html)
+        login_source = self.html.split("window.submitAccountModalForm = async function(){", 1)[1].split(
+            "window.logoutEthos = async function(){", 1
+        )[0]
+        self.assertIn("await loadResumableTasks();", login_source)
+        logout_source = self.html.split("window.logoutEthos = async function(){", 1)[1].split(
+            "async function refreshAuthStatus(){", 1
+        )[0]
+        self.assertIn("clearResumableTasks();", logout_source)
