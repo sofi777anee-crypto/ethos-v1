@@ -1589,3 +1589,11 @@ class AutonomyAppApiTests(unittest.TestCase):
         start = self.vm.index("private fun applyResumableTasks(")
         snippet = self.vm[start:start + 1400]
         self.assertIn("JsonArray(emptyList())", snippet)
+
+    def test_resume_defers_active_session_update_until_resumed_event(self):
+        start = self.vm.index("private fun startMessage(")
+        snippet = self.vm[start:start + 2600]
+        self.assertNotIn("activeConversationId = if (resume", snippet)
+        self.assertIn("crossSessionResume", snippet)
+        handler = self.vm[self.vm.index("private fun handleReducedStreamEvent("):]
+        self.assertIn("if (resumedSid.isNotBlank()) activeConversationId = resumedSid", handler[:5000])

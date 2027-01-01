@@ -1073,18 +1073,23 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun confirmPendingTool(approved: Boolean) {
-        val state = _uiState.value
-        val pending = state.pendingConfirmation ?: return
+        val pending = _uiState.value.pendingConfirmation ?: return
         val confirmationId = pending.id
-        if (state.confirmingConfirmationId != null) return
         val statusLabel = localized(
             if (approved) "Tool approved" else "Tool denied",
             if (approved) "تمت الموافقة على الأداة" else "تم رفض الأداة",
         )
-        _uiState.update {
-            if (it.pendingConfirmation?.id != confirmationId || it.confirmingConfirmationId != null) it
-            else it.copy(confirmingConfirmationId = confirmationId)
+        var claimed = false
+        _uiState.update { state ->
+            claimed = false
+            if (state.pendingConfirmation?.id != confirmationId || state.confirmingConfirmationId != null) {
+                state
+            } else {
+                claimed = true
+                state.copy(confirmingConfirmationId = confirmationId)
+            }
         }
+        if (!claimed) return
         viewModelScope.launch {
             try {
                 api.confirmChat(confirmationId, approved)
@@ -1105,8 +1110,9 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         else -> localized("Could not send your decision", "تعذر إرسال قرارك")
                     }
                 } else {
-                    e.message?.takeIf { it.isNotBlank() }
-                        ?: localized("Could not send your decision", "تعذر إرسال قرارك")
+                    val base = localized("Could not send your decision", "تعذر إرسال قرارك")
+                    val detail = e.message?.trim().orEmpty().take(160)
+                    if (detail.isBlank()) base else "$base ($detail)"
                 }
                 _uiState.update { state ->
                     if (permanent) {
@@ -1570,7 +1576,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             val priorMessages = if (crossSessionResume) emptyList() else state.chatMessages
             state.copy(
                 screen = if (resume) AppScreen.CHAT else state.screen,
-                activeConversationId = if (resume && resumeSessionId.isNotBlank()) resumeSessionId else state.activeConversationId,
+                // Keep the server-confirmed active session until the `resumed` event
+                // accepts the resume; a failed resume must not desync client/server ids.
                 chatMessages = priorMessages + listOf(
                     ChatMessage(userId, "user", displayMessage),
                     ChatMessage(assistantId, "assistant", "", streaming = true, startedAtMs = startedAtMs),
@@ -1752,6 +1759,17 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             if (arabic) "الخطة غير مكتملة: $remainingLabel"
             else "Plan incomplete: $remainingLabel"
         }
+        val resumedToast = resumedPayload?.let { payload ->
+            val forked = payload.bool("forked")
+            val remaining = payload.int("remaining_steps")
+            val headline = when {
+                arabic && forked -> "تم استئناف المهمة في فرع جديد"
+                arabic -> "تم استئناف المهمة من حيث توقفت"
+                forked -> "Task resumed in a new branch"
+                else -> "Task resumed in place"
+            }
+            if (remaining > 0) "$headline · ${remainingStepsText(remaining)}" else headline
+        }
 
         _uiState.update { state ->
             val current = state.chatMessages.firstOrNull { it.id == assistantId }
@@ -1803,15 +1821,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                         .filter { it.isNotBlank() }
                     resumable = resumable.filterNot { it.sessionId in ids }
                 }
-                val forked = resumedPayload.bool("forked")
-                val remaining = resumedPayload.int("remaining_steps")
-                val headline = when {
-                    arabic && forked -> "تم استئناف المهمة في فرع جديد"
-                    arabic -> "تم استئناف المهمة من حيث توقفت"
-                    forked -> "Task resumed in a new branch"
-                    else -> "Task resumed in place"
-                }
-                toast = if (remaining > 0) "$headline · ${remainingStepsText(remaining)}" else headline
+                if (resumedToast != null) toast = resumedToast
             }
 
             var tasks = state.tasks
