@@ -278,6 +278,17 @@
     .btn-save { background: #71717a; color: #fff; border: none; border-radius: 12px; padding: 12px; font-size: 14.5px; font-weight: 600; cursor: pointer; font-family: inherit; }
     .btn-save.ready { background: #18181b; }
     .btn-cancel { background: #f4f4f5; color: #27272a; border: none; border-radius: 12px; padding: 12px; font-size: 14.5px; font-weight: 500; cursor: pointer; font-family: inherit; }
+    .resume-banner { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0,0,0,.04); max-height: 260px; overflow-y: auto; }
+    .resume-banner[hidden] { display: none; }
+    .resume-banner-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .resume-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .resume-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .resume-goal { font-size: 13.5px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .resume-meta { font-size: 12px; color: var(--muted); }
+    .resume-btn { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 10px; padding: 7px 12px; background: #18181b; color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    body.dark .resume-btn { background: #f4f4f5; color: #18181b; }
+    .autonomy-status { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+    .autonomy-status[hidden] { display: none; }
 
     /* Full-Screen Sheets */
     .sheet-page { position: fixed; inset: 0; background: var(--bg); z-index: 55; display: none; flex-direction: column; }
@@ -1006,6 +1017,7 @@
         <span id="session-title-label">Active Task</span>
         <div class="meta-tags" id="session-tags"></div>
       </div>
+      <div id="resume-banner" class="resume-banner" role="region" aria-label="Resumable tasks" hidden></div>
       <div id="chat" style="display:flex;flex-direction:column;gap:20px;"></div>
     </div>
   </main>
@@ -2465,10 +2477,18 @@
 
     async function refreshSessionMeta() {
       if (!["account", "local_open"].includes(window.ethosSessionState)) return;
+      const requestedConversationId = (() => {
+        try { return localStorage.getItem(conversationStorageKey()) || ""; } catch (_) { return ""; }
+      })();
       try {
         const res = await fetch("/api/session/meta");
         if (!res.ok) return;
-        currentMeta = await res.json();
+        const data = await res.json();
+        const activeConversationId = (() => {
+          try { return localStorage.getItem(conversationStorageKey()) || ""; } catch (_) { return ""; }
+        })();
+        if (activeConversationId !== requestedConversationId) return;
+        currentMeta = data;
         if (currentMeta.session_id && !localStorage.getItem(conversationStorageKey())) {
           setActiveConversationId(currentMeta.session_id);
         }
@@ -2578,6 +2598,120 @@
       };
       const pair = labels[key] || [key, key];
       return pair[isAr ? 0 : 1];
+    }
+
+    // ===== Conversation autonomy: resumable tasks and self-review status =====
+    let _resumableTasks = [];
+    let _activeAgentBlock = null;
+    let _resumeRefreshInFlight = false;
+
+    function _remainingStepsText(count) {
+      const remaining = Math.max(0, Number(count || 0));
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      return remaining === 1
+        ? localized("1 step remaining")
+        : `${remaining} ${localized("steps remaining")}`;
+    }
+
+    function clearResumableTasks() {
+      _resumableTasks = [];
+      renderResumableTasks();
+    }
+
+    async function loadResumableTasks() {
+      if (!["account", "local_open"].includes(window.ethosSessionState)) {
+        clearResumableTasks();
+        return;
+      }
+      try {
+        const res = await fetch("/api/sessions/resume");
+        if (!res.ok) return;
+        const data = await res.json();
+        _resumableTasks = Array.isArray(data.resumable) ? data.resumable : [];
+        renderResumableTasks();
+      } catch (_) {}
+    }
+
+    function renderResumableTasks() {
+      const host = document.getElementById("resume-banner");
+      if (!host) return;
+      if (!_resumableTasks.length) {
+        host.hidden = true;
+        host.innerHTML = "";
+        return;
+      }
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      const esc = (value) => (typeof escapeHtml === "function" ? escapeHtml(String(value == null ? "" : value)) : String(value == null ? "" : value));
+      const arg = (value) => (typeof jsArg === "function" ? jsArg(value) : esc(JSON.stringify(String(value == null ? "" : value))));
+      const rows = _resumableTasks.map((task) => {
+        const sid = String(task.session_id || "");
+        const goal = String(task.goal || "").trim() || localized("Untitled task");
+        const remainingText = _remainingStepsText(task.remaining_steps);
+        const savedRaw = String(task.saved_at || "").slice(0, 10);
+        const savedDay = /^\d{4}-\d{2}-\d{2}$/.test(savedRaw) ? savedRaw : "";
+        const metaText = [remainingText, savedDay].filter(Boolean).join(" · ");
+        return `<div class="resume-item">
+          <div class="resume-copy">
+            <div class="resume-goal">${esc(goal)}</div>
+            <div class="resume-meta">${esc(metaText)}</div>
+          </div>
+          <button type="button" class="resume-btn" onclick="resumeTask(${arg(sid)})">${esc(localized("Resume task"))}</button>
+        </div>`;
+      }).join("");
+      host.innerHTML = `<div class="resume-banner-title">${esc(localized("Resumable tasks"))}</div>${rows}`;
+      host.hidden = false;
+    }
+
+    async function resumeTask(sessionId) {
+      const sid = String(sessionId || "").trim();
+      if (!sid) return;
+      if (_isWorking || _resumeRefreshInFlight) {
+        showToast(typeof _webTx === "function" ? _webTx("Please wait for the current task to finish.") : "Please wait for the current task to finish.");
+        return;
+      }
+      await submitPrompt({ resumeSessionId: sid });
+    }
+
+    function _setAutonomyStatus(block, text) {
+      if (!block) return;
+      const el = block.querySelector(".autonomy-status");
+      if (!el) return;
+      el.textContent = String(text || "");
+      el.hidden = !String(text || "").trim();
+    }
+
+    function handleResumedEvent(block, payload) {
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      const forked = Boolean(data.forked);
+      const remainingText = _remainingStepsText(data.remaining_steps);
+      const headline = localized(forked ? "Task resumed in a new branch" : "Task resumed in place");
+      _setAutonomyStatus(block, `${headline} · ${remainingText}`);
+      if (data.session_id) {
+        const resumedSessionId = String(data.session_id);
+        try { setActiveConversationId(resumedSessionId); } catch (_) {}
+        currentMeta = { ...currentMeta, session_id: resumedSessionId };
+        if (block) block._resumedSessionId = resumedSessionId;
+      }
+      if (!forked) {
+        const ids = new Set([String(data.checkpoint_session_id || ""), String(data.session_id || "")].filter(Boolean));
+        _resumableTasks = _resumableTasks.filter((item) => !ids.has(String(item.session_id || "")));
+        renderResumableTasks();
+      }
+    }
+
+    function _renderSelfReviewStatus(block, payload, started) {
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const round = data.round ? ` ${data.round}` : "";
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      if (started) {
+        _setAutonomyStatus(block, `${localized("Self-review started")}${round}…`);
+        return;
+      }
+      let outcome = localized("Self-review found issues");
+      if (data.error) outcome = localized("Self-review unavailable");
+      else if (data.passed) outcome = localized("Self-review passed");
+      _setAutonomyStatus(block, `${localized("Self-review completed")}${round}: ${outcome}`);
     }
 
     async function updateMeta(patch, toastMsg) {
@@ -3421,6 +3555,7 @@
         <div class="agent-duration" hidden></div>
         <div class="agent-intro"></div>
         <div class="step-chips"></div>
+        <div class="autonomy-status" role="status" hidden></div>
         <div class="agent-body"></div>
         <div class="agent-thinking" hidden role="status"><span class="thinking-inline"><span class="ai-orb"></span><span class="working-glow">${chatUIText("thinking")}</span></span></div>
         <div class="agent-artifacts"></div>
@@ -3488,9 +3623,16 @@
       if (!["account", "local_open"].includes(window.ethosSessionState)) return;
       try {
         await refreshSessionMeta();
+        const historyConversationId = (() => {
+          try { return localStorage.getItem(conversationStorageKey()) || ""; } catch (_) { return ""; }
+        })();
         const res = await fetch("/api/history");
         if (!res.ok) return;
         const data = await res.json();
+        const activeConversationId = (() => {
+          try { return localStorage.getItem(conversationStorageKey()) || ""; } catch (_) { return ""; }
+        })();
+        if (activeConversationId !== historyConversationId) return;
         const msgs = data.messages || [];
         chat.innerHTML = "";
         const pillsRow = document.getElementById("tpl-pills-row");
@@ -3588,27 +3730,41 @@
       }
     }
 
-    async function submitPrompt() {
-      const rawText = input.value.trim();
-      if (!rawText) return;
+    async function submitPrompt(opts = {}) {
+      const resumeSessionId = String((opts && opts.resumeSessionId) || "").trim();
+      const rawText = resumeSessionId ? "" : input.value.trim();
+      if (!rawText && !resumeSessionId) return;
+      if (_resumeRefreshInFlight) {
+        showToast(_webTx("Please wait for the current task to finish."));
+        return;
+      }
       if (_isWorking) {
         showSendChoice(rawText);
         return;
       }
-      const text = _activeComposerMode ? (_activeComposerMode.promptPrefix + rawText) : rawText;
-      clearComposerMode();
-      input.value = "";
-      input.style.height = "auto";
-      sendBtn.classList.remove("active");
-      updateComposerAction();
+      const text = resumeSessionId ? "" : (_activeComposerMode ? (_activeComposerMode.promptPrefix + rawText) : rawText);
+      if (!resumeSessionId) {
+        clearComposerMode();
+        input.value = "";
+        input.style.height = "auto";
+        sendBtn.classList.remove("active");
+        updateComposerAction();
+      }
       const oldSugg = document.getElementById("sugg-row");
       if (oldSugg) oldSugg.remove();
       const pr = document.getElementById("tpl-pills-row");
       if (pr) pr.style.display = "none";
 
-      appendUserBubble(text);
+      const resumedTask = resumeSessionId
+        ? (_resumableTasks.find((item) => String(item.session_id || "") === resumeSessionId) || null)
+        : null;
+      const bubbleText = resumeSessionId
+        ? (_webTx("Resume task") + (resumedTask && resumedTask.goal ? `: ${resumedTask.goal}` : ""))
+        : text;
+      appendUserBubble(bubbleText);
       const block = createAgentBlock(text);
       block._startedAt = Date.now();
+      _activeAgentBlock = block;
       const bodyEl = block.querySelector(".agent-body");
       const chipsEl = block.querySelector(".step-chips");
       renderInlineThinking(bodyEl, "thinking");
@@ -3620,10 +3776,13 @@
       let sawDone = false;
       const pendingToolRows = new Map();
       try {
+        const requestBody = resumeSessionId
+          ? { message: "", request_id: requestID, resume: true, resume_session_id: resumeSessionId }
+          : { message: text, request_id: requestID };
         const res = await fetch("/api/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text, request_id: requestID }),
+          body: JSON.stringify(requestBody),
           signal: _activeAbort.signal
         });
         if (!res.ok) {
@@ -3673,6 +3832,9 @@
             }
             if (ev.file || ev.site) renderArtifact(block, ev);
             if (ev.session_title) applySessionTitle(ev.session_title);
+            if (ev.resumed) handleResumedEvent(block, ev.resumed);
+            if (ev.self_review_started) _renderSelfReviewStatus(block, ev.self_review_started, true);
+            if (ev.self_review_completed) _renderSelfReviewStatus(block, ev.self_review_completed, false);
             if (ev.tool_preparing) {
               showPreparingTool(block, ev.tool_preparing);
               renderInlineThinking(bodyEl, "working");
@@ -3798,11 +3960,28 @@
         finishAgentBlock(block, err.name === "AbortError" ? "stopped" : "failed");
         setWorkingUI(false, err.name === "AbortError" ? "Stopped" : "Failed");
       } finally {
+        const resumedSessionId = String(block._resumedSessionId || "");
         if (!sawDone) {
           try { await fetch("/api/chat/cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({request_id: requestID})}); } catch (_) {}
         }
+        _activeAgentBlock = null;
         block.querySelector(".agent-thinking").hidden = true;
         _activeAbort = null;
+        if (resumedSessionId) {
+          _resumeRefreshInFlight = true;
+          try {
+            await refreshSessionMeta();
+            if (String(currentMeta.session_id || "") !== resumedSessionId) {
+              currentMeta = { ...currentMeta, session_id: resumedSessionId };
+              setActiveConversationId(resumedSessionId);
+            }
+            await loadHistory();
+          } catch (_) {
+          } finally {
+            _resumeRefreshInFlight = false;
+          }
+        }
+        await loadResumableTasks();
         processNextComposerMessage();
       }
       renderSuggestions();
@@ -5130,7 +5309,20 @@
       "Could not update game": "تعذّر تحديث اللعبة",
       "Mobile app deleted": "تم حذف تطبيق الجوال",
       "Could not update mobile app": "تعذّر تحديث تطبيق الجوال",
-      "ZIP exported": "تم تصدير ZIP"
+      "ZIP exported": "تم تصدير ZIP",
+      "Resume task": "استئناف المهمة",
+      "Resumable tasks": "المهام القابلة للاستئناف",
+      "Untitled task": "مهمة بلا عنوان",
+      "steps remaining": "خطوات متبقية",
+      "1 step remaining": "خطوة واحدة متبقية",
+      "Task resumed in place": "تم استئناف المهمة من حيث توقفت",
+      "Task resumed in a new branch": "تم استئناف المهمة في فرع جديد",
+      "Please wait for the current task to finish.": "يرجى الانتظار حتى انتهاء المهمة الحالية.",
+      "Self-review started": "بدأت المراجعة الذاتية",
+      "Self-review completed": "اكتملت المراجعة الذاتية",
+      "Self-review passed": "نجحت المراجعة الذاتية",
+      "Self-review found issues": "وجدت المراجعة الذاتية ملاحظات",
+      "Self-review unavailable": "تعذّرت المراجعة الذاتية"
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
     function _webTx(text) {
@@ -6695,6 +6887,7 @@
       window.ethosSessionState = 'signed_out';
       window.ethosLocalOpenAvailable = false;
       localStorage.removeItem('ethos_auth'); localStorage.removeItem('ethos_api_key'); localStorage.removeItem('ethos_user'); localStorage.removeItem('ethos_guest');
+      clearResumableTasks();
       closeModal(); closeSubPage(); closeProfilePage(); showAuthPage();
     }, '#ef4444');
   }
@@ -6707,6 +6900,7 @@
       window.ethosSessionState = 'signed_out';
       window.ethosLocalOpenAvailable = false;
       localStorage.removeItem('ethos_auth'); localStorage.removeItem('ethos_api_key'); localStorage.removeItem('ethos_user'); localStorage.removeItem('ethos_guest');
+      clearResumableTasks();
       closeModal(); closeSubPage(); closeProfilePage(); showAuthPage();
       closeSubPage();
       showToast('Account & profile reset');
@@ -6943,6 +7137,7 @@
       });
       await openHomeView();
       await loadHistory();
+      await loadResumableTasks();
       showToast('Welcome, ' + data.email.split('@')[0]);
     } catch (e) {
       errEl.textContent = 'Server unavailable. You can continue as Local Guest.';
@@ -6960,6 +7155,7 @@
     localStorage.setItem('ethos_guest', '1');
     hideAuthPage();
     openHomeView();
+    loadResumableTasks();
   }
 
   async function showPublicShare(token) {
@@ -7014,11 +7210,13 @@
     else if (!hasAuth) {
       await openHomeView();
       await loadHistory();
+      await loadResumableTasks();
     }
     else {
       await openHomeView();
       await loadHistory();
       await loadProfileState();
+      await loadResumableTasks();
     }
   })();
 
@@ -7495,6 +7693,7 @@
       localStorage.removeItem('ethos_api_key');
       localStorage.setItem('ethos_user', JSON.stringify({ user_id: data.user_id, email: data.email, plan: data.plan }));
       await refreshAuthStatus();
+      await loadResumableTasks();
       closeAuthModal();
     } catch (e) {
       errEl.textContent = String(e);
@@ -7507,6 +7706,7 @@
     localStorage.removeItem('ethos_api_key');
     localStorage.removeItem('ethos_auth');
     localStorage.removeItem('ethos_user');
+    clearResumableTasks();
     await refreshAuthStatus();
   };
   async function refreshAuthStatus(){

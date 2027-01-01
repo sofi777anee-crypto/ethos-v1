@@ -2,7 +2,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timezone
 import ast
+import hashlib
 import json
 import os
 import re
@@ -15,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .backends import ExecutionBackend, LocalLinuxBackend, resolve_execution_backend
 from .cancellation import TurnControl, TurnCancelled, cancellation_scope, check_cancelled, current_control
+from .checkpoints import CheckpointStore
 from .browser import ChromeBrowser
 from .cache import CacheHub, LLMCache, UnifiedCache
 from .config import AgentConfig
@@ -120,6 +123,149 @@ def classify_user_intent(text: str) -> Dict[str, Any]:
 
 def _is_fast_conversational_query(text: str) -> bool:
     return bool(classify_user_intent(text).get("fast_path", False))
+
+
+_AUTO_PLAN_EXCLUDED_INTENTS = frozenset({"casual_or_qa"})
+_AUTO_PLAN_ELIGIBLE_INTENTS = frozenset({
+    "code_and_files", "research_and_media", "general_task", "action_followup",
+})
+_AUTO_PLAN_VERBS = (
+    "ابن", "ابني", "ابْنِ", "انشئ", "أنشئ", "اصنع", "اكتب", "ابحث", "حلل",
+    "قارن", "خطط", "طور", "برمج", "أصلح", "اصلح", "حسّن", "انشر", "نفذ",
+    "أنشئ", "صمم", "build", "create", "write", "research", "analyze", "compare",
+    "plan", "implement", "develop", "design", "fix", "deploy", "make",
+)
+_AUTO_PLAN_NOUN_HINTS = (
+    "موقع", "تطبيق", "متجر", "نظام", "مشروع", "تقرير", "خطة", "واجهة",
+    "مصادر", "موضوع", "بحث", "تحليل", "اختبار", "منصة", "خدمة", "أداة",
+    "website", "site", "app", "system", "project", "report", "store", "platform",
+    "research", "analysis", "feature", "service",
+)
+_AUTO_PLAN_MIN_WORDS = 4
+_AUTO_PLAN_LONG_CHARS = 60
+_AUTO_PLAN_LONG_WORDS = 8
+
+
+def _task_is_nontrivial(text: str) -> bool:
+    """Small threshold helper deciding whether a task deserves a plan."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    tokens = re.findall(r"[\w\u0600-\u06FF]+", t)
+    if len(tokens) < 2:
+        return False
+    has_verb = any(v in t for v in _AUTO_PLAN_VERBS)
+    has_noun = any(n in t for n in _AUTO_PLAN_NOUN_HINTS)
+    if has_verb and has_noun:
+        return True
+    multi_markers = (" ثم ", "،", " كامل", " كاملة", " متعدد", " multiple", " then ", " full ")
+    if has_verb and len(tokens) >= _AUTO_PLAN_MIN_WORDS and any(m in t for m in multi_markers):
+        return True
+    return bool(len(t) >= _AUTO_PLAN_LONG_CHARS and len(tokens) >= _AUTO_PLAN_LONG_WORDS)
+
+
+def should_auto_plan(user_input: str, intent: Optional[Dict[str, Any]] = None) -> bool:
+    """Returns whether a user turn should be bootstrapped into a plan."""
+    text = (user_input or "").strip()
+    if not text:
+        return False
+    if text.lower().startswith("/fast"):
+        return False
+    intent_info = intent if isinstance(intent, dict) and intent.get("intent") else classify_user_intent(text)
+    intent_name = str(intent_info.get("intent") or "")
+    if intent_name in _AUTO_PLAN_EXCLUDED_INTENTS:
+        return False
+    if bool(intent_info.get("fast_path", False)):
+        return False
+    if intent_name and intent_name not in _AUTO_PLAN_ELIGIBLE_INTENTS:
+        return False
+    return _task_is_nontrivial(text)
+
+
+def _fallback_plan_steps(intent: Any = None, user_input: str = "") -> List[str]:
+    """Deterministic 3-4 step scaffold used when the planning LLM call fails."""
+    if isinstance(intent, dict):
+        intent_name = str(intent.get("intent") or "")
+    else:
+        intent_name = str(intent or "")
+    if intent_name == "code_and_files" and _is_website_project_request(user_input or ""):
+        return [
+            "تحليل متطلبات الموقع وتحديد هيكل الصفحات والملفات",
+            "إنشاء ملفات الموقع (HTML/CSS/JS) وتنفيذ الوظائف المطلوبة",
+            "نشر الموقع والتحقق من الروابط والأصول وإصلاح أي أخطاء",
+            "تلخيص المخرجات النهائية وروابط التسليم",
+        ]
+    if intent_name == "code_and_files":
+        return [
+            "تحديد المتطلبات والملفات المطلوب إنشاؤها أو تعديلها",
+            "تنفيذ التغييرات البرمجية المطلوبة باستخدام الأدوات",
+            "تشغيل التحقق أو الاختبارات وإصلاح الأخطاء",
+            "تسليم النتائج وتلخيص ما تم إنجازه",
+        ]
+    if intent_name == "research_and_media":
+        return [
+            "تحديد نطاق البحث والأسئلة والمصادر المطلوبة",
+            "جمع المعلومات من المصادر وتحليلها واستخراج النقاط الرئيسية",
+            "تلخيص النتائج مع الاستشهادات والتحقق من اكتمال الإجابة",
+        ]
+    return [
+        "تحديد الهدف والمتطلبات بدقة",
+        "تنفيذ الخطوات الأساسية المطلوبة باستخدام الأدوات",
+        "مراجعة النتائج والتحقق من الاكتمال",
+        "تقديم النتيجة النهائية وتلخيص ما أنجز",
+    ]
+
+
+def _parse_auto_plan_steps(raw: str) -> List[Any]:
+    """Parses a compact JSON plan response into planner step inputs."""
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    parsed: Any = None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        candidates = []
+        for opener, closer in (("{", "}"), ("[", "]")):
+            start = text.find(opener)
+            end = text.rfind(closer)
+            if start != -1 and end > start:
+                candidates.append(text[start:end + 1])
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate)
+                break
+            except (ValueError, TypeError):
+                continue
+    if isinstance(parsed, dict):
+        parsed = parsed.get("steps", parsed.get("plan"))
+    if not isinstance(parsed, list):
+        return []
+    steps: List[Any] = []
+    for item in parsed:
+        if isinstance(item, str):
+            title = item.strip()
+            if title:
+                steps.append(title[:200])
+        elif isinstance(item, dict):
+            title = str(item.get("title") or item.get("name") or item.get("step") or "").strip()
+            if not title:
+                continue
+            entry: Dict[str, Any] = {"title": title[:200]}
+            deps = item.get("depends_on", item.get("after"))
+            if isinstance(deps, (int, float)):
+                entry["depends_on"] = [int(deps)]
+            elif isinstance(deps, (list, tuple)):
+                entry["depends_on"] = [int(d) for d in deps if isinstance(d, (int, float))]
+            notes = item.get("notes")
+            if isinstance(notes, str) and notes.strip():
+                entry["notes"] = notes.strip()[:1000]
+            steps.append(entry)
+    return steps[:7]
 
 
 def _dedupe_intro_text(text: str) -> str:
@@ -263,6 +409,7 @@ class GeneralAIAgent:
         self._controls_lock = threading.Lock()
 
         self.memory_store = MarkdownMemoryStore(self.config.memories_dir)
+        self.checkpoint_store = CheckpointStore(self.config.data_dir)
         self.session_store = session_store or SessionStore(self.config.sessions_db_path)
         self.session_id = initial_session_id or self.session_store.new_session(title="subagent" if _is_subagent else "interactive")
         self.skill_manager = SkillManager(self.config.skills_dir)
@@ -292,6 +439,7 @@ class GeneralAIAgent:
         self.on_stream_reset: Optional[Callable[[], None]] = None
         self._turn_snapshot_id: Optional[str] = None
         self._last_turn_snapshot_id: Optional[str] = None
+        self._turn_modified_files: List[str] = []
         self.last_cascade_report: Dict[str, Any] = {
             "matched_skills": [],
             "recalled_count": 0,
@@ -660,7 +808,7 @@ class GeneralAIAgent:
             except Exception:
                 pass
             try:
-                plan_block = self.planner.prompt_block()
+                plan_block = "" if self._is_subagent else self.planner.prompt_block()
                 if plan_block:
                     fast_blocks.append(plan_block)
             except Exception:
@@ -770,7 +918,7 @@ class GeneralAIAgent:
         if knowledge_block:
             extra_blocks.append(knowledge_block)
         try:
-            plan_block = self.planner.prompt_block()
+            plan_block = "" if self._is_subagent else self.planner.prompt_block()
             if plan_block:
                 extra_blocks.append(plan_block)
         except Exception:
@@ -855,7 +1003,11 @@ class GeneralAIAgent:
         if effective_role and not task.lstrip().startswith("[Role:"):
             prompt = f"[Role: {effective_role}] {task}"
         # Subagents inherit the parent's security policy but can never self-confirm dangerous actions.
-        child_policy = replace(self.policy, confirmation_handler=None)
+        child_policy = replace(
+            self.policy,
+            confirmation_handler=None,
+            auto_approve_dangerous=False,
+        )
         child = GeneralAIAgent(
             config=self.config,
             llm=self.llm,
@@ -998,56 +1150,530 @@ class GeneralAIAgent:
             "review": outcome.get("review", {}),
         }
 
+    def _bind_session(self, session_id: str) -> None:
+        """Rebinds session-scoped collaborators when the active session changes."""
+        sid = str(session_id or self.session_id)
+        self.session_id = sid
+        isolated = bool(getattr(self.config, "conversation_isolated", False))
+        app_prefix = f"/apps/{sid}/" if isolated else "/apps/"
+        game_prefix = f"/games/{sid}/" if isolated else "/games/"
+        try:
+            if getattr(self, "webapp_host", None) is not None:
+                self.webapp_host.route_prefix = app_prefix
+        except Exception:
+            pass
+        try:
+            if getattr(self, "game_sandbox", None) is not None:
+                self.game_sandbox.route_prefix = game_prefix
+        except Exception:
+            pass
+        try:
+            canvas = getattr(self, "design_canvas", None)
+            if canvas is not None and hasattr(canvas, "route_prefix"):
+                canvas.route_prefix = f"/designs/{sid}/" if isolated else "/designs/"
+        except Exception:
+            pass
+        try:
+            if getattr(self, "telemetry", None) is not None:
+                self.telemetry.persistence_path = self.config.data_dir / f"usage_{sid}.json"
+        except Exception:
+            pass
+
+    def _current_turn_id(self) -> str:
+        try:
+            current = getattr(self.telemetry, "_current_turn", None) or {}
+            if isinstance(current, dict):
+                return str(current.get("turn_id") or "")
+        except Exception:
+            pass
+        return ""
+
+    def _workspace_key(self) -> str:
+        try:
+            root = str(Path(self.config.workspace_dir).resolve())
+        except Exception:
+            root = str(self.config.workspace_dir)
+        return hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
+
+    def _workspace_relative_modified_files(self) -> List[str]:
+        try:
+            workspace = self.config.workspace_dir.resolve()
+        except Exception:
+            workspace = self.config.workspace_dir
+        result: List[str] = []
+        for raw in getattr(self, "_turn_modified_files", []) or []:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            try:
+                path = Path(text)
+                if path.is_absolute():
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(workspace):
+                        continue
+                    rel = resolved.relative_to(workspace).as_posix()
+                else:
+                    rel = path.as_posix()
+                    while rel.startswith("./"):
+                        rel = rel[2:]
+                    if not rel or rel == "." or rel == ".." or rel.startswith("../"):
+                        continue
+            except Exception:
+                continue
+            if rel not in result:
+                result.append(rel)
+        return result
+
+    @staticmethod
+    def _checkpoint_status_from_plan(plan: Dict[str, Any]) -> str:
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        if not isinstance(steps, list) or not steps:
+            return "completed"
+        statuses = [
+            str(step.get("status") or "pending")
+            for step in steps
+            if isinstance(step, dict)
+        ]
+        plan_status = str(plan.get("status") or "")
+        if plan_status == "completed" or (statuses and all(s == "completed" for s in statuses)):
+            return "completed"
+        if plan_status in ("failed", "blocked"):
+            return "failed"
+        if statuses and not any(s in ("pending", "in_progress") for s in statuses):
+            return "failed"
+        return "active"
+
     def save_checkpoint(self, name: str = "") -> Path:
         ckpt_dir = self.config.data_dir / "checkpoints"
         ckpt_dir.mkdir(parents=True, exist_ok=True)
-        fname = f"{name or self.session_id}.json"
-        path = ckpt_dir / fname
+        try:
+            plan = self.planner.get_plan()
+        except Exception:
+            plan = {"goal": "", "steps": []}
+        if not isinstance(plan, dict):
+            plan = {"goal": "", "steps": []}
+        try:
+            summary = self.planner.get_plan_summary()
+        except Exception:
+            summary = {}
+        if not isinstance(summary, dict):
+            summary = {}
+        status = self._checkpoint_status_from_plan(plan)
+        current_step = summary.get("current_step")
+        active_step_id = current_step.get("step_id") if isinstance(current_step, dict) else None
+        metrics = plan.get("metrics") if isinstance(plan.get("metrics"), dict) else {}
+        budget = plan.get("budget") if isinstance(plan.get("budget"), dict) else {}
+        goal = str(
+            plan.get("goal")
+            or summary.get("goal")
+            or getattr(self, "_active_user_input", "")
+            or ""
+        )
+        saved_at = datetime.now(timezone.utc).isoformat()
         payload = {
             "session_id": self.session_id,
-            "frozen_system_prompt": self._frozen_system_prompt,
+            "frozen_system_prompt": getattr(self, "_frozen_system_prompt", ""),
             "messages": [m.to_dict() for m in self.conversation.get_messages()],
-            "plan": self.planner.get_plan(),
+            "plan": plan,
+            "goal": goal,
+            "active_step_id": active_step_id,
+            "active_turn_state": status,
+            "turn_id": self._current_turn_id(),
+            "modified_files": self._workspace_relative_modified_files(),
+            "last_turn_snapshot_id": getattr(self, "_last_turn_snapshot_id", None),
+            "budget_snapshot": {
+                "tool_calls": int(metrics.get("tool_calls") or 0),
+                "cost_usd": float(metrics.get("cost_usd") or 0.0),
+                "elapsed_seconds": float(metrics.get("elapsed_seconds") or 0.0),
+                "limits": {
+                    "max_seconds": budget.get("max_seconds"),
+                    "max_tool_calls": budget.get("max_tool_calls"),
+                    "max_cost_usd": budget.get("max_cost_usd"),
+                },
+            },
+            "saved_at": saved_at,
+            "status": status,
+            "workspace_key": self._workspace_key(),
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.event_bus.emit("checkpoint_saved", path=str(path))
-        return path
+        path = self.checkpoint_store.save(self.session_id, payload)
+        alias_path: Optional[Path] = None
+        if name and name not in ("latest", self.session_id):
+            try:
+                alias_path = ckpt_dir / f"{Path(str(name)).name}.json"
+                alias_path.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            except OSError:
+                alias_path = None
+        self.event_bus.emit("checkpoint_saved", path=str(path), session_id=self.session_id)
+        return alias_path or path
 
-    def load_checkpoint(self, checkpoint_path: Path) -> None:
-        payload = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
-        self.session_id = payload["session_id"]
-        self._frozen_system_prompt = payload["frozen_system_prompt"]
-        self.conversation.clear()
-        for m in payload.get("messages", []):
-            self.conversation.add(
+    def _snapshot_planner_files(self) -> Dict[str, Any]:
+        snapshot: Dict[str, Any] = {}
+        for key, path in (("json", self.planner.json_path), ("md", self.planner.md_path)):
+            p = Path(path)
+            snapshot[key] = p.read_bytes() if p.is_file() else None
+            snapshot[f"{key}_path"] = p
+        return snapshot
+
+    def _restore_planner_files(self, snapshot: Dict[str, Any]) -> None:
+        for key in ("json", "md"):
+            path = snapshot.get(f"{key}_path")
+            if path is None:
+                continue
+            content = snapshot.get(key)
+            try:
+                if content is None:
+                    if Path(path).exists():
+                        Path(path).unlink()
+                else:
+                    Path(path).write_bytes(content)
+            except OSError:
+                pass
+
+    def _apply_checkpoint_payload(
+        self, payload: Dict[str, Any], session_id: Optional[str] = None
+    ) -> None:
+        target_sid = str(session_id or payload.get("session_id") or self.session_id)
+        frozen = payload.get("frozen_system_prompt")
+        if isinstance(frozen, str) and frozen:
+            new_prompt = frozen
+        elif not getattr(self, "_frozen_system_prompt", ""):
+            new_prompt = self._assemble_system_prompt()
+        else:
+            new_prompt = self._frozen_system_prompt
+        new_messages: List[Message] = []
+        for item in payload.get("messages", []) or []:
+            if not isinstance(item, dict) or not item.get("role"):
+                continue
+            new_messages.append(
                 Message(
-                    role=m["role"],
-                    content=m.get("content", ""),
-                    tool_calls=m.get("tool_calls"),
-                    tool_call_id=m.get("tool_call_id"),
-                    name=m.get("name"),
+                    role=str(item.get("role")),
+                    content=str(item.get("content") or ""),
+                    tool_calls=item.get("tool_calls"),
+                    tool_call_id=item.get("tool_call_id"),
+                    name=item.get("name"),
+                    images=item.get("images"),
                 )
             )
-        if "plan" in payload and isinstance(payload["plan"], dict) and payload["plan"].get("steps"):
-            self.planner._save(payload["plan"])
+        plan = payload.get("plan")
+        normalized_plan = None
+        if isinstance(plan, dict) and plan.get("steps"):
+            normalized_plan = self.planner._normalise_plan(plan)
+        snapshot = payload.get("budget_snapshot")
+        planner_snapshot = self._snapshot_planner_files()
+        try:
+            if normalized_plan is not None:
+                self.planner._save(normalized_plan)
+            self.planner.restore_budget(snapshot if isinstance(snapshot, dict) else {})
+        except Exception:
+            self._restore_planner_files(planner_snapshot)
+            raise
         try:
             self.planner.reset_observations()
         except Exception:
             pass
+        self._bind_session(target_sid)
+        self._frozen_system_prompt = new_prompt
+        self.conversation.clear()
+        for message in new_messages:
+            self.conversation.add(message)
+        modified = payload.get("modified_files")
+        self._turn_modified_files = (
+            [str(p) for p in modified if str(p).strip()]
+            if isinstance(modified, list)
+            else []
+        )
+        snap = payload.get("last_turn_snapshot_id")
+        self._last_turn_snapshot_id = str(snap) if snap else None
         self.event_bus.emit("checkpoint_loaded", session_id=self.session_id)
+
+    def load_checkpoint(self, checkpoint_path: Path) -> None:
+        path = Path(checkpoint_path)
+        if not path.is_file():
+            raise ValueError(f"Invalid checkpoint: {checkpoint_path}")
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            raise ValueError(f"Invalid checkpoint: {checkpoint_path}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError(f"Invalid checkpoint: {checkpoint_path}")
+        self._apply_checkpoint_payload(payload)
+
+    def _session_exists_in_store(self, session_id: str) -> bool:
+        if not session_id:
+            return False
+        try:
+            meta = self.session_store.get_session_meta(session_id)
+            if isinstance(meta, dict) and meta.get("created_at"):
+                return True
+        except Exception:
+            pass
+        try:
+            return bool(self.session_store.get_session_messages(session_id))
+        except Exception:
+            return False
+
+    def _checkpoint_has_newer_messages(
+        self, payload: Dict[str, Any], checkpoint_session_id: str
+    ) -> bool:
+        cp_pairs: List[tuple] = []
+        raw_messages = payload.get("messages")
+        if isinstance(raw_messages, list):
+            for item in raw_messages:
+                if isinstance(item, dict):
+                    cp_pairs.append(
+                        (str(item.get("role") or ""), str(item.get("content") or ""))
+                    )
+        try:
+            stored = self.session_store.get_session_messages(checkpoint_session_id)
+        except Exception:
+            stored = []
+        pos = 0
+        for row in stored or []:
+            if not isinstance(row, dict):
+                continue
+            pair = (str(row.get("role") or ""), str(row.get("content") or ""))
+            matched = False
+            while pos < len(cp_pairs):
+                candidate = cp_pairs[pos]
+                pos += 1
+                if candidate == pair:
+                    matched = True
+                    break
+            if not matched:
+                return True
+        if self.session_id == checkpoint_session_id:
+            pos = 0
+            for message in self.conversation.get_messages():
+                pair = (str(message.role or ""), str(message.content or ""))
+                matched = False
+                while pos < len(cp_pairs):
+                    candidate = cp_pairs[pos]
+                    pos += 1
+                    if candidate == pair:
+                        matched = True
+                        break
+                if not matched:
+                    return True
+        return False
+
+    def _create_resume_fork(
+        self, source_session_id: str, payload: Dict[str, Any]
+    ) -> str:
+        meta: Dict[str, Any] = {}
+        try:
+            meta = self.session_store.get_session_meta(source_session_id) or {}
+        except Exception:
+            meta = {}
+        goal = str(payload.get("goal") or "").strip()
+        base_title = str(meta.get("title") or goal or "Task").strip()
+        title = f"{base_title} (Resumed)" if base_title else "Resumed task"
+        new_sid = self.session_store.new_session(title=title)
+        project = str(meta.get("project_name") or "").strip()
+        if project:
+            try:
+                self.session_store.update_session_meta(new_sid, project_name=project)
+            except Exception:
+                pass
+        for item in payload.get("messages") or []:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip()
+            content = str(item.get("content") or "")
+            if not role or not content.strip():
+                continue
+            try:
+                self.session_store.log_message(new_sid, Message(role=role, content=content))
+            except Exception:
+                continue
+        return new_sid
+
+    def resumable_tasks(self) -> List[Dict[str, Any]]:
+        return self.checkpoint_store.list_resumable()
+
+    def restore_checkpoint_for_resume(
+        self, resume_session_id: str = "", fork: bool = False
+    ) -> Dict[str, Any]:
+        requested = str(resume_session_id or "").strip()
+        checkpoint_session_id = ""
+        payload: Optional[Dict[str, Any]] = None
+        if requested:
+            checkpoint_session_id = requested
+            candidate = self.checkpoint_store.load_latest(requested)
+            if isinstance(candidate, dict):
+                payload = candidate
+        else:
+            current_sid = str(self.session_id or "").strip()
+            if current_sid:
+                candidate = self.checkpoint_store.load_latest(current_sid)
+                if isinstance(candidate, dict):
+                    payload = candidate
+                    checkpoint_session_id = current_sid
+            if payload is None:
+                candidate = self.checkpoint_store.load_latest()
+                if isinstance(candidate, dict):
+                    payload = candidate
+                    checkpoint_session_id = str(candidate.get("session_id") or "").strip()
+
+        def _failure(message: str) -> Dict[str, Any]:
+            return {
+                "ok": False,
+                "session_id": self.session_id,
+                "forked": False,
+                "checkpoint_session_id": checkpoint_session_id,
+                "remaining_steps": 0,
+                "error": message,
+            }
+
+        if not isinstance(payload, dict):
+            return _failure("No checkpoint found for this session.")
+        stored_sid = str(payload.get("session_id") or checkpoint_session_id or "").strip()
+        if not stored_sid:
+            return _failure("Checkpoint is missing its session id.")
+        if requested and stored_sid != requested:
+            return _failure("Checkpoint does not belong to this session.")
+        workspace_key = payload.get("workspace_key")
+        if workspace_key and str(workspace_key) != self._workspace_key():
+            return _failure("Checkpoint belongs to another workspace.")
+        if (
+            "messages" in payload
+            and payload.get("messages") is not None
+            and not isinstance(payload.get("messages"), list)
+        ):
+            return _failure("Checkpoint payload is invalid.")
+        if payload.get("plan") is not None and not isinstance(payload.get("plan"), dict):
+            return _failure("Checkpoint payload is invalid.")
+        if not self._session_exists_in_store(stored_sid):
+            return _failure("Session is not available to this agent.")
+        checkpoint_session_id = stored_sid
+        should_fork = bool(fork) or self._checkpoint_has_newer_messages(payload, stored_sid)
+        forked = False
+        fork_sid = ""
+        try:
+            if should_fork:
+                fork_sid = self._create_resume_fork(stored_sid, payload)
+                self._apply_checkpoint_payload(payload, session_id=fork_sid)
+                forked = True
+            else:
+                self._apply_checkpoint_payload(payload, session_id=stored_sid)
+        except Exception as exc:
+            if fork_sid:
+                try:
+                    self.session_store.delete_session(fork_sid)
+                except Exception:
+                    pass
+            return _failure(f"Failed to restore checkpoint: {exc}")
+        self._active_turn_t0 = time.perf_counter()
+        try:
+            summary = self.planner.get_plan_summary()
+            remaining = sum(
+                1
+                for step in (summary.get("steps") or [])
+                if isinstance(step, dict)
+                and step.get("status") in ("pending", "in_progress")
+            )
+        except Exception:
+            remaining = 0
+        self.event_bus.emit(
+            "checkpoint_resumed",
+            session_id=self.session_id,
+            forked=forked,
+            checkpoint_session_id=stored_sid,
+            remaining_steps=remaining,
+        )
+        return {
+            "ok": True,
+            "session_id": self.session_id,
+            "forked": forked,
+            "checkpoint_session_id": stored_sid,
+            "remaining_steps": remaining,
+        }
+
+    @staticmethod
+    def _checkpoint_plan_signature(plan: Dict[str, Any]) -> str:
+        if not isinstance(plan, dict):
+            return ""
+        steps = []
+        raw_steps = plan.get("steps")
+        if isinstance(raw_steps, list):
+            for step in raw_steps:
+                if not isinstance(step, dict):
+                    continue
+                steps.append({
+                    "step_id": step.get("step_id"),
+                    "title": step.get("title"),
+                    "status": step.get("status"),
+                    "notes": step.get("notes"),
+                    "depends_on": step.get("depends_on"),
+                    "attempts": step.get("attempts"),
+                    "last_error": step.get("last_error"),
+                })
+        metrics = plan.get("metrics") if isinstance(plan.get("metrics"), dict) else {}
+        budget = plan.get("budget") if isinstance(plan.get("budget"), dict) else {}
+        data = {
+            "goal": str(plan.get("goal") or ""),
+            "status": str(plan.get("status") or ""),
+            "phase": str(plan.get("phase") or ""),
+            "revision": int(plan.get("revision") or 1),
+            "steps": steps,
+            "metrics": {
+                "tool_calls": int(metrics.get("tool_calls") or 0),
+                "cost_usd": round(float(metrics.get("cost_usd") or 0.0), 6),
+                "elapsed_seconds": round(float(metrics.get("elapsed_seconds") or 0.0), 4),
+            },
+            "budget": {
+                "max_seconds": budget.get("max_seconds"),
+                "max_tool_calls": budget.get("max_tool_calls"),
+                "max_cost_usd": budget.get("max_cost_usd"),
+            },
+        }
+        return json.dumps(data, ensure_ascii=False, sort_keys=True, default=str)
+
+    def _maybe_save_checkpoint_on_finalize(self) -> None:
+        if self._is_subagent or not getattr(self.config, "auto_checkpoint", True):
+            return
+        try:
+            plan = self.planner.get_plan()
+            if not isinstance(plan, dict):
+                plan = {}
+            existing = self.checkpoint_store.load_latest(self.session_id)
+            if isinstance(existing, dict):
+                existing_plan = existing.get("plan")
+                if not isinstance(existing_plan, dict):
+                    existing_plan = {}
+                same_plan = (
+                    self._checkpoint_plan_signature(existing_plan)
+                    == self._checkpoint_plan_signature(plan)
+                )
+                current_turn = self._current_turn_id()
+                same_turn = bool(
+                    current_turn
+                    and str(existing.get("turn_id") or "") == current_turn
+                )
+                if same_plan and not same_turn:
+                    return
+            self.save_checkpoint(name="latest")
+        except Exception:
+            pass
 
     def resume_latest_checkpoint(self) -> bool:
         """Restores the most recent auto-saved checkpoint if available."""
-        latest = self.config.data_dir / "checkpoints" / "latest.json"
-        if not latest.is_file():
-            return False
-        self.load_checkpoint(latest)
-        return True
+        result = self.restore_checkpoint_for_resume("")
+        return bool(result.get("ok"))
 
-    def resume_task(self, instruction: str = "أكمل المهمة من حيث توقفت.") -> str:
+    def resume_task(
+        self,
+        instruction: str = "أكمل المهمة من حيث توقفت.",
+        session_id: str = "",
+        fork: bool = False,
+    ) -> str:
         """Resumes the latest checkpointed task and continues execution."""
-        if not self.resume_latest_checkpoint():
-            return "لا توجد نقطة حفظ سابقة لاستئنافها."
+        result = self.restore_checkpoint_for_resume(session_id, fork=fork)
+        if not result.get("ok"):
+            if not session_id:
+                return "لا توجد نقطة حفظ سابقة لاستئنافها."
+            return f"تعذر استئناف المهمة: {result.get('error', '')}"
         return self.run(instruction)
 
     def _route_model(
@@ -1684,6 +2310,94 @@ class GeneralAIAgent:
             "warnings": [w for r in reports for w in (r.get("warnings") or [])],
         }
 
+    def _run_forced_self_review(
+        self,
+        user_input: str,
+        draft_text: str,
+        *,
+        round_number: int,
+        can_continue: bool = True,
+    ) -> Dict[str, Any]:
+        """Runs deterministic checks plus critic reflection for an autonomous turn."""
+        self.event_bus.emit("self_review_started", round=round_number)
+        try:
+            req_verify = self.critic.verify_requirements(user_input, draft_text)
+        except Exception as exc:
+            req_verify = {
+                "passed": False,
+                "missing_files": [],
+                "placeholders": [],
+                "issues": [f"verify_requirements: {type(exc).__name__}: {str(exc)[:160]}"],
+            }
+        try:
+            file_issues = (
+                self.verify_turn_modified_files()
+                if getattr(self, "_turn_modified_files", None)
+                else []
+            )
+        except Exception as exc:
+            file_issues = [
+                f"verify_turn_modified_files: {type(exc).__name__}: {str(exc)[:160]}"
+            ]
+        verify_result: Dict[str, Any] = {
+            "passed": bool(req_verify.get("passed", True)) and not file_issues,
+            "requirements": req_verify,
+            "issues": list(req_verify.get("issues") or []) + list(file_issues),
+            "modified_files": list(dict.fromkeys(getattr(self, "_turn_modified_files", []) or [])),
+        }
+        try:
+            reflection = self.critic.reflect_on_response(
+                llm=self.llm,
+                user_input=user_input,
+                draft_response=draft_text,
+                tool_registry_empty=ToolRegistry(),
+                recent_messages=self.conversation.get_messages(),
+                verify_result=verify_result,
+                strict=True,
+            )
+            if not isinstance(reflection, dict):
+                raise ValueError("invalid self-review result")
+            action = str(reflection.get("action", "accept") or "accept").strip().lower()
+            if action not in ("accept", "revise", "continue_tools"):
+                action = "accept"
+            if action == "continue_tools" and not can_continue:
+                action = "accept"
+            result = {
+                "passed": bool(reflection.get("passed", False)),
+                "action": action,
+                "critique": str(reflection.get("critique", "") or ""),
+                "improved_response": str(reflection.get("improved_response", "") or ""),
+                "next_instruction": str(reflection.get("next_instruction", "") or ""),
+            }
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:160]}"
+            self.event_bus.emit(
+                "self_review_completed",
+                round=round_number,
+                passed=False,
+                verified=bool(verify_result.get("passed", True)),
+                action="accept",
+                critique="",
+                error=error,
+            )
+            return {
+                "passed": False,
+                "action": "accept",
+                "critique": "",
+                "improved_response": "",
+                "next_instruction": "",
+                "error": error,
+            }
+        self.event_bus.emit(
+            "self_review_completed",
+            round=round_number,
+            passed=result["passed"],
+            verified=bool(verify_result.get("passed", True)),
+            action=result["action"],
+            critique=result["critique"][:200],
+        )
+        return result
+
     def _finalize_reply(self, raw_content: str) -> str:
         check_cancelled()
         ui = getattr(self, "_turn_ui", None)
@@ -1745,6 +2459,7 @@ class GeneralAIAgent:
         self._update_session_title(final_text)
         self.event_bus.emit("turn_completed", length=len(final_text), reply=final_text)
         self._distill_turn_memory(final_text)
+        self._maybe_save_checkpoint_on_finalize()
         return final_text
 
     def _update_session_title(self, final_text: str) -> None:
@@ -2011,6 +2726,27 @@ class GeneralAIAgent:
             except Exception:
                 elapsed_ms = 0.0
             self.telemetry.record_tool(tc.name, is_error=is_err, elapsed_ms=elapsed_ms, error=error_text)
+            if not is_err and tc.name in ("plan_create", "plan_update_step", "plan_replan", "plan_set_budget"):
+                try:
+                    summary = self.planner.get_plan_summary()
+                    if summary:
+                        steps_payload = summary.get("steps", []) or []
+                        remaining = sum(
+                            1 for s in steps_payload
+                            if s.get("status") in ("pending", "in_progress")
+                        )
+                        event_type = "plan_replanned" if tc.name == "plan_replan" else "plan_updated"
+                        self.event_bus.emit(
+                            event_type,
+                            goal=summary.get("goal", ""),
+                            status=summary.get("status", ""),
+                            revision=summary.get("revision", 1),
+                            step_count=len(steps_payload),
+                            remaining=remaining,
+                            steps=steps_payload,
+                        )
+                except Exception:
+                    pass
             if not is_err and tc.name in ("write_workspace_file", "write_file", "edit_file") and isinstance(tc.arguments, dict):
                 fpath = tc.arguments.get("path") or tc.arguments.get("filename")
                 if fpath and hasattr(self, "_turn_modified_files"):
@@ -2065,6 +2801,11 @@ class GeneralAIAgent:
                     if isinstance(result_data, dict):
                         err_text = str(result_data.get("error") or result_data.get("message") or "")
                     signature = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+                    try:
+                        before_summary = self.planner.get_plan_summary() or {}
+                        before_revision = int(before_summary.get("revision") or 1)
+                    except Exception:
+                        before_revision = None
                     observation = self.planner.observe_action(
                         signature,
                         state == "completed",
@@ -2079,6 +2820,27 @@ class GeneralAIAgent:
                             auto_replanned=bool(observation.get("auto_replanned")),
                             directive=str(observation["directive"])[:300],
                         )
+                        try:
+                            after_summary = self.planner.get_plan_summary() or {}
+                            after_steps = after_summary.get("steps", []) or []
+                            after_revision = int(after_summary.get("revision") or 1)
+                            recovery_payload = {
+                                "goal": after_summary.get("goal", ""),
+                                "status": after_summary.get("status", ""),
+                                "revision": after_revision,
+                                "step_count": len(after_steps),
+                                "remaining": sum(
+                                    1 for s in after_steps
+                                    if s.get("status") in ("pending", "in_progress")
+                                ),
+                                "steps": after_steps,
+                            }
+                            if before_revision is not None and after_revision != before_revision:
+                                self.event_bus.emit("plan_replanned", **recovery_payload)
+                            else:
+                                self.event_bus.emit("plan_updated", **recovery_payload)
+                        except Exception:
+                            pass
                 except Exception:
                     pass
             if vision_images:
@@ -2227,6 +2989,7 @@ class GeneralAIAgent:
         stream: bool = False,
         on_token: Optional[Callable[[str], None]] = None,
         limit_note: str = "",
+        self_review: Optional[Callable[[str], Optional[str]]] = None,
     ) -> str:
         """Attempts one tool-free synthesis turn when max_iterations or a task budget is reached."""
         note = f" {limit_note.strip()}." if (limit_note or "").strip() else ""
@@ -2248,6 +3011,10 @@ class GeneralAIAgent:
                     messages=msgs, system_prompt=self._frozen_system_prompt, tools=empty_tools
                 )
             if resp.content and resp.content.strip():
+                if self_review is not None:
+                    reviewed = self_review(resp.content)
+                    if isinstance(reviewed, str) and reviewed:
+                        return self._finalize_reply(reviewed)
                 return self._finalize_reply(resp.content)
         except Exception:
             pass
@@ -2284,6 +3051,72 @@ class GeneralAIAgent:
             for sig, payload in pool.map(_read_one, valid_paths):
                 self._turn_tool_memo[sig] = payload
         self.event_bus.emit("predictive_prefetch", count=len(valid_paths))
+
+    def _bootstrap_auto_plan(
+        self,
+        user_input: str,
+        intent_info: Dict[str, Any],
+        *,
+        allow_llm: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """Creates (or reuses) a structured plan for a complex user request."""
+        try:
+            if self.planner.has_incomplete_plan():
+                existing = self.planner.get_plan()
+                if existing.get("steps"):
+                    return existing
+        except Exception:
+            pass
+        min_steps = max(1, int(getattr(self.config, "auto_plan_min_steps", 3) or 3))
+        steps: List[Any] = []
+        try:
+            if allow_llm:
+                prompt = (
+                    "[auto_plan]\n"
+                    "أنشئ خطة تنفيذ موجزة للمهمة التالية. أعد JSON صالحاً فقط بالصيغة "
+                    '{"steps": ["خطوة", ...]} مع 3 إلى 7 خطوات عملية وملموسة بالترتيب، '
+                    "ويمكن استخدام كائنات {\"title\": \"...\", \"depends_on\": [..]} عند الحاجة. "
+                    "لا تنفذ المهمة ولا تستدعِ أدوات.\n"
+                    f"المهمة: {user_input}"
+                )
+                response = self._generate_with_fallback(
+                    prompt,
+                    context_messages=[Message(role="user", content=user_input)],
+                    tool_registry=ToolRegistry(),
+                )
+                steps = _parse_auto_plan_steps(getattr(response, "content", "") or "")
+        except Exception:
+            steps = []
+        if len(steps) < min_steps:
+            steps = _fallback_plan_steps(intent_info, user_input)
+        budget_kwargs = {
+            "budget_seconds": getattr(self.config, "task_budget_seconds", None),
+            "max_tool_calls": getattr(self.config, "max_task_tool_calls", None),
+            "max_cost_usd": getattr(self.config, "max_task_cost_usd", None),
+        }
+        created: Optional[Dict[str, Any]] = None
+        try:
+            created = self.planner.create_plan(user_input, steps, **budget_kwargs)
+        except Exception:
+            created = None
+        if not created or created.get("error"):
+            try:
+                created = self.planner.create_plan(
+                    user_input, _fallback_plan_steps(intent_info, user_input), **budget_kwargs
+                )
+            except Exception:
+                created = None
+        if not created or created.get("error"):
+            return None
+        plan_steps = created.get("steps", []) or []
+        self.event_bus.emit(
+            "plan_created",
+            goal=created.get("goal", ""),
+            steps=plan_steps,
+            step_count=len(plan_steps),
+            plan=created,
+        )
+        return created
 
     def _run_loop(
         self,
@@ -2338,11 +3171,52 @@ class GeneralAIAgent:
             else:
                 self.config.model = self._base_model
 
+        auto_plan_created = False
+        plan_eligible_turn = (
+            not self._is_subagent
+            and slash_mode != "fast"
+            and not _is_fast_conversational_query(user_input)
+        )
+        turn_had_active_plan = False
+        if plan_eligible_turn:
+            try:
+                turn_had_active_plan = self.planner.has_incomplete_plan()
+            except Exception:
+                turn_had_active_plan = False
+        if (
+            plan_eligible_turn
+            and bool(getattr(self.config, "auto_plan_enabled", True))
+            and should_auto_plan(user_input, intent_info)
+        ):
+            allow_plan_llm = getattr(self.config, "provider", "") != "mock"
+            bootstrapped = self._bootstrap_auto_plan(
+                user_input, intent_info, allow_llm=allow_plan_llm
+            )
+            if bootstrapped and not bootstrapped.get("error") and not turn_had_active_plan:
+                auto_plan_created = True
+
         user_msg = Message(role="user", content=user_input)
         self._active_user_input = user_input
         turn_system_prompt = self._build_turn_system_prompt(user_input)
+        if auto_plan_created:
+            turn_system_prompt += (
+                "\n[Autonomy] تم إنشاء خطة تنفيذ تلقائية لهذه المهمة. "
+                "اتبع خطوات الخطة بالترتيب ونفّذها بالأدوات، وحدّث حالة كل خطوة عبر "
+                "plan_update_step فور إنجازها، ولا تعد تنفيذ خطوة مكتملة. "
+                "عند الفشل المتكرر استخدم plan_replan ثم تابع من الخطوة الحالية."
+            )
         self.conversation.add(user_msg)
         self.session_store.log_message(self.session_id, user_msg)
+        if (
+            auto_plan_created
+            and getattr(self.config, "auto_checkpoint", True)
+            and not self._is_subagent
+        ):
+            try:
+                self._turn_modified_files = []
+                self.save_checkpoint(name="latest")
+            except Exception:
+                pass
 
         msgs = self.conversation.get_messages()
         total_chars = sum(len(m.content or "") for m in msgs)
@@ -2355,6 +3229,8 @@ class GeneralAIAgent:
         self._turn_tool_memo: Dict[str, str] = {}
         calls_used = 0
         reflection_rounds = 0
+        self_review_rounds = 0
+        standard_reflection_iteration = -1
         verify_retries = 0
         action_nudge_retries = 0
         consecutive_tool_errors = 0
@@ -2381,6 +3257,7 @@ class GeneralAIAgent:
         budget_calls_seen = 0
         budget_cost_seen = 0.0
         plan_gate_retries = 0
+        plan_gate_candidates: List[str] = []
         self.event_bus.emit("turn_started", user_input=user_input[:200], stream=stream, model=self.config.model)
         if intent_info.get("intent") in ("code_and_files", "research_and_media", "action_followup"):
             intro = self._generate_execution_intro(effective_task_for_tools)
@@ -2394,6 +3271,71 @@ class GeneralAIAgent:
             "tool_schema_scoped", count=len(self._active_tool_schemas.list_tools()),
             names=[t.name for t in self._active_tool_schemas.list_tools()],
         )
+
+        def _self_review_due() -> bool:
+            """Autonomous turns with work (active/auto plan or deep mode) need review."""
+            if self._is_subagent or slash_mode == "fast":
+                return False
+            if _is_fast_conversational_query(user_input):
+                return False
+            try:
+                plan_active = bool(self.planner.has_incomplete_plan())
+            except Exception:
+                plan_active = False
+            autonomous = bool(
+                auto_plan_created or turn_had_active_plan or plan_active or slash_mode == "deep"
+            )
+            if not autonomous:
+                return False
+            has_work = bool(
+                calls_used > 0
+                or self._turn_modified_files
+                or plan_active
+                or turn_had_active_plan
+                or auto_plan_created
+            )
+            return has_work
+
+        def _apply_self_review(draft_text: str, *, allow_continue: bool = True):
+            """Returns (final_text_or_None, should_continue_loop)."""
+            nonlocal self_review_rounds
+            if not _self_review_due():
+                return None, False
+            if standard_reflection_iteration == iteration:
+                return None, False
+            try:
+                max_rounds = max(0, int(getattr(self.config, "auto_review_rounds", 1) or 0))
+            except (TypeError, ValueError):
+                max_rounds = 1
+            if max_rounds <= 0 or self_review_rounds >= max_rounds:
+                return None, False
+            has_budget = (self.config.max_iterations is None) or (
+                iteration < self.config.max_iterations - 1
+            )
+            can_continue = bool(allow_continue and has_budget)
+            self_review_rounds += 1
+            review = self._run_forced_self_review(
+                user_input,
+                draft_text,
+                round_number=self_review_rounds,
+                can_continue=can_continue,
+            )
+            action = review.get("action", "accept")
+            if action == "continue_tools" and can_continue:
+                self.conversation.add(Message(role="assistant", content=draft_text))
+                critique_note = review.get("critique") or "المسودة تحتاج إلى تحقق أو خطوات إضافية."
+                next_inst = review.get("next_instruction") or "استخدم الأدوات المتاحة لإكمال النقص والتحقق من النتيجة."
+                self.conversation.add(
+                    Message(
+                        role="user",
+                        content=f"[مراجعة ذاتية / Self-Review]: {critique_note}\nالتوجيه: {next_inst}",
+                    )
+                )
+                return None, True
+            if action == "revise" and review.get("improved_response"):
+                return review["improved_response"], False
+            return None, False
+
         iteration = 0
         while self.config.max_iterations is None or iteration < self.config.max_iterations:
             check_cancelled()
@@ -2439,6 +3381,7 @@ class GeneralAIAgent:
                     continue
                 if reflection_enabled and reflection_rounds < self.config.max_reflection_rounds:
                     reflection_rounds += 1
+                    standard_reflection_iteration = iteration
                     self.event_bus.emit("reflection_started", round=reflection_rounds)
                     if self.model_router is not None:
                         self._route_model(user_input, phase="reflect", iteration=iteration)
@@ -2507,7 +3450,7 @@ class GeneralAIAgent:
                 except Exception:
                     plan_summary = {}
                 if (
-                    plan_gate_retries < 1
+                    not self._is_subagent
                     and plan_summary
                     and plan_summary.get("status") == "active"
                     and (self.config.max_iterations is None or iteration < self.config.max_iterations - 1)
@@ -2517,21 +3460,69 @@ class GeneralAIAgent:
                         if s.get("status") in ("pending", "in_progress")
                     ]
                     if incomplete:
-                        plan_gate_retries += 1
-                        current = plan_summary.get("current_step") or incomplete[0]
-                        self.event_bus.emit("plan_gate_nudge", remaining=len(incomplete))
-                        self.conversation.add(Message(role="assistant", content=response.content or ""))
-                        self.conversation.add(Message(
-                            role="user",
-                            content=(
-                                "[Plan Gate] ما زالت خطة المهمة نشطة وفيها خطوات غير مكتملة. "
-                                f"أكمل الخطوة الحالية #{current.get('step_id')} ({current.get('title')}) باستخدام الأدوات، "
-                                "وحدّث حالة كل خطوة عبر plan_update_step. إن تعذّر الإكمال فسجّل السبب عبر "
-                                "plan_update_step(status='failed') أو أعد التخطيط عبر plan_replan ثم قدّم النتيجة بصدق."
-                            ),
-                        ))
-                        iteration += 1
-                        continue
+                        if (response.content or "").strip():
+                            plan_gate_candidates.append((response.content or "").strip())
+                        raw_gate_retries = getattr(self.config, "plan_gate_max_retries", 3)
+                        try:
+                            max_gate_retries = max(
+                                0, int(3 if raw_gate_retries is None else raw_gate_retries)
+                            )
+                        except (TypeError, ValueError):
+                            max_gate_retries = 3
+                        if plan_gate_retries < max_gate_retries:
+                            plan_gate_retries += 1
+                            current = plan_summary.get("current_step") or incomplete[0]
+                            self.event_bus.emit("plan_gate_nudge", remaining=len(incomplete))
+                            self.conversation.add(Message(role="assistant", content=response.content or ""))
+                            self.conversation.add(Message(
+                                role="user",
+                                content=(
+                                    "[Plan Gate] ما زالت خطة المهمة نشطة وفيها خطوات غير مكتملة. "
+                                    f"أكمل الخطوة الحالية #{current.get('step_id')} ({current.get('title')}) باستخدام الأدوات، "
+                                    "وحدّث حالة كل خطوة عبر plan_update_step. إن تعذّر الإكمال فسجّل السبب عبر "
+                                    "plan_update_step(status='failed') أو أعد التخطيط عبر plan_replan ثم قدّم النتيجة بصدق."
+                                ),
+                            ))
+                            iteration += 1
+                            continue
+                        steps_payload = [
+                            {
+                                "step_id": s.get("step_id"),
+                                "title": s.get("title", ""),
+                                "status": s.get("status", "pending"),
+                            }
+                            for s in incomplete
+                        ]
+                        self.event_bus.emit(
+                            "plan_incomplete",
+                            remaining=len(incomplete),
+                            steps=steps_payload,
+                        )
+                        partial_candidates = [c for c in plan_gate_candidates if c.strip()]
+                        partial_text = max(partial_candidates, key=len) if partial_candidates else ""
+                        remaining_titles = "، ".join(
+                            f"#{s.get('step_id')} {s.get('title')}" for s in incomplete[:5]
+                        )
+                        note = (
+                            f"\n\n[الخطة غير مكتملة] ما زالت {len(incomplete)} خطوة غير مكتملة: "
+                            f"{remaining_titles}. حُفظت الخطة ويمكن استئناف المهمة لاحقاً."
+                        )
+                        if not partial_text:
+                            partial_text = "لم تكتمل المهمة بالكامل بعد."
+                        final_partial = partial_text + note
+                        review_text, keep_going = _apply_self_review(final_partial)
+                        if keep_going:
+                            iteration += 1
+                            continue
+                        if review_text is not None:
+                            return self._finalize_reply(review_text)
+                        return self._finalize_reply(final_partial)
+                review_text, keep_going = _apply_self_review(response.content or "")
+                if keep_going:
+                    iteration += 1
+                    continue
+                if review_text is not None:
+                    return self._finalize_reply(review_text)
                 return self._finalize_reply(response.content)
             if not self._turn_ui["intro"] and not (response.content or "").strip():
                 # Even a short question can require execution (for example,
@@ -2558,8 +3549,6 @@ class GeneralAIAgent:
                     consecutive_tool_errors = 0
             else:
                 consecutive_tool_errors = 0
-            if self.config.auto_checkpoint and not self._is_subagent:
-                self.save_checkpoint(name="latest")
             now_elapsed = max(0.0, time.perf_counter() - self._active_turn_t0)
             turn_cost = max(0.0, float(getattr(self.telemetry, "estimated_cost_usd", 0.0) or 0.0) - budget_turn_cost_base)
             try:
@@ -2574,6 +3563,11 @@ class GeneralAIAgent:
             budget_elapsed_seen = now_elapsed
             budget_calls_seen = calls_used
             budget_cost_seen = turn_cost
+            if self.config.auto_checkpoint and not self._is_subagent:
+                try:
+                    self.save_checkpoint(name="latest")
+                except Exception:
+                    pass
             if budget_state.get("exceeded"):
                 reasons = list(budget_state.get("reasons") or [])
                 self.event_bus.emit(
@@ -2590,10 +3584,15 @@ class GeneralAIAgent:
                     stream=stream,
                     on_token=on_token,
                     limit_note="تم استنفاد ميزانية المهمة (" + "؛ ".join(reasons) + ")",
+                    self_review=lambda text: _apply_self_review(text, allow_continue=False)[0],
                 )
             iteration += 1
 
-        return self._synthesize_on_limit(stream=stream, on_token=on_token)
+        return self._synthesize_on_limit(
+            stream=stream,
+            on_token=on_token,
+            self_review=lambda text: _apply_self_review(text, allow_continue=False)[0],
+        )
 
     def create_turn_control(self, request_id: str = "") -> TurnControl:
         control = TurnControl(request_id or uuid.uuid4().hex)
@@ -2750,6 +3749,7 @@ class GeneralAIAgent:
         return replace(
             self.policy,
             confirmation_handler=None,
+            auto_approve_dangerous=False,
             require_confirmation=not bool(job.get("skip_confirmations")),
         )
 
@@ -2861,7 +3861,8 @@ class GeneralAIAgent:
 
     def reset_conversation(self) -> None:
         self.conversation.clear()
-        self.session_id = self.session_store.new_session(title="interactive")
+        new_sid = self.session_store.new_session(title="interactive")
+        self._bind_session(new_sid)
         self._frozen_system_prompt = self._assemble_system_prompt()
 
 

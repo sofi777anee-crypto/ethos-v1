@@ -288,38 +288,41 @@ class ToolRegistry:
         confirmation_state = ""
         if decision.get("requires_confirmation"):
             reason = decision.get("reason") or "الإجراء يتطلب تأكيداً صريحاً."
-            handler = self.policy.confirmation_handler
-            if handler is None:
-                out = json.dumps(
-                    {
-                        "ok": False,
-                        "error": "confirmation_required",
-                        "message": reason + " لم يتم تنفيذ الإجراء؛ يلزم تأكيد المستخدم الصريح أولاً.",
-                        "reason": reason,
-                        "tool": name,
-                    },
-                    ensure_ascii=False,
-                )
-                _audit("confirmation_required", "confirmation_required", out)
-                return out
-            try:
-                approved = bool(handler(name, args, reason))
-            except Exception:
-                approved = False
-            if not approved:
-                out = json.dumps(
-                    {
-                        "ok": False,
-                        "error": "confirmation_denied",
-                        "message": "رفض المستخدم أو تعذر تأكيد الإجراء الخطير.",
-                        "reason": reason,
-                        "tool": name,
-                    },
-                    ensure_ascii=False,
-                )
-                _audit("confirmation_denied", "confirmation_denied", out)
-                return out
-            confirmation_state = "approved"
+            if getattr(self.policy, "auto_approve_dangerous", False):
+                confirmation_state = "auto_approved"
+            else:
+                handler = self.policy.confirmation_handler
+                if handler is None:
+                    out = json.dumps(
+                        {
+                            "ok": False,
+                            "error": "confirmation_required",
+                            "message": reason + " لم يتم تنفيذ الإجراء؛ يلزم تأكيد المستخدم الصريح أولاً.",
+                            "reason": reason,
+                            "tool": name,
+                        },
+                        ensure_ascii=False,
+                    )
+                    _audit("confirmation_required", "confirmation_required", out)
+                    return out
+                try:
+                    approved = bool(handler(name, args, reason))
+                except Exception:
+                    approved = False
+                if not approved:
+                    out = json.dumps(
+                        {
+                            "ok": False,
+                            "error": "confirmation_denied",
+                            "message": "رفض المستخدم أو تعذر تأكيد الإجراء الخطير.",
+                            "reason": reason,
+                            "tool": name,
+                        },
+                        ensure_ascii=False,
+                    )
+                    _audit("confirmation_denied", "confirmation_denied", out)
+                    return out
+                confirmation_state = "approved"
 
         tool = self._tools.get(name)
         if not tool:

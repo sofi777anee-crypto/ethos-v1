@@ -17,6 +17,8 @@
 | المجال | الحالة | ملاحظة |
 |---|---|---|
 | المحادثة SSE، الإلغاء، التاريخ، الجلسات | REAL | `/api/chat/stream`, `/api/chat/cancel`, `/api/sessions/*`, `/api/history` |
+| التحكم الذاتي في المحادثة (المرحلة 1) | REAL | تخطيط تلقائي داخلي للمهام المعقدة، إكمال/إعادة تخطيط، مراجعة ذاتية قبل التسليم، نقاط حفظ لكل مهمة واستئناف آمن (فرع عند وجود رسائل أحدث، مع حفظ عدّاد الأدوات/التكلفة)؛ `/api/sessions/resume`, `/api/plan`؛ الردود السريعة بلا تخطيط |
+| تنفيذ الأدوات الخطرة في المحادثة التفاعلية | REAL | `/api/chat` و`/api/chat/stream` ينفّذان الأدوات التي تتطلب تأكيداً تلقائياً (`confirmation=auto_approved`) مع بقاء الحظر الصلب؛ cron والوكلاء الفرعيون لا يوافقون على أنفسهم؛ `/api/chat/confirm` باقٍ للتوافق |
 | الحسابات (تسجيل/دخول/خروج/حذف) | REAL | PBKDF2 + جلسات HttpOnly + API keys (`accounts.py`) |
 | الذاكرة قصيرة/طويلة المدى، المعرفة، المشاريع | REAL | `memory.py`, `long_term_memory.py`, `project_memory.py` |
 | الملفات والتعديل والتنزيل | REAL | قراءة/كتابة/معاينة/تنزيل مع حصر المسار |
@@ -55,7 +57,8 @@
 | Copy link / WhatsApp / X / LinkedIn | REAL | رابط عام `/?share=<token>` يقرأ `/api/public/share/<token>` (قراءة فقط) |
 | Collaborate / Invite | REMOVED | أزيلت أزرار الدعوة الوهمية؛ `/api/session/collaborators` بقي للتوافق فقط |
 | Workspace drawer (Terminal/Editor/Browser/Plan/Files/Usage/Tools/Traces) | REAL (قراءة) | عرض SSE و`/api/files`, `/api/traces`, `/api/plan`؛ بدون إدخال أوامر |
-| Resume / Continue | REAL | `/api/sessions/resume`, `/api/sessions/continue` |
+| Resume / Continue | REAL | قائمة المهام القابلة للاستئناف (ارتفاع محدود مع تمرير، تاريخ `YYYY-MM-DD`) تُحمّل عبر `GET /api/sessions/resume` ويُستأنف من `/api/chat/stream` مع `resume: true`؛ عند وجود رسائل أحدث يُنشأ فرع؛ `/api/sessions/continue` للمتابعة البشرية |
+| التخطيط التلقائي والمراجعة الذاتية | REAL | تخطيط داخلي وإعادة تخطيط على الخادم دون بطاقة خطة في الواجهة؛ تُعرض حالة بدء/اكتمال/نجاح المراجعة الذاتية فقط |
 
 ### الصفحة الرئيسية (All Tasks)
 
@@ -176,6 +179,7 @@
 | العنصر | الحالة | ملاحظة |
 |---|---|---|
 | Streaming / Stop / Cancel / Queue / Steer | REAL | `/api/chat/stream`, `/api/chat/cancel` |
+| استئناف المهام والمراجعة الذاتية | REAL | قائمة المهام القابلة للاستئناف (ارتفاع محدود مع تمرير، تاريخ `YYYY-MM-DD`) تُحمّل عبر `/api/sessions/resume` ويُستأنف من `/api/chat/stream` مع `resume: true`؛ تُعرض حالة بدء/اكتمال/نتيجة المراجعة الذاتية ضمن `statusText`؛ لا بطاقة خطة ولا نافذة تأكيد أدوات |
 | Suggestion chips | REAL | ترسل نصاً عادياً |
 | Share conversation | REAL | يفتح نظام المشاركة (Intent.ACTION_SEND) لنص المحادثة |
 | Usage & Cost | REAL | `/api/usage` + تقييم |
@@ -277,6 +281,12 @@
 8. ~~Cron: تطبيق خيارات المشروع/الوكيل/sandbox/skip-confirm.~~ (تم)
 9. ~~Account: تحديث البريد/كلمة المرور فعلياً مع تحقق، أو تحويلها لإعدادات بروفايل فقط بتسمية واضحة.~~ (تم)
 10. ~~Admin/Billing: ربط الخطط بحصص الحسابات الحقيقية أو توضيح أنها Portal إداري محلي.~~ (تم)
+
+---
+
+### خارطة الطريق (لم تُنفَّذ بعد)
+- المرحلة 1 (أعلاه) منجزة: تخطيط/إكمال/إعادة تخطيط/مراجعة ذاتية/نقاط حفظ واستئناف/تنفيذ تلقائي للأدوات الخطرة في المحادثة.
+- المراحل 2–4 مؤجلة: تحكم أعمق بالحاسوب/المتصفح، تحسينات ذاكرة/تفريع/وكلاء فرعيين في المحادثة، ومعرض المخرجات/الـ artifacts.
 
 ---
 

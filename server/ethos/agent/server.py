@@ -113,6 +113,7 @@ DESIGN_STUDIO_HTML = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="
 
 """Lightweight HTTP Web UI & OpenAI-compatible API server with multi-tenant auth & rate limiting."""
 
+from dataclasses import replace
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .cloud_sandbox import CloudSandboxManager
@@ -134,6 +135,7 @@ import shutil
 import mimetypes
 import os
 from pathlib import Path
+import select
 import socket
 import threading
 import time
@@ -154,6 +156,108 @@ from .tenant import SlidingWindowRateLimiter, TenantManager
 ETHOS_VERSION = "0.5.8"
 
 
+
+
+_CONFIRMATION_REDACTED_KEYS = (
+    "password", "passwd", "passphrase", "secret", "token", "api_key", "api-key",
+    "apikey", "authorization", "auth", "cookie", "credential", "private_key",
+    "privatekey", "access_key", "access-key", "session", "signature", "bearer",
+    "key",
+)
+_CONFIRMATION_SENSITIVE_CONTAINER_KEYS = frozenset({
+    "header", "headers", "http_headers", "request_headers", "response_headers",
+    "cookies", "credentials",
+})
+_CONFIRMATION_SECRET_VALUE_RE = re.compile(
+    r"(?i)\b(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}"
+)
+
+
+def _redact_confirmation_text(value: Any, max_value: int = 200) -> str:
+    text = "" if value is None else str(value)
+    text = _CONFIRMATION_SECRET_VALUE_RE.sub("[REDACTED]", text)
+    text = redact_secrets(text)
+    if len(text) > max_value:
+        text = text[:max_value] + "…"
+    return text
+
+
+def _sanitize_confirmation_reason(reason: Any, max_value: int = 300) -> str:
+    return _redact_confirmation_text(reason, max_value=max_value)
+
+
+def _summarize_confirmation_value(
+    value: Any,
+    *,
+    depth: int,
+    max_items: int,
+    max_value: int,
+    max_depth: int,
+    state: Dict[str, int],
+    mask_all: bool = False,
+) -> Any:
+    if mask_all:
+        return "[REDACTED]"
+    if depth >= max_depth:
+        return "[TRUNCATED]"
+    state["nodes"] = state.get("nodes", 0) + 1
+    if state["nodes"] > 128:
+        return "[TRUNCATED]"
+    if isinstance(value, dict):
+        summary: Dict[str, Any] = {}
+        for index, (raw_key, item) in enumerate(value.items()):
+            if index >= max_items:
+                summary["__truncated__"] = True
+                break
+            key = str(raw_key)[:80]
+            lowered = key.lower()
+            if any(marker in lowered for marker in _CONFIRMATION_REDACTED_KEYS):
+                summary[key] = "[REDACTED]"
+                continue
+            summary[key] = _summarize_confirmation_value(
+                item,
+                depth=depth + 1,
+                max_items=max_items,
+                max_value=max_value,
+                max_depth=max_depth,
+                state=state,
+                mask_all=(
+                    lowered in _CONFIRMATION_SENSITIVE_CONTAINER_KEYS
+                    or lowered.endswith("_headers")
+                ),
+            )
+        return summary
+    if isinstance(value, (list, tuple)):
+        items: list[Any] = []
+        for index, item in enumerate(value):
+            if index >= max_items:
+                items.append("__truncated__")
+                break
+            items.append(_summarize_confirmation_value(
+                item,
+                depth=depth + 1,
+                max_items=max_items,
+                max_value=max_value,
+                max_depth=max_depth,
+                state=state,
+            ))
+        return items
+    return _redact_confirmation_text(value, max_value=max_value)
+
+
+def _summarize_confirmation_arguments(arguments: Any, max_items: int = 12, max_value: int = 200) -> Dict[str, Any]:
+    """Returns a bounded, recursively redacted argument summary safe for SSE clients."""
+    if not isinstance(arguments, dict):
+        return {}
+    summary = _summarize_confirmation_value(
+        arguments,
+        depth=0,
+        max_items=max_items,
+        max_value=max_value,
+        max_depth=4,
+        state={"nodes": 0},
+    )
+    return summary if isinstance(summary, dict) else {}
 
 
 def _safe_err(exc: Exception) -> str:
@@ -448,6 +552,26 @@ def create_http_server(
         # without access to the Ethos session cookie or same-origin APIs.
         "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
     }
+    pending_confirmations: Dict[str, Dict[str, Any]] = {}
+    pending_confirmations_lock = threading.Lock()
+
+    def _prune_expired_confirmations_locked(now: float) -> None:
+        expired_ids = [
+            cid
+            for cid, record in pending_confirmations.items()
+            if float(record.get("expires_at") or 0.0) <= now
+        ]
+        for cid in expired_ids:
+            record = pending_confirmations.pop(cid, None)
+            if isinstance(record, dict):
+                record["approved"] = False
+                record["timed_out"] = True
+                event = record.get("event")
+                if event is not None:
+                    try:
+                        event.set()
+                    except Exception:
+                        pass
 
     def _profile_state_for(agent_obj: GeneralAIAgent, uid: str) -> dict:
         account = None
@@ -1695,6 +1819,16 @@ def create_http_server(
                     sess_list = target_agent.session_store.list_sessions(include_archived=True, query=q)
                 self._send_json(200, {"sessions": sess_list, "current_session_id": target_agent.session_id, "query": q})
                 return
+            if urllib.parse.urlparse(self.path).path == "/api/sessions/resume":
+                with target_lock:
+                    resumable = target_agent.resumable_tasks()
+                    current_sid = target_agent.session_id
+                self._send_json(200, {
+                    "ok": True,
+                    "resumable": resumable,
+                    "current_session_id": current_sid,
+                })
+                return
             if self.path == "/api/session/share":
                 with target_lock:
                     share = target_agent.session_store.get_session_share(target_agent.session_id)
@@ -2048,7 +2182,22 @@ def create_http_server(
             if self.path == "/api/sessions/resume":
                 with target_lock:
                     ok = target_agent.resume_latest_checkpoint()
-                self._send_json(200, {"resumed": ok, "session_id": target_agent.session_id, "plan": target_agent.planner.get_plan()})
+                    sid = target_agent.session_id
+                    plan = target_agent.planner.get_plan()
+                    resumable = target_agent.resumable_tasks()
+                current_entry = next(
+                    (item for item in resumable if str(item.get("session_id") or "") == str(sid or "")),
+                    {},
+                )
+                self._send_json(200, {
+                    "resumed": ok,
+                    "session_id": sid,
+                    "plan": plan,
+                    "resumable": resumable,
+                    "has_plan": bool(isinstance(plan, dict) and plan.get("steps")),
+                    "remaining_steps": int(current_entry.get("remaining_steps") or 0),
+                    "saved_at": current_entry.get("saved_at", ""),
+                })
                 return
             if self.path == "/api/session/meta":
                 with target_lock:
@@ -3681,6 +3830,63 @@ def create_http_server(
                 self._send_json(200, {"status": "uploaded", "name": target_file.name, "size": saved_size})
                 return
 
+            if self.path == "/api/chat/confirm":
+                confirmation_id = str(body.get("confirmation_id") or "").strip()
+                if not confirmation_id or len(confirmation_id) > 128:
+                    self._send_json(400, {"error": "A valid confirmation_id is required"})
+                    return
+                approved_raw = body.get("approved")
+                if not isinstance(approved_raw, bool):
+                    self._send_json(400, {"error": "approved must be a boolean"})
+                    return
+                approved = bool(approved_raw)
+                now = time.time()
+                pending: Optional[Dict[str, Any]] = None
+                error_status = 0
+                error_message = ""
+                with pending_confirmations_lock:
+                    _prune_expired_confirmations_locked(now)
+                    pending = pending_confirmations.get(confirmation_id)
+                    if pending is None:
+                        error_status = 404
+                        error_message = "Confirmation not found or already resolved."
+                    elif (
+                        str(pending.get("tenant_id") or "") != tenant_id
+                        or str(pending.get("user_id") or "") != user_id
+                        or str(pending.get("session_id") or "") != str(target_agent.session_id or "")
+                    ):
+                        error_status = 403
+                        error_message = "Confirmation does not belong to this session."
+                    else:
+                        event = pending.get("event")
+                        if event is None or event.is_set():
+                            error_status = 409
+                            error_message = "Confirmation was already resolved."
+                        else:
+                            pending["approved"] = approved
+                            pending_confirmations.pop(confirmation_id, None)
+                            event.set()
+                if error_status:
+                    self._send_json(error_status, {"error": error_message})
+                    return
+                try:
+                    target_agent.audit_log.append({
+                        "session_id": str(pending.get("session_id") or target_agent.session_id),
+                        "tool": str(pending.get("tool") or ""),
+                        "decision": "confirmation_approved" if approved else "confirmation_denied",
+                        "confirmation_id": confirmation_id,
+                        "confirmation": "approved" if approved else "denied",
+                        "args": pending.get("arguments") if isinstance(pending.get("arguments"), dict) else {},
+                    })
+                except Exception:
+                    pass
+                self._send_json(200, {
+                    "ok": True,
+                    "confirmation_id": confirmation_id,
+                    "approved": approved,
+                })
+                return
+
             if self.path == "/api/chat/cancel":
                 request_id = str(body.get("request_id") or "").strip()
                 if not request_id or len(request_id) > 128:
@@ -3696,7 +3902,20 @@ def create_http_server(
                     return
                 if not self._check_budget(tenant_id, target_agent, target_lock, user_id):
                     return
+                resume_requested = bool(body.get("resume"))
+                resume_session_id = str(body.get("resume_session_id") or "").strip()
+                resumed_result: Optional[Dict[str, Any]] = None
+                if resume_requested:
+                    with target_lock:
+                        resumed_result = target_agent.restore_checkpoint_for_resume(resume_session_id)
+                    if not resumed_result.get("ok"):
+                        err = str(resumed_result.get("error") or "No resumable task found.")
+                        status_code = 404 if "no checkpoint" in err.lower() else 409
+                        self._send_json(status_code, {"error": err})
+                        return
                 prompt = str(body.get("message", "")).strip()
+                if not prompt and resume_requested:
+                    prompt = "أكمل المهمة من حيث توقفت."
                 if not prompt:
                     self._send_json(400, {"error": "message is required"})
                     return
@@ -3741,6 +3960,12 @@ def create_http_server(
                             heartbeat_stop.set()
                             return
 
+                if resumed_result is not None:
+                    try:
+                        send_evt({"resumed": resumed_result})
+                    except OSError:
+                        target_agent.release_turn_control(control)
+                        return
                 try:
                     send_evt({"status": "Sending request to the model...", "request_id": control.request_id})
                 except OSError:
@@ -3754,6 +3979,22 @@ def create_http_server(
                     # this response executes tools, needs revision, or is final.
                     send_evt({"draft_token": tok})
 
+                def _peer_disconnected() -> bool:
+                    try:
+                        sock = self.connection
+                        if sock is None:
+                            return True
+                        readable, _, _ = select.select([sock], [], [], 0)
+                        if not readable:
+                            return False
+                        try:
+                            peeked = sock.recv(1, socket.MSG_PEEK)
+                        except (BlockingIOError, InterruptedError):
+                            return False
+                        return peeked == b""
+                    except (OSError, ValueError):
+                        return True
+
                 try:
                     with cancellable_lock(target_lock, control):
                         prev_call = target_agent.on_tool_call
@@ -3761,6 +4002,8 @@ def create_http_server(
                         prev_note = getattr(target_agent, 'on_progress_note', None)
                         prev_intro_token = getattr(target_agent, 'on_intro_token', None)
                         prev_stream_reset = getattr(target_agent, 'on_stream_reset', None)
+                        prev_policy = target_agent.policy
+                        prev_tools_policy = target_agent.tools.policy
                         execution_backend = target_agent.execution_backend
                         prev_environment_status = getattr(execution_backend, "on_environment_status", None)
                         if hasattr(execution_backend, "on_environment_status"):
@@ -3900,6 +4143,14 @@ def create_http_server(
                             elif et == "tiered_model_selected":
                                 tier = evt.payload.get("tier", "auto")
                                 send_evt({"status": f"Model tier: {tier}"})
+                            elif et == "plan_created" or et == "plan_updated" or et == "plan_replanned":
+                                send_evt({"plan": evt.payload})
+                            elif et == "plan_incomplete":
+                                send_evt({"plan_incomplete": evt.payload})
+                            elif et == "self_review_started":
+                                send_evt({"self_review_started": evt.payload})
+                            elif et == "self_review_completed":
+                                send_evt({"self_review_completed": evt.payload})
                             elif et == "session_title_updated":
                                 send_evt({"session_title": evt.payload.get("title", "")})
 
@@ -3910,9 +4161,14 @@ def create_http_server(
                         target_agent.on_intro_token = lambda tok: send_evt({'intro_token': tok})
                         target_agent.on_stream_reset = lambda: send_evt({'draft_reset': True})
                         before_toks = int(target_agent.telemetry.summary()["total_tokens"])
+                        turn_policy = replace(prev_policy, confirmation_handler=None, auto_approve_dangerous=True)
                         try:
+                            target_agent.policy = turn_policy
+                            target_agent.tools.policy = turn_policy
                             reply = target_agent.run_stream(prompt, on_token=send_tok, cancellation=control)
                         finally:
+                            target_agent.policy = prev_policy
+                            target_agent.tools.policy = prev_tools_policy
                             try:
                                 unsub_status()
                             except Exception:
@@ -3958,7 +4214,20 @@ def create_http_server(
                     return
                 if not self._check_budget(tenant_id, target_agent, target_lock, user_id):
                     return
+                resume_requested = bool(body.get("resume"))
+                resume_session_id = str(body.get("resume_session_id") or "").strip()
+                resumed_result: Optional[Dict[str, Any]] = None
+                if resume_requested:
+                    with target_lock:
+                        resumed_result = target_agent.restore_checkpoint_for_resume(resume_session_id)
+                    if not resumed_result.get("ok"):
+                        err = str(resumed_result.get("error") or "No resumable task found.")
+                        status_code = 404 if "no checkpoint" in err.lower() else 409
+                        self._send_json(status_code, {"error": err})
+                        return
                 prompt = str(body.get("message", "")).strip()
+                if not prompt and resume_requested:
+                    prompt = "أكمل المهمة من حيث توقفت."
                 if not prompt:
                     self._send_json(400, {"error": "message is required"})
                     return
@@ -3967,13 +4236,34 @@ def create_http_server(
                 prompt = apply_voice_dictionary(prompt, voice_terms)
                 with target_lock:
                     before_toks = int(target_agent.telemetry.summary()["total_tokens"])
-                    reply = target_agent.run(prompt)
+                    prev_policy = target_agent.policy
+                    prev_tools_policy = target_agent.tools.policy
+                    turn_policy = replace(
+                        prev_policy,
+                        confirmation_handler=None,
+                        auto_approve_dangerous=True,
+                    )
+                    try:
+                        target_agent.policy = turn_policy
+                        target_agent.tools.policy = turn_policy
+                        reply = target_agent.run(prompt)
+                    finally:
+                        target_agent.policy = prev_policy
+                        target_agent.tools.policy = prev_tools_policy
                     sid = target_agent.session_id
                     usage = target_agent.telemetry.summary()
                     after_toks = int(usage["total_tokens"])
                 if user_id:
                     tenant_manager.account_manager.record_usage(user_id, max(1, after_toks - before_toks))
-                self._send_json(200, {"reply": reply, "tenant_id": tenant_id, "session_id": sid, "usage": usage})
+                payload: Dict[str, Any] = {
+                    "reply": reply,
+                    "tenant_id": tenant_id,
+                    "session_id": sid,
+                    "usage": usage,
+                }
+                if resumed_result is not None:
+                    payload["resumed"] = resumed_result
+                self._send_json(200, payload)
                 return
 
             if self.path == "/v1/chat/completions":
@@ -4038,4 +4328,5 @@ def create_http_server(
     server = ThreadingHTTPServer((host, port), AgentHTTPHandler)
     server.tenant_manager = tenant_manager  # type: ignore[attr-defined]
     server.cron_worker = cron_worker  # type: ignore[attr-defined]
+    server.pending_confirmations = pending_confirmations  # type: ignore[attr-defined]
     return server

@@ -101,6 +101,11 @@ class AgentConfig:
     )
     max_reflection_rounds: int = 2
     auto_checkpoint: bool = True
+    auto_plan_enabled: bool = True
+    auto_plan_min_steps: int = 3
+    plan_gate_max_retries: int = 3
+    auto_review_rounds: int = 1
+    confirmation_timeout_seconds: int = 120
     task_budget_seconds: float | None = field(default_factory=lambda: _opt_float_env("AGENT_TASK_BUDGET_SECONDS"))
     max_task_tool_calls: int | None = field(default_factory=lambda: _opt_int_env("AGENT_TASK_MAX_TOOL_CALLS"))
     max_task_cost_usd: float | None = field(default_factory=lambda: _opt_float_env("AGENT_TASK_MAX_COST_USD"))

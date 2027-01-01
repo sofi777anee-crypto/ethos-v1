@@ -127,8 +127,15 @@ class CriticVerifier:
         tool_registry_empty: Any,
         recent_messages: Optional[List[Message]] = None,
         verify_result: Optional[Dict[str, Any]] = None,
+        *,
+        strict: bool = False,
     ) -> Dict[str, Any]:
-        """Runs a structured self-reflection critic pass on the draft response before finalizing."""
+        """Runs a structured self-reflection critic pass on the draft response before finalizing.
+
+        When strict=True, provider errors and invalid/incomplete JSON are raised instead of
+        falling back to an accepting result, so callers running a forced review can report
+        the failure.
+        """
         plan_status = verify_result if verify_result is not None else self.verify()
         grounding = self.verify_grounding(draft_response, recent_messages=recent_messages)
         tool_traces: List[str] = []
@@ -156,6 +163,7 @@ class CriticVerifier:
             "- next_instruction: (string) التوجيه الدقيق للخطوة التالية إذا كان action هو 'continue_tools'، وإلا اتركه فارغاً."
         )
 
+        parsed: Any = None
         try:
             resp = llm.generate(
                 messages=[Message(role="user", content=critic_prompt)],
@@ -168,28 +176,31 @@ class CriticVerifier:
                 if raw.lower().startswith("json"):
                     raw = raw[4:].strip()
             parsed = json.loads(raw)
-            if isinstance(parsed, dict) and "action" in parsed:
-                action = str(parsed.get("action", "accept")).strip().lower()
-                if action not in ("accept", "revise", "continue_tools"):
-                    action = "accept"
-                result = {
-                    "passed": bool(parsed.get("passed", action == "accept")),
-                    "action": action,
-                    "critique": str(parsed.get("critique", "")).strip(),
-                    "improved_response": str(parsed.get("improved_response", "")).strip(),
-                    "next_instruction": str(parsed.get("next_instruction", "")).strip(),
-                }
-                self.record_reflection(
-                    thought=result["critique"] or "مراجعة ذاتية للمسودة",
-                    assessment=result["action"],
-                    next_step=result["next_instruction"],
-                    source="auto_critic",
-                    rejected_response=draft_response,
-                )
-                return result
         except Exception:
-            pass
-
+            if strict:
+                raise
+            parsed = None
+        if isinstance(parsed, dict) and "action" in parsed:
+            action = str(parsed.get("action", "accept")).strip().lower()
+            if action not in ("accept", "revise", "continue_tools"):
+                action = "accept"
+            result = {
+                "passed": bool(parsed.get("passed", action == "accept")),
+                "action": action,
+                "critique": str(parsed.get("critique", "")).strip(),
+                "improved_response": str(parsed.get("improved_response", "")).strip(),
+                "next_instruction": str(parsed.get("next_instruction", "")).strip(),
+            }
+            self.record_reflection(
+                thought=result["critique"] or "مراجعة ذاتية للمسودة",
+                assessment=result["action"],
+                next_step=result["next_instruction"],
+                source="auto_critic",
+                rejected_response=draft_response,
+            )
+            return result
+        if strict:
+            raise ValueError("Critic returned invalid or incomplete self-review JSON")
         return {
             "passed": True,
             "action": "accept",

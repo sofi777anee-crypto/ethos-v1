@@ -152,6 +152,7 @@ fun EthosApp(
                 onLoadProjects = viewModel::loadProjectsForTaskMenu,
                 onAssignProject = viewModel::assignCurrentTaskToProject,
                 onCreateProject = { name -> viewModel.createProject(name) },
+                onResumeTask = viewModel::resumeTask,
             )
 
             AppScreen.PROFILE -> ProfileScreen(

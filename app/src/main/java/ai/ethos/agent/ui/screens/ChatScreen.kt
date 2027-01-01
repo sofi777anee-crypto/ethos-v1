@@ -108,10 +108,12 @@ import coil.compose.AsyncImage
 import ai.ethos.agent.ui.ChatMessage
 import ai.ethos.agent.ui.ChatExecutionStep
 import ai.ethos.agent.ui.EthosUiState
+import ai.ethos.agent.ui.ResumableTask
 import ai.ethos.agent.ui.chatDisplayGroups
 import ai.ethos.agent.ui.executionSummary
 import ai.ethos.agent.ui.formatExecutionDuration
 import ai.ethos.agent.ui.localizedStepDescription
+import ai.ethos.agent.data.arr
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import ai.ethos.agent.data.bool
@@ -159,6 +161,7 @@ fun ChatScreen(
     onLoadProjects: () -> Unit,
     onAssignProject: (String) -> Unit,
     onCreateProject: (String) -> Unit,
+    onResumeTask: (String) -> Unit = {},
 ) {
     val colors = LocalEthosColors.current
     var input by remember(state.activeConversationId) { mutableStateOf(state.composerDraft) }
@@ -422,6 +425,15 @@ fun ChatScreen(
             }
         }
 
+        if (state.resumableTasks.isNotEmpty()) {
+            ResumableTasksBanner(
+                tasks = state.resumableTasks,
+                enabled = !state.isStreaming,
+                onResumeTask = onResumeTask,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp),
+            )
+        }
+
         // Floating pill composer
         Box(
             modifier = Modifier
@@ -595,6 +607,83 @@ fun ChatScreen(
         onClose = { createProjectOpen = false },
         onSave = { name -> createProjectOpen = false; onCreateProject(name) },
     )
+}
+
+@Composable
+private fun ResumableTasksBanner(
+    tasks: List<ResumableTask>,
+    enabled: Boolean,
+    onResumeTask: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalEthosColors.current
+    val stepsRemainingLabel = ethosUiText("steps remaining")
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.softBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(ethosUiText("Resumable tasks"), color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 168.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            tasks.forEach { task ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            task.goal.ifBlank { task.sessionId },
+                            color = colors.text,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        val savedDay = task.savedAt.take(10).takeIf { it.length == 10 }
+                        val meta = listOfNotNull(
+                            "${task.remainingSteps} $stepsRemainingLabel".takeIf { task.remainingSteps > 0 },
+                            savedDay,
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(
+                                meta,
+                                color = colors.muted,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (enabled) colors.darkButton else colors.inputBg)
+                            .clickable(enabled = enabled) { onResumeTask(task.sessionId) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            ethosUiText("Resume task"),
+                            color = if (enabled) colors.darkButtonText else colors.muted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
