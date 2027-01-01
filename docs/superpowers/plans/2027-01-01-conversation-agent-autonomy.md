@@ -815,3 +815,12 @@ git commit -m "docs: record phase 1 conversation autonomy capabilities"
 - Spec coverage: auto-plan, completion/replan, self-review, per-task checkpoints/resume/fork/budget, interactive approval, server events/endpoints, website/Android UI, translations, tests all mapped to tasks.
 - Review Focus tests: per-task preservation (Task 1), budget reset/preserve (Tasks 1/4), newer-message fork (Task 4), disconnect/cancel confirmation cleanup (Task 5), cross-tenant/replay/expiry (Task 5).
 - Type consistency: `CheckpointStore`, `restore_checkpoint_for_resume`, `resumable_tasks`, `streamChat(resume, resumeSessionId)`, `confirmChat`, `PendingConfirmation`, `ResumableTask`, `onResumeTask`, `onConfirmTool` names match across tasks.
+
+---
+
+## Execution deviations (2027-01-01)
+
+- Removed the plan progress card and tool confirmation modal/dialog from both the website and Android UI at the user's request; internal auto-planning, replanning, self-review, resumable-task list, self-review status UI, and `/api/chat/confirm` remain.
+- Interactive `/api/chat` and `/api/chat/stream` turns now auto-execute confirmation-gated tools via `ToolPolicy.auto_approve_dangerous=True` (audit `confirmation="auto_approved"`). Hard blocks stay enforced, and subagents/cron explicitly force `auto_approve_dangerous=False` so they cannot self-approve dangerous actions.
+- Resumable task lists are height-bounded and scrollable on web and Android, with `savedAt` shown as a `YYYY-MM-DD` date.
+- Task 8 tests updated accordingly; Task 9 inventory wording reflects the final behavior above.
