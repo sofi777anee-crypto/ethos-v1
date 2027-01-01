@@ -101,21 +101,27 @@ Move each complex user task into a durable background orchestrator with worker a
 
 ### 4. Resumable checkpoints
 
+- Storage is **per session and per task**, not a single global latest file:
+  - Save task checkpoints under the profile/data directory keyed by session id (with a small index/list of resumable tasks containing session id, title/goal, remaining step count, saved time, status).
+  - Keep writing compatibility for the legacy `checkpoints/latest.json` (also update it to the most recent checkpoint) so existing resume callers/older clients still work, but lookup for resume uses the active session's task checkpoint first.
+  - Starting a new unrelated task must not destroy an older incomplete task's resumable checkpoint. Both remain listed/resumable.
 - Extend checkpoint payload (backward compatible; older files still load) with:
   - session id, frozen prompt, full message list, plan (existing),
   - current user goal, active turn state (`in_progress` step id/status),
   - modified files list and last turn snapshot id,
-  - task budget usage snapshot (elapsed/tool calls/cost),
+  - task budget usage snapshot (tool calls/cost + elapsed time and budget limits),
   - `saved_at` and `status` (`active` / `completed` / `failed`).
 - Save checkpoints after plan creation/updates, after tool executions (existing), and on finalization; include only workspace-relative file paths.
 - Resume behavior:
-  - Keep `POST /api/sessions/resume` restore-only for compatibility, and include `resumable` metadata (`has_plan`, `remaining_steps`, `saved_at`) in the response.
-  - Add `resume: true` support to `/api/chat/stream` and `/api/chat`: load the latest checkpoint, verify it belongs to the active session/tenant, then run the continuation instruction with the restored plan/messages. Completed steps are skipped; the plan prompt and completion loop continue from the first pending/in-progress step.
+  - Keep `POST /api/sessions/resume` restore-only for compatibility, and include `resumable` metadata (`has_plan`, `remaining_steps`, `saved_at`, plus the list of resumable tasks for the current session/tenant) in the response.
+  - Add `resume: true` support to `/api/chat/stream` and `/api/chat`, optionally with a `resume_session_id`/checkpoint reference so the user can pick one of the saved incomplete tasks. Verify it belongs to the active tenant; then run the continuation instruction with the restored plan/messages. Completed steps are skipped; the plan prompt and completion loop continue from the first pending/in-progress step.
+  - **Budget on resume**: restore accumulated tool-call and cost counters/limits, but reset the elapsed-time counter and grant a fresh continuation time budget. This prevents a parked task from being killed immediately by time spent paused while still preventing repeated resume from bypassing tool/cost limits. The final status/event reports the resumed budget state.
+  - **Conversation-history conflict**: if the session has no messages newer than the checkpoint, resume in place. If newer user/assistant messages exist after the checkpoint, do not overwrite or discard them: create a new forked session for the resumed task (using `SessionStore.branch_session`/equivalent) seeded from the checkpoint's messages/plan, keep the current conversation intact, and tell the user the task was resumed in a fork.
   - Never resume a checkpoint from another tenant; fail closed with a clear error.
   - If no incomplete plan exists, return a clear no-resume response without creating a new task.
 - UI:
-  - Website: Plan/resume area shows a `Resume task` action when a resumable checkpoint/incomplete plan exists, calling `/api/chat/stream` with `resume:true` and rendering normal stream events. Existing workspace Resume button remains compatible.
-  - Android: when opening a task/chat with a resumable plan, show a resume action/banner in the chat/plan area; it calls the stream API with `resume:true`, shows existing progress UI, and uses translated strings.
+  - Website: Plan/resume area shows a `Resume task` action/list when resumable checkpoints/incomplete plans exist, allowing selection when multiple tasks are saved; it calls `/api/chat/stream` with `resume:true` and renders normal stream events. Existing workspace Resume button remains compatible.
+  - Android: when opening a task/chat with a resumable plan, show a resume action/banner in the chat/plan area (list if multiple resumable tasks); it calls the stream API with `resume:true`, shows existing progress UI, and uses translated strings.
 
 ### 5. In-chat tool approvals
 
@@ -152,8 +158,8 @@ Move each complex user task into a durable background orchestrator with worker a
 
 ### 8. Testing plan
 
-- Unit tests for plan bootstrap (complex vs casual, LLM valid/invalid fallback, reuse active plan), completion loop (retries, blocked step, honest incomplete), recovery/replan directive, self-review gate (accept/revise/continue/failure fallback), checkpoint round-trip and old-format compatibility, tenant isolation on resume.
-- HTTP tests: stream `resume:true`, `POST /api/chat/confirm` approve/deny/expired/cross-tenant/double-resolve, SSE event emission, audit entries, cancellation auto-deny.
+- Unit tests for plan bootstrap (complex vs casual, LLM valid/invalid fallback, reuse active plan), completion loop (retries, blocked step, honest incomplete), recovery/replan directive, self-review gate (accept/revise/continue/failure fallback), checkpoint round-trip and old-format compatibility, per-task preservation when a new task starts, budget restore (tool/cost preserved, elapsed reset), history-conflict fork behavior, tenant isolation on resume.
+- HTTP tests: stream `resume:true` (in-place and forked resume), resumable task listing, `POST /api/chat/confirm` approve/deny/expired/cross-tenant/double-resolve, SSE event emission, audit entries, cancellation auto-deny.
 - Website and Android parity tests for plan/resume/approval controls, API calls, dialog behavior, and new Arabic strings.
 - Manual Kotlin compile check must stay at 0 errors.
 
