@@ -70,7 +70,7 @@
 | Library card | REAL | صفحة الملفات |
 | Scheduled card | REAL | CRUD حقيقي مع خيارات interval/المشروع/الوكيل/sandbox/run option المطبّقة |
 | Account card | REAL | نافذة المصادقة |
-| Workspace Hub card | PARTIAL | Apps/Games وStorage/Backup تعمل؛ تبويب Automations & Connectors فارغ دائماً بسبب mismatch في أسماء الحقول |
+| Workspace Hub card | REAL | Apps & Games (إدارة Hosted Apps/Games/Mobile Apps مع نشر/إلغاء/تصدير/حذف)، Automations & Connectors، وStorage & Backup |
 | Task Templates card | REAL | `/api/templates` تملأ الـ prompt فقط |
 
 ### المحادثة (Composer / Dots)
@@ -87,7 +87,7 @@
 | Add to project | REAL | `/api/projects` + `/api/session/meta` |
 | Copy task link | REAL | ينشئ/يعيد استخدام رابط عام قراءة فقط `/?share=<token>` عبر `/api/session/share` |
 | Rename / Pin / Favorite / Archive | REAL | `/api/session/meta` |
-| Schedule task | PARTIAL | يفتح الجدولة |
+| Schedule task | REAL | يفتح صفحة المهام المجدولة المرتبطة بـ `/api/cron` |
 | Quote in new task | REAL | جلسة جديدة + اقتباس |
 | Delete task | REAL | `/api/session/delete` |
 
@@ -135,15 +135,15 @@
 | Workspace Hub: Apps & Games | REAL عرض/فتح | لا واجهة إنشاء؛ الإنشاء عبر أدوات الوكيل |
 | Workspace Hub: Automations & Connectors | REAL | يقرأ `rules` من `/api/automations` و`configured`/`catalog`/`mcp_servers` من `/api/hub/connectors`؛ مغطّى باختبار حي للاستجابات |
 | Workspace Hub: Storage & Backup | REAL | `/api/system/storage-stats`, `/api/system/backup` (بدون تنزيل/استرجاع) |
-| /admin | PARTIAL / CONFIG_REQUIRED | يتطلب `ETHOS_ADMIN_TOKEN` في header؛ صفحته المستقلة لا تزال تطبّق الخطة على `default` المحلي فقط. إدارة الحسابات الحقيقية متاحة عبر نافذة Admin & Billing في الموقع والتطبيق وAPI |
+| /admin | REAL (CONFIG_REQUIRED) | يتطلب `ETHOS_ADMIN_TOKEN` في header؛ يعرض الحسابات المسجّلة ويطبّق الخطط على حصصها الحقيقية مع قسم محلي لـ `default` |
 
 ### قدرات خلفية غير مُتاحة من واجهة الموقع
 
 | القدرة | الحالة | الوصول |
 |---|---|---|
-| Hosted apps (`/api/apps`) | PARTIAL | عبر أدوات الوكيل فقط |
-| Games (`/api/games`) | PARTIAL | عبر أدوات الوكيل فقط |
-| Mobile app builder (`/api/mobile-apps`) | PARTIAL backend-only | لا شاشة موقع |
+| Hosted apps (`/api/apps`) | REAL (إدارة) | إنشاء عبر أدوات الوكيل؛ العرض والنشر/إلغاء النشر/الحذف من Workspace Hub والتطبيق |
+| Games (`/api/games`) | REAL (إدارة) | إنشاء عبر أدوات الوكيل؛ العرض واللعب والحذف من Workspace Hub والتطبيق |
+| Mobile app builder (`/api/mobile-apps`) | REAL (إدارة) | إنشاء سقالات/ZIP عبر الأدوات؛ التصدير والحذف من Workspace Hub والتطبيق (ليس APK/IPA) |
 | Video timelines (`/api/video-timelines`) | CONFIG_REQUIRED backend-only | يحتاج ffmpeg؛ أدوات الوكيل فقط |
 | Google Workspace tools/OAuth | CONFIG_REQUIRED | أدوات الوكيل؛ Connectors الويب لا يبدأ OAuth |
 
@@ -167,7 +167,7 @@
 | العنصر | الحالة | ملاحظة |
 |---|---|---|
 | Profile icon | REAL | يفتح البروفايل ويحمّل الحالة |
-| Search | PARTIAL | فلترة محلية فوق المهام المحمّلة |
+| Search | REAL | `/api/sessions?q=` يبحث في العنوان والمشروع والرسائل، مع فلترة محلية فورية |
 | Task item / New task / FAB | REAL | `/api/session/switch`, `/api/sessions/reset` |
 | Shortcuts Models / Computers / Projects / Library / Scheduled / Task Templates / Connectors / Admin & Billing / Account | REAL | تفتح صفحات/شاشات حقيقية؛ أزيلت الاختصارات الوهمية (Design Studio / Workspace Hub) |
 
@@ -179,7 +179,7 @@
 | Suggestion chips | REAL | ترسل نصاً عادياً |
 | Share conversation | REAL | يفتح نظام المشاركة (Intent.ACTION_SEND) لنص المحادثة |
 | Usage & Cost | REAL | `/api/usage` + تقييم |
-| Add to chat (＋) | PARTIAL | يفتح Library فقط؛ لا رفع مرفقات |
+| Add to chat (＋) | REAL | يفتح منتقي ملفات النظام ويرفع عبر multipart إلى `/api/files` ثم يضيف `Attached file: <name>` إلى المسودة |
 | Connectors | REAL (CONFIG_REQUIRED) | يفتح صفحة Connectors الموصولة بـ `/api/hub/connectors` |
 | Execution preview | PARTIAL | إعادة تشغيل محلية للخطوات المستلمة، لا كونسول حي |
 | Voice input | CONFIG_REQUIRED | RecognizerIntent الخاص بالنظام |
@@ -211,10 +211,11 @@
 | Projects (CRUD/assign/memory) | REAL | حذف بدون تأكيد |
 | Knowledge (CRUD/search/toggle) | REAL | `/api/knowledge/search`, profile state |
 | Mail Ethos | PARTIAL | حفظ metadata؛ Trigger يشغّل الوكيل ولا يرسل بريداً؛ يفشل مع 403 إلا إذا كان المرسل ضمن approved_senders |
-| Data controls | REAL قراءة/إجراء | تصنيف heuristic كالموقع |
+| Data controls | REAL قراءة/إجراء | Workspace files / Code files / Deployed websites الحقيقية + حذف التطبيق والملف |
 | Cloud Browser (persist/cookies/clear) | CONFIG_REQUIRED | يحتاج Chrome/Playwright على الخادم |
 | Skills (list/toggle/create/delete) | REAL | `/api/skills`, `/api/skills/manage` |
 | Connectors | REAL (CONFIG_REQUIRED) | `/api/hub/connectors` عبر `ConnectorHubModel` مع تفعيل/إضافة |
+| Apps & Games | REAL | شاشة إدارة Hosted Apps/Games/Mobile Apps: نشر/إلغاء، Export ZIP، حذف |
 | Integrations (Slack/Telegram/Webhook) | REAL (CONFIG_REQUIRED) | حفظ Webhooks/Tokens ثم إرسال رسالة اختبار عبر `/api/integrations/send` |
 | Evaluation & Training Data | PARTIAL قراءة | JSON خام؛ بدون تصدير/تشغيل |
 | Email subpage | REAL (CONFIG_REQUIRED) | نموذج SMTP/IMAP + عرض البريد الوارد + مزامنة (`/api/email/sync`) + إرسال (`/api/email/send`) |
@@ -228,7 +229,7 @@
 | Account: email | REAL | `/api/account/update` مع كلمة المرور الحالية وتحقق الصيغة/التفرّد؛ local_open معطّل بتوضيح |
 | Account: password | REAL | التحقق من كلمة المرور الحالية + 6 أحرف على الأقل؛ local_open معطّل بتوضيح |
 | Delete Account | REAL | `/api/account/delete` |
-| Language | PARTIAL | جزء من النصوص فقط مترجم |
+| Language | PARTIAL | أغلب نصوص الواجهة مترجمة؛ بعض رسائل الخادم/الأخطاء تبقى إنجليزية |
 | Appearance | REAL | يُحفظ ويُزامَن |
 | Voice input dictionary | REAL | يحفظ `heard=correct` أو مصطلحاً مفرداً؛ الخادم يطبّقه على الرسائل الواردة وواجهة التطبيق تشرح الصيغة |
 | Clear cache | REAL | `/api/cache/clear` |

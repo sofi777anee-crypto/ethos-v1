@@ -295,7 +295,7 @@ class SessionStore:
                 "session_id": session_id, "title": "", "title_source": "auto", "pinned": 0, "starred": 0, "archived": 0, "project_name": "", "share_mode": "only_me"
             }
 
-    def list_sessions(self, include_archived: bool = False) -> List[Dict[str, Any]]:
+    def list_sessions(self, include_archived: bool = False, query: str = "") -> List[Dict[str, Any]]:
         with managed_connection(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             # Upgrade legacy sessions created with the placeholder title. This
@@ -328,10 +328,21 @@ class SessionStore:
                     SELECT 1 FROM session_messages m
                     WHERE m.session_id = s.session_id AND m.role = 'user'
                 )"""
+            params: List[Any] = []
             if not include_archived:
                 q += " AND COALESCE(s.archived, 0) = 0"
+            clean_query = str(query or "").strip()
+            if clean_query:
+                like = f"%{clean_query}%"
+                q += (
+                    " AND (COALESCE(s.title, '') LIKE ? COLLATE NOCASE"
+                    " OR COALESCE(s.project_name, '') LIKE ? COLLATE NOCASE"
+                    " OR EXISTS (SELECT 1 FROM session_messages m2"
+                    " WHERE m2.session_id = s.session_id AND COALESCE(m2.content, '') LIKE ? COLLATE NOCASE))"
+                )
+                params.extend([like, like, like])
             q += " ORDER BY COALESCE(s.pinned, 0) DESC, s.created_at DESC LIMIT 50"
-            return [dict(r) for r in conn.execute(q).fetchall()]
+            return [dict(r) for r in conn.execute(q, params).fetchall()]
 
     def title_session_from_first_message(self, session_id: str, content: str) -> Dict[str, Any]:
         """Give an untouched interactive session a useful title after its first user message."""

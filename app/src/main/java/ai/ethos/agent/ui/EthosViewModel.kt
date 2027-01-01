@@ -76,6 +76,8 @@ data class EthosUiState(
     val userId: String = "",
     val userPlan: String = "free",
     val tasks: List<TaskSummary> = emptyList(),
+    val taskSearchQuery: String = "",
+    val taskSearchResults: List<TaskSummary>? = null,
     val activeConversationId: String = "",
     val chatMessages: List<ChatMessage> = emptyList(),
     val executionIntro: String = "",
@@ -117,6 +119,7 @@ data class EthosUiState(
     val walletData: JsonObject? = null,
     val adminData: JsonObject? = null,
     val adminToken: String = "",
+    val managedApps: JsonObject? = null,
     val serverVersion: String = "",
     val cloudComputers: CloudComputerState = CloudComputerState(),
     val browserData: JsonObject? = null,
@@ -829,6 +832,15 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(adminData = data, subLoading = false, subError = null) }
                 }
             }
+            "app-manager" -> {
+                _uiState.update {
+                    it.copy(
+                        managedApps = loadManagedApps(),
+                        subLoading = false,
+                        subError = null,
+                    )
+                }
+            }
             "my-computer" -> {
                 val profile = runCatching { api.profileState() }.getOrNull()
                 val sandboxes = api.sandboxes()
@@ -898,6 +910,83 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeProfileSubpage() {
         _uiState.update { it.copy(profileSubpage = "", subError = null, subLoading = false) }
+    }
+
+    private suspend fun loadManagedApps(): JsonObject {
+        val apps = api.apps().arr("apps") ?: JsonArray(emptyList())
+        val games = api.games().arr("games") ?: JsonArray(emptyList())
+        val mobile = api.mobileApps().arr("mobile_apps") ?: JsonArray(emptyList())
+        return buildJsonObject {
+            put("apps", apps)
+            put("games", games)
+            put("mobile_apps", mobile)
+        }
+    }
+
+    fun searchTasks(query: String) {
+        val clean = query.trim()
+        _uiState.update { it.copy(taskSearchQuery = clean, taskSearchResults = null) }
+        viewModelScope.launch {
+            val data = runCatching { api.sessions(clean) }.getOrNull() ?: return@launch
+            if (_uiState.value.taskSearchQuery != clean) return@launch
+            val parsed = parseTasks(data)
+            _uiState.update {
+                if (clean.isBlank()) it.copy(tasks = parsed, taskSearchResults = null)
+                else it.copy(taskSearchResults = parsed)
+            }
+        }
+    }
+
+    fun uploadAttachment(fileName: String, bytes: ByteArray) {
+        val cleanName = fileName.trim().ifBlank { "attachment" }
+        if (bytes.isEmpty()) {
+            showToast("File is empty")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val res = api.uploadFile(cleanName, bytes)
+                val saved = res.str("name").ifBlank { cleanName }
+                val note = "Attached file: $saved"
+                _uiState.update { state ->
+                    val draft = state.composerDraft.trimEnd()
+                    val updated = if (draft.isBlank()) "$note\n" else "$draft\n$note\n"
+                    state.copy(composerDraft = updated, toast = "Uploaded $saved")
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(toast = e.message ?: "Upload failed")
+                }
+            }
+        }
+    }
+
+    fun manageApp(kind: String, action: String, slug: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(subLoading = true, subError = null) }
+            try {
+                api.manageApp(kind, action, slug)
+                val combined = loadManagedApps()
+                val message = when (action) {
+                    "delete" -> "Deleted"
+                    "export_zip" -> "Export ready"
+                    "publish" -> "Published"
+                    "unpublish" -> "Unpublished"
+                    else -> "Updated"
+                }
+                _uiState.update {
+                    it.copy(managedApps = combined, subLoading = false, toast = message)
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        subLoading = false,
+                        subError = e.message,
+                        toast = e.message ?: "Could not update app",
+                    )
+                }
+            }
+        }
     }
 
     fun refreshHome() {

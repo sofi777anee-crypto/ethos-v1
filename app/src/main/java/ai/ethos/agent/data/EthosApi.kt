@@ -17,6 +17,8 @@ import kotlinx.serialization.json.put
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -560,6 +562,54 @@ class EthosApi(
         )
     }
 
+    suspend fun uploadFile(
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val builder = requestBuilder("/api/files")
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", fileName, bytes.toRequestBody(mimeType.toMediaTypeOrNull()))
+            .build()
+        client.newCall(builder.post(body).build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw EthosApiException(errorFrom(text, response.code), response.code)
+            }
+            if (text.isBlank()) return@withContext buildJsonObject { }
+            (parseJson(text) as? JsonObject) ?: buildJsonObject { }
+        }
+    }
+
+    suspend fun apps(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/apps")
+    }
+
+    suspend fun games(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/games")
+    }
+
+    suspend fun mobileApps(): JsonObject = withContext(Dispatchers.IO) {
+        executeJson("GET", "/api/mobile-apps")
+    }
+
+    suspend fun manageApp(kind: String, action: String, slug: String): JsonObject = withContext(Dispatchers.IO) {
+        val path = when (kind) {
+            "games" -> "/api/games"
+            "mobile_apps" -> "/api/mobile-apps"
+            else -> "/api/apps"
+        }
+        executeJson(
+            "POST",
+            path,
+            buildJsonObject {
+                put("action", action)
+                put("slug", slug)
+            },
+        )
+    }
+
     suspend fun triggerMail(subject: String, body: String): JsonObject = withContext(Dispatchers.IO) {
         executeJson(
             "POST",
@@ -571,8 +621,13 @@ class EthosApi(
         )
     }
 
-    suspend fun sessions(): JsonObject = withContext(Dispatchers.IO) {
-        executeJson("GET", "/api/sessions")
+    suspend fun sessions(query: String = ""): JsonObject = withContext(Dispatchers.IO) {
+        val path = if (query.isBlank()) {
+            "/api/sessions"
+        } else {
+            "/api/sessions?q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        }
+        executeJson("GET", path)
     }
 
     suspend fun sessionMeta(): JsonObject = withContext(Dispatchers.IO) {
