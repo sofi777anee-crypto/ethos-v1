@@ -1,5 +1,9 @@
+import http.client
 import json
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -8,6 +12,7 @@ from agent.config import AgentConfig
 from agent.core import GeneralAIAgent, _fallback_plan_steps, _task_is_nontrivial, should_auto_plan
 from agent.llm import LLMResponse, MockLLMProvider, ToolCall
 from agent.planner import TaskPlanner
+from agent.server import create_http_server
 
 
 class CheckpointStoreTests(unittest.TestCase):
@@ -824,3 +829,471 @@ class CheckpointResumeTests(unittest.TestCase):
         cp = self.agent.checkpoint_store.load_latest(self.agent.session_id)
         self.assertEqual(cp["status"], "failed")
         self.assertEqual(cp["active_turn_state"], "failed")
+
+
+class _ServerCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        root = Path(cls.temp.name)
+        cls.ws = root / "workspace"
+        cls.data = root / "data"
+        cls.ws.mkdir()
+        cls.data.mkdir()
+        cls.agent = GeneralAIAgent(
+            config=AgentConfig(
+                provider="mock", model="mock", workspace_dir=cls.ws,
+                data_dir=cls.data, enable_reflection=False,
+            ),
+            llm=MockLLMProvider(),
+        )
+        cls.server = create_http_server(
+            cls.agent, host="127.0.0.1", port=0,
+            api_keys=[], enable_cron_worker=False,
+        )
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+        try:
+            cls.server.tenant_manager.shutdown_all()
+        except Exception:
+            pass
+        cls.temp.cleanup()
+
+    def _request(self, method, path, payload=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        headers = {"Content-Type": "application/json"}
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            response = conn.getresponse()
+            raw = response.read()
+            return response.status, (json.loads(raw) if raw else {})
+        finally:
+            conn.close()
+
+
+class _SSEStream:
+    """Minimal raw HTTP SSE client so tests can read events incrementally and disconnect."""
+
+    def __init__(self, port, path, payload, timeout=15):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        raw = json.dumps(payload).encode("utf-8")
+        request = (
+            f"POST {path} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(raw)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("utf-8") + raw
+        self.sock.sendall(request)
+        self._buf = b""
+        self.headers = {}
+        head = self._read_until(b"\r\n\r\n").decode("utf-8", errors="replace")
+        head_lines = head.split("\r\n")
+        self.status = int(head_lines[0].split()[1])
+        for line in head_lines[1:]:
+            if ":" in line:
+                key, value = line.split(":", 1)
+                self.headers[key.strip().lower()] = value.strip()
+        self.json_body = {}
+        if self.status != 200:
+            length = int(self.headers.get("content-length") or 0)
+            while length and len(self._buf) < length:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    break
+                self._buf += chunk
+            raw_body = self._buf[:length] if length else self._buf
+            self._buf = b""
+            if raw_body:
+                self.json_body = json.loads(raw_body.decode("utf-8"))
+
+    def _read_until(self, marker):
+        while marker not in self._buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise EOFError("connection closed before response headers completed")
+            self._buf += chunk
+        index = self._buf.index(marker)
+        head = self._buf[:index]
+        self._buf = self._buf[index + len(marker):]
+        return head
+
+    def next_event(self):
+        while True:
+            index = self._buf.find(b"\n\n")
+            sep_len = 2
+            if index < 0:
+                index = self._buf.find(b"\r\n\r\n")
+                sep_len = 4
+            if index >= 0:
+                block = self._buf[:index]
+                self._buf = self._buf[index + sep_len:]
+                for line in block.decode("utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if line.startswith("data:"):
+                        data = line[5:].strip()
+                        if data:
+                            return json.loads(data)
+                continue
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise EOFError("SSE stream closed")
+            self._buf += chunk
+
+    def read_until(self, predicate, limit=200):
+        events = []
+        for _ in range(limit):
+            event = self.next_event()
+            events.append(event)
+            if predicate(event):
+                return events
+        raise AssertionError(f"Expected SSE event not found; saw {events}")
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class ServerAutonomyTests(_ServerCase):
+    def setUp(self):
+        self._orig_handler = self.agent.policy.confirmation_handler
+        self._orig_config = {
+            "confirmation_timeout_seconds": self.agent.config.confirmation_timeout_seconds,
+            "auto_plan_enabled": self.agent.config.auto_plan_enabled,
+            "plan_gate_max_retries": self.agent.config.plan_gate_max_retries,
+            "auto_review_rounds": self.agent.config.auto_review_rounds,
+        }
+        self._stream = None
+        self.server.pending_confirmations.clear()
+
+    def tearDown(self):
+        if self._stream is not None:
+            self._stream.close()
+            self._stream = None
+        for record in list(self.server.pending_confirmations.values()):
+            event = record.get("event")
+            if event is not None:
+                event.set()
+        self.server.pending_confirmations.clear()
+        for agent in [self.agent] + list(self.server.tenant_manager._conversation_agents.values()):
+            agent.policy.confirmation_handler = self._orig_handler
+            agent.config.confirmation_timeout_seconds = self._orig_config["confirmation_timeout_seconds"]
+            agent.config.auto_plan_enabled = self._orig_config["auto_plan_enabled"]
+            agent.config.plan_gate_max_retries = self._orig_config["plan_gate_max_retries"]
+            agent.config.auto_review_rounds = self._orig_config["auto_review_rounds"]
+
+    def _wait_until(self, predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return predicate()
+
+    def _conversation_agent(self, handler=None):
+        agent, _ = self.server.tenant_manager.get_conversation_agent("default", self.agent.session_id)
+        if handler is not None:
+            agent.llm = MockLLMProvider(handler)
+        agent.config.auto_plan_enabled = False
+        agent.config.plan_gate_max_retries = 0
+        agent.config.auto_review_rounds = 0
+        return agent
+
+    @staticmethod
+    def _preview_handler(calls, results=None):
+        def handler(messages, system_prompt, tools):
+            if "[execution_intro]" in (system_prompt or ""):
+                return LLMResponse(content="سأجهّز المعاينة.")
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return LLMResponse(
+                    tool_calls=[ToolCall(
+                        id="pub-1",
+                        name="public_preview_start",
+                        arguments={
+                            "source_dir": "site",
+                            "duration_minutes": 5,
+                            "api_key": "sk-1234567890abcdef",
+                        },
+                    )]
+                )
+            if results is not None:
+                for message in reversed(messages):
+                    if message.role == "tool":
+                        results.append(message.content)
+                        break
+            return LLMResponse(content="تمت المعاينة بعد الموافقة.")
+        return handler
+
+    def test_resume_list_and_stream_resume_flag(self):
+        status, data = self._request("GET", "/api/sessions/resume")
+        self.assertEqual(status, 200, data)
+        self.assertIn("resumable", data)
+        agent = self._conversation_agent(
+            handler=lambda messages, system_prompt, tools: LLMResponse(content="resumed reply")
+        )
+        sid = agent.session_id
+        agent.planner.create_plan("resume goal", ["step one", "step two"])
+        agent.save_checkpoint(name="latest")
+        status, data = self._request("GET", "/api/sessions/resume")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("ok"))
+        self.assertEqual(data.get("current_session_id"), sid)
+        self.assertIn(sid, {item["session_id"] for item in data["resumable"]})
+        status, data = self._request("POST", "/api/sessions/resume", {})
+        self.assertEqual(status, 200, data)
+        self.assertIn("resumable", data)
+        self.assertTrue(data.get("resumed"))
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "resume": True,
+            "resume_session_id": sid,
+            "message": "continue",
+            "request_id": "stream-resume-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        first = stream.next_event()
+        self.assertIn("resumed", first)
+        self.assertTrue(first["resumed"]["ok"])
+        self.assertEqual(first["resumed"]["session_id"], sid)
+        events = stream.read_until(lambda event: event.get("done"))
+        self.assertIn("resumed reply", events[-1].get("reply", ""))
+
+    def test_chat_resume_flag_restores_and_reports_errors(self):
+        agent = self._conversation_agent(
+            handler=lambda messages, system_prompt, tools: LLMResponse(content="chat resumed reply")
+        )
+        sid = agent.session_id
+        agent.planner.create_plan("resume via chat", ["one", "two"])
+        agent.save_checkpoint(name="latest")
+        status, data = self._request("POST", "/api/chat", {
+            "resume": True, "resume_session_id": sid, "message": "continue",
+        })
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("resumed", {}).get("ok"))
+        self.assertIn("chat resumed reply", data.get("reply", ""))
+        status, data = self._request("POST", "/api/chat", {
+            "resume": True, "resume_session_id": "missing-session",
+        })
+        self.assertIn(status, (404, 409), data)
+        self.assertIn("error", data)
+        status, data = self._request("POST", "/api/chat/stream", {
+            "resume": True, "resume_session_id": "missing-session",
+        })
+        self.assertIn(status, (404, 409), data)
+        self.assertIn("error", data)
+
+    def test_chat_confirm_requires_pending_matching_request(self):
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": "missing", "approved": True})
+        self.assertEqual(status, 404, data)
+
+    def test_confirmation_approve_then_replay_is_rejected(self):
+        pending = {"id": "conf-1", "tenant_id": "default", "user_id": "", "session_id": self.agent.session_id,
+                   "tool": "public_preview_start", "reason": "publish", "event": threading.Event(),
+                   "approved": False, "expires_at": time.time() + 120}
+        self.server.pending_confirmations["conf-1"] = pending
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": "conf-1", "approved": True})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(pending["event"].is_set())
+        self.assertTrue(pending["approved"])
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": "conf-1", "approved": False})
+        self.assertIn(status, (404, 409), data)
+
+    def test_confirmation_deny_and_expired_and_mismatch(self):
+        for cid, approved_resp in (("conf-2", False),):
+            pending = {"id": cid, "tenant_id": "default", "user_id": "", "session_id": self.agent.session_id,
+                       "tool": "public_preview_start", "reason": "publish", "event": threading.Event(),
+                       "approved": True, "expires_at": time.time() + 120}
+            self.server.pending_confirmations[cid] = pending
+            status, data = self._request("POST", "/api/chat/confirm",
+                                         {"confirmation_id": cid, "approved": approved_resp})
+            self.assertEqual(status, 200, data)
+            self.assertFalse(pending["approved"])
+            self.assertTrue(pending["event"].is_set())
+        expired = {"id": "conf-old", "tenant_id": "default", "user_id": "", "session_id": self.agent.session_id,
+                   "tool": "public_preview_start", "reason": "publish", "event": threading.Event(),
+                   "approved": False, "expires_at": time.time() - 1}
+        self.server.pending_confirmations["conf-old"] = expired
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": "conf-old", "approved": True})
+        self.assertIn(status, (404, 409), data)
+        self.assertNotIn("conf-old", self.server.pending_confirmations)
+        other = {"id": "conf-other", "tenant_id": "another-tenant", "user_id": "u2", "session_id": "s-other",
+                 "tool": "public_preview_start", "reason": "publish", "event": threading.Event(),
+                 "approved": False, "expires_at": time.time() + 120}
+        self.server.pending_confirmations["conf-other"] = other
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": "conf-other", "approved": True})
+        self.assertIn(status, (403, 404), data)
+        self.assertFalse(other["approved"])
+        # Cross-session mismatch (same tenant/user, different conversation).
+        same_tenant_other_session = {
+            "id": "conf-session", "tenant_id": "default", "user_id": "",
+            "session_id": "different-session", "tool": "public_preview_start",
+            "reason": "publish", "event": threading.Event(), "approved": False,
+            "expires_at": time.time() + 120,
+        }
+        self.server.pending_confirmations["conf-session"] = same_tenant_other_session
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": "conf-session", "approved": True})
+        self.assertIn(status, (403, 404), data)
+        self.assertFalse(same_tenant_other_session["approved"])
+
+    def test_plan_and_self_review_events_forwarded_to_stream(self):
+        holder = {}
+        def handler(messages, system_prompt, tools):
+            agent = holder["agent"]
+            agent.event_bus.emit("plan_created", goal="g", steps=[{"step_id": 1, "status": "pending"}], step_count=1)
+            agent.event_bus.emit("plan_updated", goal="g", status="active", revision=2, step_count=1, remaining=1, steps=[])
+            agent.event_bus.emit("plan_replanned", goal="g", status="active", revision=3, step_count=1, remaining=1, steps=[])
+            agent.event_bus.emit("plan_incomplete", remaining=1, steps=[])
+            agent.event_bus.emit("self_review_started", round=1)
+            agent.event_bus.emit("self_review_completed", round=1, passed=True, action="accept", critique="ok")
+            return LLMResponse(content="تم")
+        agent = self._conversation_agent(handler=handler)
+        holder["agent"] = agent
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "plan-events-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: event.get("done"))
+        plan_events = [event["plan"] for event in events if "plan" in event]
+        self.assertTrue(any(item.get("goal") == "g" for item in plan_events))
+        self.assertTrue(any(event.get("plan_incomplete", {}).get("remaining") == 1 for event in events))
+        self.assertTrue(any(event.get("self_review_started", {}).get("round") == 1 for event in events))
+        self.assertTrue(any(event.get("self_review_completed", {}).get("passed") is True for event in events))
+
+    def test_stream_confirmation_approve_then_final_reply(self):
+        calls = {"n": 0}
+        results = []
+        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "confirm-stream-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: "confirmation_required" in event)
+        required = events[-1]["confirmation_required"]
+        cid = required["id"]
+        self.assertEqual(required["tool"], "public_preview_start")
+        self.assertTrue(required.get("reason"))
+        self.assertEqual(required.get("expires_in"), self._orig_config["confirmation_timeout_seconds"])
+        self.assertIn("arguments", required)
+        self.assertNotIn("sk-1234567890abcdef", json.dumps(required))
+        self.assertIn(cid, self.server.pending_confirmations)
+        pending = self.server.pending_confirmations[cid]
+        for key in ("id", "tenant_id", "user_id", "session_id", "tool", "reason", "event", "approved", "expires_at"):
+            self.assertIn(key, pending)
+        self.assertEqual(pending["session_id"], agent.session_id)
+        self.assertEqual(pending["tenant_id"], "default")
+        status, data = self._request("POST", "/api/chat/confirm",
+                                     {"confirmation_id": cid, "approved": True})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("ok"))
+        self.assertTrue(data.get("approved"))
+        events2 = stream.read_until(lambda event: event.get("done"))
+        resolved = [event["confirmation_resolved"] for event in events + events2 if "confirmation_resolved" in event]
+        self.assertEqual(resolved, [{"id": cid, "approved": True}])
+        self.assertIn("تمت المعاينة بعد الموافقة.", events2[-1].get("reply", ""))
+        self.assertNotIn(cid, self.server.pending_confirmations)
+        self.assertEqual(calls["n"], 2)
+        self.assertTrue(results)
+        self.assertNotIn("confirmation_denied", results[0])
+        self.assertIs(self.agent.policy.confirmation_handler, self._orig_handler)
+        self.assertTrue(self._wait_until(
+            lambda: agent.policy.confirmation_handler is self._orig_handler
+            and agent.tools.policy is agent.policy
+        ))
+
+    def test_stream_confirmation_timeout_auto_denies(self):
+        calls = {"n": 0}
+        results = []
+        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
+        agent.config.confirmation_timeout_seconds = 0.3
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "confirm-timeout-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: "confirmation_required" in event)
+        cid = events[-1]["confirmation_required"]["id"]
+        pending = self.server.pending_confirmations[cid]
+        events.extend(stream.read_until(lambda event: "confirmation_timeout" in event))
+        self.assertEqual(events[-1]["confirmation_timeout"]["id"], cid)
+        self.assertTrue(self._wait_until(lambda: cid not in self.server.pending_confirmations))
+        self.assertFalse(pending["approved"])
+        self.assertTrue(pending["event"].is_set())
+        done = stream.read_until(lambda event: event.get("done"))
+        self.assertIn("تمت المعاينة بعد الموافقة.", done[-1].get("reply", ""))
+        self.assertTrue(results)
+        self.assertIn("confirmation_denied", results[0])
+
+    def test_stream_cancel_auto_denies_pending_confirmation(self):
+        calls = {"n": 0}
+        results = []
+        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "confirm-cancel-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: "confirmation_required" in event)
+        cid = events[-1]["confirmation_required"]["id"]
+        pending = self.server.pending_confirmations[cid]
+        status, data = self._request("POST", "/api/chat/cancel", {"request_id": "confirm-cancel-1"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("accepted"))
+        self.assertTrue(self._wait_until(lambda: cid not in self.server.pending_confirmations))
+        self.assertFalse(pending["approved"])
+        self.assertTrue(pending["event"].is_set())
+        tail = stream.read_until(lambda event: event.get("cancelled"))
+        self.assertTrue(tail[-1].get("cancelled"))
+        self.assertNotIn(cid, self.server.pending_confirmations)
+        self.assertTrue(self._wait_until(lambda: self.agent.policy.confirmation_handler is self._orig_handler))
+
+    def test_stream_disconnect_auto_denies_pending_confirmation(self):
+        calls = {"n": 0}
+        results = []
+        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "انشر المعاينة", "request_id": "confirm-disconnect-1",
+        })
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: "confirmation_required" in event)
+        cid = events[-1]["confirmation_required"]["id"]
+        pending = self.server.pending_confirmations[cid]
+        stream.close()
+        self.assertTrue(self._wait_until(lambda: cid not in self.server.pending_confirmations, timeout=3.0))
+        self.assertFalse(pending["approved"])
+        self.assertTrue(pending["event"].is_set())
+        self.assertTrue(self._wait_until(lambda: self.agent.policy.confirmation_handler is self._orig_handler, timeout=3.0))
+
+    def test_non_stream_chat_keeps_no_confirmation_handler(self):
+        calls = {"n": 0}
+        results = []
+        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
+        status, data = self._request("POST", "/api/chat", {"message": "انشر المعاينة"})
+        self.assertEqual(status, 200, data)
+        self.assertIn("تمت المعاينة بعد الموافقة.", data.get("reply", ""))
+        self.assertTrue(results)
+        self.assertIn("confirmation_required", results[0])
+        self.assertIs(self.agent.policy.confirmation_handler, self._orig_handler)
