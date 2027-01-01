@@ -644,3 +644,183 @@ class CheckpointResumeTests(unittest.TestCase):
         res = self.agent.restore_checkpoint_for_resume(sid)
         self.assertFalse(res["ok"])
         self.assertTrue(res.get("error"))
+
+    def test_real_tool_round_persists_updated_budget_usage_in_checkpoint(self):
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.config.auto_review_rounds = 0
+        state = {"calls": 0}
+
+        def handler(messages, system_prompt, tools):
+            if "[execution_intro]" in (system_prompt or ""):
+                return LLMResponse(content="سأنفذ الطلب.")
+            state["calls"] += 1
+            if state["calls"] == 1:
+                return LLMResponse(
+                    tool_calls=[ToolCall(id="t1", name="calculator", arguments={"expression": "1+1"})]
+                )
+            return LLMResponse(content="تم التنفيذ.")
+
+        self.agent.llm = MockLLMProvider(handler)
+        self.agent.run("write a file")
+        sid = self.agent.session_id
+        plan_metrics = self.agent.planner.get_plan()["metrics"]
+        self.assertGreaterEqual(plan_metrics["tool_calls"], 1)
+        cp = self.agent.checkpoint_store.load_latest(sid)
+        self.assertEqual(cp["budget_snapshot"]["tool_calls"], plan_metrics["tool_calls"])
+        self.assertEqual(cp["budget_snapshot"]["cost_usd"], plan_metrics["cost_usd"])
+        res = self.agent.restore_checkpoint_for_resume(sid)
+        self.assertTrue(res["ok"])
+        restored = self.agent.planner.get_plan()["metrics"]
+        self.assertEqual(restored["tool_calls"], plan_metrics["tool_calls"])
+        self.assertEqual(restored["elapsed_seconds"], 0.0)
+
+    def test_finalization_persists_changed_plan_state_for_active_task(self):
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.config.auto_review_rounds = 0
+        sid = self.agent.session_id
+        self.agent.save_checkpoint(name="latest")
+        self.agent.planner.update_step(1, "completed")
+        self.agent.run("ok")
+        cp = self.agent.checkpoint_store.load_latest(sid)
+        self.assertEqual(cp["plan"]["steps"][0]["status"], "completed")
+
+    def test_restore_rebinds_session_scoped_collaborators_on_fork_and_cross_session(self):
+        root = Path(self.temp.name)
+        iso_ws, iso_data = root / "iso-ws", root / "iso-data"
+        iso_ws.mkdir(); iso_data.mkdir()
+        agent = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock", workspace_dir=iso_ws,
+                               data_dir=iso_data, enable_reflection=False,
+                               conversation_isolated=True),
+            llm=MockLLMProvider(),
+        )
+        old_sid = agent.session_id
+        self.assertEqual(agent.webapp_host.route_prefix, f"/apps/{old_sid}/")
+        self.assertEqual(agent.game_sandbox.route_prefix, f"/games/{old_sid}/")
+        self.assertEqual(
+            agent.telemetry.persistence_path,
+            iso_data / f"usage_{old_sid}.json",
+        )
+        agent.save_checkpoint(name="latest")
+        res = agent.restore_checkpoint_for_resume(old_sid, fork=True)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["forked"])
+        new_sid = agent.session_id
+        self.assertNotEqual(new_sid, old_sid)
+        self.assertEqual(agent.webapp_host.route_prefix, f"/apps/{new_sid}/")
+        self.assertEqual(agent.game_sandbox.route_prefix, f"/games/{new_sid}/")
+        self.assertEqual(
+            agent.telemetry.persistence_path,
+            iso_data / f"usage_{new_sid}.json",
+        )
+
+        other = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock", workspace_dir=iso_ws,
+                               data_dir=iso_data, enable_reflection=False,
+                               conversation_isolated=True),
+            llm=MockLLMProvider(),
+        )
+        self.assertNotEqual(other.session_id, old_sid)
+        res2 = other.restore_checkpoint_for_resume(old_sid)
+        self.assertTrue(res2["ok"])
+        self.assertFalse(res2["forked"])
+        self.assertEqual(other.session_id, old_sid)
+        self.assertEqual(other.webapp_host.route_prefix, f"/apps/{old_sid}/")
+        self.assertEqual(other.game_sandbox.route_prefix, f"/games/{old_sid}/")
+        self.assertEqual(
+            other.telemetry.persistence_path,
+            iso_data / f"usage_{old_sid}.json",
+        )
+
+    def test_restore_fails_when_planner_restore_budget_raises(self):
+        sid = self.agent.session_id
+        self.agent.save_checkpoint(name="latest")
+        self.agent.planner.create_plan("current goal", ["x"])
+        original = self.agent.planner.restore_budget
+
+        def boom(snapshot):
+            raise RuntimeError("budget boom")
+
+        self.agent.planner.restore_budget = boom
+        try:
+            res = self.agent.restore_checkpoint_for_resume(sid)
+        finally:
+            self.agent.planner.restore_budget = original
+        self.assertFalse(res["ok"])
+        self.assertIn("budget boom", res.get("error", ""))
+        self.assertEqual(self.agent.planner.get_plan()["goal"], "current goal")
+
+    def test_restore_fails_when_planner_save_raises(self):
+        sid = self.agent.session_id
+        self.agent.save_checkpoint(name="latest")
+        original = self.agent.planner._save
+
+        def boom(plan):
+            raise RuntimeError("save boom")
+
+        self.agent.planner._save = boom
+        try:
+            res = self.agent.restore_checkpoint_for_resume(sid)
+        finally:
+            self.agent.planner._save = original
+        self.assertFalse(res["ok"])
+        self.assertIn("save boom", res.get("error", ""))
+
+    def test_restore_rejects_existing_session_checkpoint_from_other_profile(self):
+        other_data = Path(self.temp.name) / "other-data"
+        other_data.mkdir()
+        other = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock",
+                               workspace_dir=self.agent.config.workspace_dir,
+                               data_dir=other_data, enable_reflection=False),
+            llm=MockLLMProvider(),
+            session_store=self.agent.session_store,
+            initial_session_id=self.agent.session_id,
+        )
+        res = other.restore_checkpoint_for_resume(self.agent.session_id)
+        self.assertFalse(res["ok"])
+        self.assertIn("checkpoint", res.get("error", "").lower())
+
+    def test_resume_task_session_id_and_fork_flag_wires_restore(self):
+        sid = self.agent.session_id
+        self.agent.save_checkpoint(name="latest")
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.config.auto_review_rounds = 0
+        self.agent.llm = MockLLMProvider(
+            handler=lambda messages, system_prompt, tools: LLMResponse(content="resumed reply")
+        )
+        reply = self.agent.resume_task("continue", session_id=sid, fork=True)
+        self.assertIn("resumed reply", reply)
+        self.assertTrue(self.agent.session_id != sid)
+        fork_msgs = self.agent.session_store.get_session_messages(self.agent.session_id)
+        self.assertTrue(any("start" in str(m.get("content")) for m in fork_msgs))
+        old_msgs = self.agent.session_store.get_session_messages(sid)
+        self.assertFalse(any("resumed reply" in str(m.get("content")) for m in old_msgs))
+
+    def test_legacy_checkpoint_resets_turn_modified_files_and_snapshot(self):
+        sid = self.agent.session_id
+        self.agent._turn_modified_files = ["stale.txt"]
+        self.agent._last_turn_snapshot_id = "stale-snap"
+        legacy_path = self.agent.config.data_dir / "checkpoints" / "legacy-clean.json"
+        legacy_path.write_text(json.dumps({
+            "session_id": sid,
+            "frozen_system_prompt": "legacy prompt",
+            "messages": [],
+            "plan": {"goal": "legacy", "status": "active",
+                     "steps": [{"step_id": 1, "title": "s", "status": "pending"}]},
+        }), encoding="utf-8")
+        self.agent.load_checkpoint(legacy_path)
+        self.assertEqual(self.agent._turn_modified_files, [])
+        self.assertIsNone(self.agent._last_turn_snapshot_id)
+
+    def test_failed_status_does_not_mark_active_turn_state_completed(self):
+        plan = self.agent.planner._normalise_plan({
+            "goal": "failed goal",
+            "status": "failed",
+            "steps": [{"step_id": 1, "title": "s", "status": "failed"}],
+        })
+        self.agent.planner._save(plan)
+        self.agent.save_checkpoint(name="latest")
+        cp = self.agent.checkpoint_store.load_latest(self.agent.session_id)
+        self.assertEqual(cp["status"], "failed")
+        self.assertEqual(cp["active_turn_state"], "failed")

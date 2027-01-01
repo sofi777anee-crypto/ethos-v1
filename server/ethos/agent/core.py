@@ -1146,6 +1146,44 @@ class GeneralAIAgent:
             "review": outcome.get("review", {}),
         }
 
+    def _bind_session(self, session_id: str) -> None:
+        """Rebinds session-scoped collaborators when the active session changes."""
+        sid = str(session_id or self.session_id)
+        self.session_id = sid
+        isolated = bool(getattr(self.config, "conversation_isolated", False))
+        app_prefix = f"/apps/{sid}/" if isolated else "/apps/"
+        game_prefix = f"/games/{sid}/" if isolated else "/games/"
+        try:
+            if getattr(self, "webapp_host", None) is not None:
+                self.webapp_host.route_prefix = app_prefix
+        except Exception:
+            pass
+        try:
+            if getattr(self, "game_sandbox", None) is not None:
+                self.game_sandbox.route_prefix = game_prefix
+        except Exception:
+            pass
+        try:
+            canvas = getattr(self, "design_canvas", None)
+            if canvas is not None and hasattr(canvas, "route_prefix"):
+                canvas.route_prefix = f"/designs/{sid}/" if isolated else "/designs/"
+        except Exception:
+            pass
+        try:
+            if getattr(self, "telemetry", None) is not None:
+                self.telemetry.persistence_path = self.config.data_dir / f"usage_{sid}.json"
+        except Exception:
+            pass
+
+    def _current_turn_id(self) -> str:
+        try:
+            current = getattr(self.telemetry, "_current_turn", None) or {}
+            if isinstance(current, dict):
+                return str(current.get("turn_id") or "")
+        except Exception:
+            pass
+        return ""
+
     def _workspace_key(self) -> str:
         try:
             root = str(Path(self.config.workspace_dir).resolve())
@@ -1235,7 +1273,8 @@ class GeneralAIAgent:
             "plan": plan,
             "goal": goal,
             "active_step_id": active_step_id,
-            "active_turn_state": "active" if status == "active" else "completed",
+            "active_turn_state": status,
+            "turn_id": self._current_turn_id(),
             "modified_files": self._workspace_relative_modified_files(),
             "last_turn_snapshot_id": getattr(self, "_last_turn_snapshot_id", None),
             "budget_snapshot": {
@@ -1265,21 +1304,45 @@ class GeneralAIAgent:
         self.event_bus.emit("checkpoint_saved", path=str(path), session_id=self.session_id)
         return alias_path or path
 
+    def _snapshot_planner_files(self) -> Dict[str, Any]:
+        snapshot: Dict[str, Any] = {}
+        for key, path in (("json", self.planner.json_path), ("md", self.planner.md_path)):
+            p = Path(path)
+            snapshot[key] = p.read_bytes() if p.is_file() else None
+            snapshot[f"{key}_path"] = p
+        return snapshot
+
+    def _restore_planner_files(self, snapshot: Dict[str, Any]) -> None:
+        for key in ("json", "md"):
+            path = snapshot.get(f"{key}_path")
+            if path is None:
+                continue
+            content = snapshot.get(key)
+            try:
+                if content is None:
+                    if Path(path).exists():
+                        Path(path).unlink()
+                else:
+                    Path(path).write_bytes(content)
+            except OSError:
+                pass
+
     def _apply_checkpoint_payload(
         self, payload: Dict[str, Any], session_id: Optional[str] = None
     ) -> None:
         target_sid = str(session_id or payload.get("session_id") or self.session_id)
-        self.session_id = target_sid
         frozen = payload.get("frozen_system_prompt")
         if isinstance(frozen, str) and frozen:
-            self._frozen_system_prompt = frozen
+            new_prompt = frozen
         elif not getattr(self, "_frozen_system_prompt", ""):
-            self._frozen_system_prompt = self._assemble_system_prompt()
-        self.conversation.clear()
+            new_prompt = self._assemble_system_prompt()
+        else:
+            new_prompt = self._frozen_system_prompt
+        new_messages: List[Message] = []
         for item in payload.get("messages", []) or []:
             if not isinstance(item, dict) or not item.get("role"):
                 continue
-            self.conversation.add(
+            new_messages.append(
                 Message(
                     role=str(item.get("role")),
                     content=str(item.get("content") or ""),
@@ -1290,44 +1353,45 @@ class GeneralAIAgent:
                 )
             )
         plan = payload.get("plan")
+        normalized_plan = None
         if isinstance(plan, dict) and plan.get("steps"):
-            try:
-                self.planner._save(self.planner._normalise_plan(plan))
-            except Exception:
-                try:
-                    self.planner._save(plan)
-                except Exception:
-                    pass
+            normalized_plan = self.planner._normalise_plan(plan)
         snapshot = payload.get("budget_snapshot")
+        planner_snapshot = self._snapshot_planner_files()
         try:
+            if normalized_plan is not None:
+                self.planner._save(normalized_plan)
             self.planner.restore_budget(snapshot if isinstance(snapshot, dict) else {})
         except Exception:
-            pass
+            self._restore_planner_files(planner_snapshot)
+            raise
         try:
             self.planner.reset_observations()
         except Exception:
             pass
-        if "modified_files" in payload and isinstance(payload.get("modified_files"), list):
-            self._turn_modified_files = [
-                str(p) for p in payload.get("modified_files") or [] if str(p).strip()
-            ]
-        if "last_turn_snapshot_id" in payload:
-            snap = payload.get("last_turn_snapshot_id")
-            self._last_turn_snapshot_id = str(snap) if snap else None
+        self._bind_session(target_sid)
+        self._frozen_system_prompt = new_prompt
+        self.conversation.clear()
+        for message in new_messages:
+            self.conversation.add(message)
+        modified = payload.get("modified_files")
+        self._turn_modified_files = (
+            [str(p) for p in modified if str(p).strip()]
+            if isinstance(modified, list)
+            else []
+        )
+        snap = payload.get("last_turn_snapshot_id")
+        self._last_turn_snapshot_id = str(snap) if snap else None
         self.event_bus.emit("checkpoint_loaded", session_id=self.session_id)
 
     def load_checkpoint(self, checkpoint_path: Path) -> None:
-        payload: Optional[Any] = None
         path = Path(checkpoint_path)
-        if path.is_file():
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, TypeError):
-                payload = None
-        if not isinstance(payload, dict):
-            fallback = self.checkpoint_store.load_latest(str(checkpoint_path))
-            if isinstance(fallback, dict):
-                payload = fallback
+        if not path.is_file():
+            raise ValueError(f"Invalid checkpoint: {checkpoint_path}")
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            raise ValueError(f"Invalid checkpoint: {checkpoint_path}") from exc
         if not isinstance(payload, dict):
             raise ValueError(f"Invalid checkpoint: {checkpoint_path}")
         self._apply_checkpoint_payload(payload)
@@ -1481,14 +1545,20 @@ class GeneralAIAgent:
         checkpoint_session_id = stored_sid
         should_fork = bool(fork) or self._checkpoint_has_newer_messages(payload, stored_sid)
         forked = False
+        fork_sid = ""
         try:
             if should_fork:
-                new_sid = self._create_resume_fork(stored_sid, payload)
-                self._apply_checkpoint_payload(payload, session_id=new_sid)
+                fork_sid = self._create_resume_fork(stored_sid, payload)
+                self._apply_checkpoint_payload(payload, session_id=fork_sid)
                 forked = True
             else:
                 self._apply_checkpoint_payload(payload, session_id=stored_sid)
         except Exception as exc:
+            if fork_sid:
+                try:
+                    self.session_store.delete_session(fork_sid)
+                except Exception:
+                    pass
             return _failure(f"Failed to restore checkpoint: {exc}")
         self._active_turn_t0 = time.perf_counter()
         try:
@@ -1516,14 +1586,69 @@ class GeneralAIAgent:
             "remaining_steps": remaining,
         }
 
+    @staticmethod
+    def _checkpoint_plan_signature(plan: Dict[str, Any]) -> str:
+        if not isinstance(plan, dict):
+            return ""
+        steps = []
+        raw_steps = plan.get("steps")
+        if isinstance(raw_steps, list):
+            for step in raw_steps:
+                if not isinstance(step, dict):
+                    continue
+                steps.append({
+                    "step_id": step.get("step_id"),
+                    "title": step.get("title"),
+                    "status": step.get("status"),
+                    "notes": step.get("notes"),
+                    "depends_on": step.get("depends_on"),
+                    "attempts": step.get("attempts"),
+                    "last_error": step.get("last_error"),
+                })
+        metrics = plan.get("metrics") if isinstance(plan.get("metrics"), dict) else {}
+        budget = plan.get("budget") if isinstance(plan.get("budget"), dict) else {}
+        data = {
+            "goal": str(plan.get("goal") or ""),
+            "status": str(plan.get("status") or ""),
+            "phase": str(plan.get("phase") or ""),
+            "revision": int(plan.get("revision") or 1),
+            "steps": steps,
+            "metrics": {
+                "tool_calls": int(metrics.get("tool_calls") or 0),
+                "cost_usd": round(float(metrics.get("cost_usd") or 0.0), 6),
+                "elapsed_seconds": round(float(metrics.get("elapsed_seconds") or 0.0), 4),
+            },
+            "budget": {
+                "max_seconds": budget.get("max_seconds"),
+                "max_tool_calls": budget.get("max_tool_calls"),
+                "max_cost_usd": budget.get("max_cost_usd"),
+            },
+        }
+        return json.dumps(data, ensure_ascii=False, sort_keys=True, default=str)
+
     def _maybe_save_checkpoint_on_finalize(self) -> None:
         if self._is_subagent or not getattr(self.config, "auto_checkpoint", True):
             return
         try:
             plan = self.planner.get_plan()
-            status = self._checkpoint_status_from_plan(plan if isinstance(plan, dict) else {})
-            if status == "active" and self.checkpoint_store.load_latest(self.session_id) is not None:
-                return
+            if not isinstance(plan, dict):
+                plan = {}
+            existing = self.checkpoint_store.load_latest(self.session_id)
+            if isinstance(existing, dict):
+                existing_plan = existing.get("plan")
+                if not isinstance(existing_plan, dict):
+                    existing_plan = {}
+                same_plan = (
+                    self._checkpoint_plan_signature(existing_plan)
+                    == self._checkpoint_plan_signature(plan)
+                )
+                current_turn = self._current_turn_id()
+                same_turn = bool(
+                    current_turn
+                    and str(existing.get("turn_id") or "") == current_turn
+                )
+                if same_plan and not same_turn:
+                    return
             self.save_checkpoint(name="latest")
         except Exception:
             pass
@@ -3420,8 +3545,6 @@ class GeneralAIAgent:
                     consecutive_tool_errors = 0
             else:
                 consecutive_tool_errors = 0
-            if self.config.auto_checkpoint and not self._is_subagent:
-                self.save_checkpoint(name="latest")
             now_elapsed = max(0.0, time.perf_counter() - self._active_turn_t0)
             turn_cost = max(0.0, float(getattr(self.telemetry, "estimated_cost_usd", 0.0) or 0.0) - budget_turn_cost_base)
             try:
@@ -3436,6 +3559,11 @@ class GeneralAIAgent:
             budget_elapsed_seen = now_elapsed
             budget_calls_seen = calls_used
             budget_cost_seen = turn_cost
+            if self.config.auto_checkpoint and not self._is_subagent:
+                try:
+                    self.save_checkpoint(name="latest")
+                except Exception:
+                    pass
             if budget_state.get("exceeded"):
                 reasons = list(budget_state.get("reasons") or [])
                 self.event_bus.emit(
@@ -3728,7 +3856,8 @@ class GeneralAIAgent:
 
     def reset_conversation(self) -> None:
         self.conversation.clear()
-        self.session_id = self.session_store.new_session(title="interactive")
+        new_sid = self.session_store.new_session(title="interactive")
+        self._bind_session(new_sid)
         self._frozen_system_prompt = self._assemble_system_prompt()
 
 
