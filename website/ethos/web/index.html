@@ -278,6 +278,26 @@
     .btn-save { background: #71717a; color: #fff; border: none; border-radius: 12px; padding: 12px; font-size: 14.5px; font-weight: 600; cursor: pointer; font-family: inherit; }
     .btn-save.ready { background: #18181b; }
     .btn-cancel { background: #f4f4f5; color: #27272a; border: none; border-radius: 12px; padding: 12px; font-size: 14.5px; font-weight: 500; cursor: pointer; font-family: inherit; }
+    .confirm-modal-desc { margin: 0; font-size: 14px; line-height: 1.55; color: var(--muted); }
+    .confirm-detail { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+    .confirm-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+    .confirm-detail code, .confirm-detail span:not(.confirm-label) { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .resume-banner { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+    .resume-banner[hidden] { display: none; }
+    .resume-banner-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .resume-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .resume-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .resume-goal { font-size: 13.5px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .resume-meta { font-size: 12px; color: var(--muted); }
+    .resume-btn { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 10px; padding: 7px 12px; background: #18181b; color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    body.dark .resume-btn { background: #f4f4f5; color: #18181b; }
+    .plan-card { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text); }
+    .plan-card[hidden] { display: none; }
+    .plan-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-weight: 600; }
+    .plan-card-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+    .plan-card-incomplete { font-size: 12px; color: #b45309; overflow-wrap: anywhere; }
+    .autonomy-status { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+    .autonomy-status[hidden] { display: none; }
 
     /* Full-Screen Sheets */
     .sheet-page { position: fixed; inset: 0; background: var(--bg); z-index: 55; display: none; flex-direction: column; }
@@ -1006,6 +1026,7 @@
         <span id="session-title-label">Active Task</span>
         <div class="meta-tags" id="session-tags"></div>
       </div>
+      <div id="resume-banner" class="resume-banner" role="region" aria-label="Resumable tasks" hidden></div>
       <div id="chat" style="display:flex;flex-direction:column;gap:20px;"></div>
     </div>
   </main>
@@ -1877,6 +1898,20 @@
     <div class="modal" id="modal-content"></div>
   </div>
 
+  <!-- Tool Confirmation Modal -->
+  <div class="modal-backdrop" id="confirm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" tabindex="-1" onclick="if(event.target===this) closeConfirmationModal()">
+    <div class="modal confirm-modal">
+      <h3 id="confirm-modal-title">Approve tool</h3>
+      <p class="confirm-modal-desc" id="confirm-modal-desc">This action requires your approval.</p>
+      <div class="confirm-detail"><span class="confirm-label">Tool</span><code id="confirm-modal-tool"></code></div>
+      <div class="confirm-detail"><span class="confirm-label">Reason</span><span id="confirm-modal-reason"></span></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-cancel" id="confirm-modal-deny" onclick="resolveConfirmation(window._activeConfirmationId, false)">Deny</button>
+        <button type="button" class="btn-save ready" id="confirm-modal-approve" onclick="resolveConfirmation(window._activeConfirmationId, true)">Approve</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Slide-over Workspace Drawer -->
   <div class="drawer-backdrop" id="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Workspace tools" tabindex="-1" onclick="if(event.target===this) closeDrawer()">
     <div class="drawer">
@@ -2578,6 +2613,253 @@
       };
       const pair = labels[key] || [key, key];
       return pair[isAr ? 0 : 1];
+    }
+
+    // ===== Conversation autonomy: resumable tasks, plan progress, approvals =====
+    let _resumableTasks = [];
+    let _activeAgentBlock = null;
+
+    async function loadResumableTasks() {
+      if (!["account", "local_open"].includes(window.ethosSessionState)) {
+        _resumableTasks = [];
+        renderResumableTasks();
+        return;
+      }
+      try {
+        const res = await fetch("/api/sessions/resume");
+        if (!res.ok) return;
+        const data = await res.json();
+        _resumableTasks = Array.isArray(data.resumable) ? data.resumable : [];
+        renderResumableTasks();
+      } catch (_) {}
+    }
+
+    function renderResumableTasks() {
+      const host = document.getElementById("resume-banner");
+      if (!host) return;
+      if (!_resumableTasks.length) {
+        host.hidden = true;
+        host.innerHTML = "";
+        return;
+      }
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      const esc = (value) => (typeof escapeHtml === "function" ? escapeHtml(String(value == null ? "" : value)) : String(value == null ? "" : value));
+      const arg = (value) => (typeof jsArg === "function" ? jsArg(value) : esc(JSON.stringify(String(value == null ? "" : value))));
+      const rows = _resumableTasks.map((task) => {
+        const sid = String(task.session_id || "");
+        const goal = String(task.goal || "").trim() || localized("Untitled task");
+        const remaining = Math.max(0, Number(task.remaining_steps || 0));
+        const remainingText = remaining === 1
+          ? localized("1 step remaining")
+          : `${remaining} ${localized("steps remaining")}`;
+        return `<div class="resume-item">
+          <div class="resume-copy">
+            <div class="resume-goal">${esc(goal)}</div>
+            <div class="resume-meta">${esc(remainingText)}</div>
+          </div>
+          <button type="button" class="resume-btn" onclick="resumeTask(${arg(sid)})">${esc(localized("Resume task"))}</button>
+        </div>`;
+      }).join("");
+      host.innerHTML = `<div class="resume-banner-title">${esc(localized("Resumable tasks"))}</div>${rows}`;
+      host.hidden = false;
+    }
+
+    async function resumeTask(sessionId) {
+      const sid = String(sessionId || "").trim();
+      if (!sid) return;
+      if (_isWorking) {
+        showToast(typeof _webTx === "function" ? _webTx("Please wait for the current task to finish.") : "Please wait for the current task to finish.");
+        return;
+      }
+      await submitPrompt({ resumeSessionId: sid });
+    }
+
+    function _setAutonomyStatus(block, text) {
+      if (!block) return;
+      const el = block.querySelector(".autonomy-status");
+      if (!el) return;
+      el.textContent = String(text || "");
+      el.hidden = !String(text || "").trim();
+    }
+
+    function handleResumedEvent(block, payload) {
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      const forked = Boolean(data.forked);
+      const remaining = Math.max(0, Number(data.remaining_steps || 0));
+      const remainingText = remaining === 1
+        ? localized("1 step remaining")
+        : `${remaining} ${localized("steps remaining")}`;
+      const headline = localized(forked ? "Task resumed in a new branch" : "Task resumed in place");
+      _setAutonomyStatus(block, `${headline} · ${remainingText}`);
+      if (data.session_id) {
+        try { setActiveConversationId(String(data.session_id)); } catch (_) {}
+      }
+      if (!forked) {
+        const ids = new Set([String(data.checkpoint_session_id || ""), String(data.session_id || "")].filter(Boolean));
+        _resumableTasks = _resumableTasks.filter((item) => !ids.has(String(item.session_id || "")));
+        renderResumableTasks();
+      }
+    }
+
+    function _renderPlanCard(block, payload, incomplete = false) {
+      if (!block) return;
+      const host = block.querySelector(".plan-card");
+      if (!host) return;
+      const state = block._planState || (block._planState = { goal: "", steps: [] });
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const planObj = (data.plan && typeof data.plan === "object") ? data.plan : null;
+      const incomingGoal = String(data.goal || (planObj && planObj.goal) || "").trim();
+      if (incomingGoal) state.goal = incomingGoal;
+      const incomingSteps = Array.isArray(data.steps)
+        ? data.steps
+        : (planObj && Array.isArray(planObj.steps) ? planObj.steps : null);
+      if (incomingSteps) {
+        const normalized = incomingSteps
+          .filter((step) => step && typeof step === "object")
+          .map((step) => ({ ...step }));
+        if (incomplete && state.steps.length) {
+          const byId = new Map(normalized.map((step) => [String(step.step_id), step]));
+          state.steps = state.steps.map((step) => byId.get(String(step.step_id)) || step);
+        } else {
+          state.steps = normalized;
+        }
+      }
+      const steps = Array.isArray(state.steps) ? state.steps : [];
+      const total = steps.length;
+      const completed = steps.filter((step) => String(step.status || "") === "completed").length;
+      const current = steps.find((step) => String(step.status || "") === "in_progress")
+        || steps.find((step) => ["pending", "failed", "blocked"].includes(String(step.status || "")));
+      const activeCount = steps.filter((step) => ["pending", "in_progress"].includes(String(step.status || ""))).length;
+      const remaining = data.remaining !== undefined && Number.isFinite(Number(data.remaining))
+        ? Math.max(0, Number(data.remaining))
+        : activeCount;
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      const esc = (value) => (typeof escapeHtml === "function" ? escapeHtml(String(value == null ? "" : value)) : String(value == null ? "" : value));
+      if (!state.goal && !total && !incomplete) {
+        host.hidden = true;
+        return;
+      }
+      const goalText = state.goal || localized("Task plan");
+      const progressText = `${completed}/${total} ${localized("completed")}`;
+      const currentText = current
+        ? `#${esc(current.step_id == null ? "" : current.step_id)} ${esc(current.title || "")}`.trim()
+        : "";
+      const remainingText = incomplete
+        ? `<div class="plan-card-incomplete">${esc(localized("Plan incomplete"))}: ${remaining} ${esc(localized("steps remaining"))}</div>`
+        : "";
+      host.innerHTML = `<div class="plan-card-head"><span>${esc(goalText)}</span><span>${esc(progressText)}</span></div>`
+        + (currentText ? `<div class="plan-card-meta">${esc(localized("Current step"))}: ${currentText}</div>` : "")
+        + remainingText;
+      host.hidden = false;
+    }
+
+    function _renderSelfReviewStatus(block, payload, started) {
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const round = data.round ? ` ${data.round}` : "";
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      if (started) {
+        _setAutonomyStatus(block, `${localized("Self-review started")}${round}…`);
+        return;
+      }
+      let outcome = localized("Self-review found issues");
+      if (data.error) outcome = localized("Self-review unavailable");
+      else if (data.passed) outcome = localized("Self-review passed");
+      _setAutonomyStatus(block, `${localized("Self-review completed")}${round}: ${outcome}`);
+    }
+
+    function handleConfirmationRequired(payload) {
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const id = String(data.id || "").trim();
+      if (!id) return;
+      window._activeConfirmationId = id;
+      const modal = document.getElementById("confirm-modal-backdrop");
+      const title = document.getElementById("confirm-modal-title");
+      const desc = document.getElementById("confirm-modal-desc");
+      const toolEl = document.getElementById("confirm-modal-tool");
+      const reasonEl = document.getElementById("confirm-modal-reason");
+      const denyBtn = document.getElementById("confirm-modal-deny");
+      const approveBtn = document.getElementById("confirm-modal-approve");
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      if (title) title.textContent = localized("Approve tool");
+      if (desc) desc.textContent = localized("This action requires your approval.");
+      if (toolEl) toolEl.textContent = String(data.tool || "");
+      if (reasonEl) reasonEl.textContent = String(data.reason || "");
+      if (denyBtn) denyBtn.disabled = false;
+      if (approveBtn) approveBtn.disabled = false;
+      if (modal) modal.classList.add("open");
+    }
+
+    async function resolveConfirmation(id, approved) {
+      const confirmationId = String(id || window._activeConfirmationId || "").trim();
+      if (!confirmationId) return;
+      const denyBtn = document.getElementById("confirm-modal-deny");
+      const approveBtn = document.getElementById("confirm-modal-approve");
+      if (denyBtn) denyBtn.disabled = true;
+      if (approveBtn) approveBtn.disabled = true;
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      try {
+        const res = await fetch("/api/chat/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmation_id: confirmationId, approved: Boolean(approved) })
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) {}
+        if (!res.ok) {
+          if (denyBtn) denyBtn.disabled = false;
+          if (approveBtn) approveBtn.disabled = false;
+          showToast(localized(data.error || "Could not send your decision"));
+          if (res.status === 404 || res.status === 409) closeConfirmationModal({ deny: false });
+        }
+      } catch (_) {
+        if (denyBtn) denyBtn.disabled = false;
+        if (approveBtn) approveBtn.disabled = false;
+        showToast(localized("Could not send your decision"));
+      }
+    }
+
+    function closeConfirmationModal(options = {}) {
+      const activeId = String(window._activeConfirmationId || "");
+      const shouldDeny = !(options && options.deny === false);
+      window._activeConfirmationId = "";
+      const modal = document.getElementById("confirm-modal-backdrop");
+      if (modal) modal.classList.remove("open");
+      if (shouldDeny && activeId) resolveConfirmation(activeId, false);
+    }
+    window.closeConfirmationModal = closeConfirmationModal;
+
+    function handleConfirmationResolved(payload) {
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const id = String(data.id || "");
+      if (!id || id === String(window._activeConfirmationId || "")) {
+        window._activeConfirmationId = "";
+        const modal = document.getElementById("confirm-modal-backdrop");
+        if (modal) modal.classList.remove("open");
+      }
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      _setAutonomyStatus(_activeAgentBlock, localized(data.approved ? "Tool approved" : "Tool denied"));
+    }
+
+    function handleConfirmationTimeout(payload) {
+      const data = (payload && typeof payload === "object") ? payload : {};
+      const id = String(data.id || "");
+      if (!id || id === String(window._activeConfirmationId || "")) {
+        window._activeConfirmationId = "";
+        const modal = document.getElementById("confirm-modal-backdrop");
+        if (modal) modal.classList.remove("open");
+      }
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      _setAutonomyStatus(_activeAgentBlock, localized("Tool request timed out"));
+    }
+
+    function _closePendingConfirmationOnStreamEnd(block) {
+      if (!window._activeConfirmationId) return;
+      window._activeConfirmationId = "";
+      const modal = document.getElementById("confirm-modal-backdrop");
+      if (modal) modal.classList.remove("open");
+      const localized = (text) => (typeof _webTx === "function" ? _webTx(text) : text);
+      _setAutonomyStatus(block, localized("Tool denied"));
     }
 
     async function updateMeta(patch, toastMsg) {
@@ -3420,7 +3702,9 @@
         </div>
         <div class="agent-duration" hidden></div>
         <div class="agent-intro"></div>
+        <div class="plan-card" hidden></div>
         <div class="step-chips"></div>
+        <div class="autonomy-status" role="status" hidden></div>
         <div class="agent-body"></div>
         <div class="agent-thinking" hidden role="status"><span class="thinking-inline"><span class="ai-orb"></span><span class="working-glow">${chatUIText("thinking")}</span></span></div>
         <div class="agent-artifacts"></div>
@@ -3588,27 +3872,37 @@
       }
     }
 
-    async function submitPrompt() {
-      const rawText = input.value.trim();
-      if (!rawText) return;
+    async function submitPrompt(opts = {}) {
+      const resumeSessionId = String((opts && opts.resumeSessionId) || "").trim();
+      const rawText = resumeSessionId ? "" : input.value.trim();
+      if (!rawText && !resumeSessionId) return;
       if (_isWorking) {
         showSendChoice(rawText);
         return;
       }
-      const text = _activeComposerMode ? (_activeComposerMode.promptPrefix + rawText) : rawText;
-      clearComposerMode();
-      input.value = "";
-      input.style.height = "auto";
-      sendBtn.classList.remove("active");
-      updateComposerAction();
+      const text = resumeSessionId ? "" : (_activeComposerMode ? (_activeComposerMode.promptPrefix + rawText) : rawText);
+      if (!resumeSessionId) {
+        clearComposerMode();
+        input.value = "";
+        input.style.height = "auto";
+        sendBtn.classList.remove("active");
+        updateComposerAction();
+      }
       const oldSugg = document.getElementById("sugg-row");
       if (oldSugg) oldSugg.remove();
       const pr = document.getElementById("tpl-pills-row");
       if (pr) pr.style.display = "none";
 
-      appendUserBubble(text);
+      const resumedTask = resumeSessionId
+        ? (_resumableTasks.find((item) => String(item.session_id || "") === resumeSessionId) || null)
+        : null;
+      const bubbleText = resumeSessionId
+        ? (_webTx("Resume task") + (resumedTask && resumedTask.goal ? `: ${resumedTask.goal}` : ""))
+        : text;
+      appendUserBubble(bubbleText);
       const block = createAgentBlock(text);
       block._startedAt = Date.now();
+      _activeAgentBlock = block;
       const bodyEl = block.querySelector(".agent-body");
       const chipsEl = block.querySelector(".step-chips");
       renderInlineThinking(bodyEl, "thinking");
@@ -3620,10 +3914,13 @@
       let sawDone = false;
       const pendingToolRows = new Map();
       try {
+        const requestBody = resumeSessionId
+          ? { message: "", request_id: requestID, resume: true, resume_session_id: resumeSessionId }
+          : { message: text, request_id: requestID };
         const res = await fetch("/api/chat/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text, request_id: requestID }),
+          body: JSON.stringify(requestBody),
           signal: _activeAbort.signal
         });
         if (!res.ok) {
@@ -3673,6 +3970,14 @@
             }
             if (ev.file || ev.site) renderArtifact(block, ev);
             if (ev.session_title) applySessionTitle(ev.session_title);
+            if (ev.resumed) handleResumedEvent(block, ev.resumed);
+            if (ev.plan) _renderPlanCard(block, ev.plan, false);
+            if (ev.plan_incomplete) _renderPlanCard(block, ev.plan_incomplete, true);
+            if (ev.self_review_started) _renderSelfReviewStatus(block, ev.self_review_started, true);
+            if (ev.self_review_completed) _renderSelfReviewStatus(block, ev.self_review_completed, false);
+            if (ev.confirmation_required) handleConfirmationRequired(ev.confirmation_required);
+            if (ev.confirmation_resolved) handleConfirmationResolved(ev.confirmation_resolved);
+            if (ev.confirmation_timeout) handleConfirmationTimeout(ev.confirmation_timeout);
             if (ev.tool_preparing) {
               showPreparingTool(block, ev.tool_preparing);
               renderInlineThinking(bodyEl, "working");
@@ -3798,12 +4103,15 @@
         finishAgentBlock(block, err.name === "AbortError" ? "stopped" : "failed");
         setWorkingUI(false, err.name === "AbortError" ? "Stopped" : "Failed");
       } finally {
+        _closePendingConfirmationOnStreamEnd(block);
         if (!sawDone) {
           try { await fetch("/api/chat/cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({request_id: requestID})}); } catch (_) {}
         }
+        _activeAgentBlock = null;
         block.querySelector(".agent-thinking").hidden = true;
         _activeAbort = null;
         processNextComposerMessage();
+        if (["account", "local_open"].includes(window.ethosSessionState)) loadResumableTasks();
       }
       renderSuggestions();
     }
@@ -5130,7 +5438,34 @@
       "Could not update game": "تعذّر تحديث اللعبة",
       "Mobile app deleted": "تم حذف تطبيق الجوال",
       "Could not update mobile app": "تعذّر تحديث تطبيق الجوال",
-      "ZIP exported": "تم تصدير ZIP"
+      "ZIP exported": "تم تصدير ZIP",
+      "Resume task": "استئناف المهمة",
+      "Resumable tasks": "المهام القابلة للاستئناف",
+      "Untitled task": "مهمة بلا عنوان",
+      "steps remaining": "خطوات متبقية",
+      "1 step remaining": "خطوة واحدة متبقية",
+      "Task resumed in place": "تم استئناف المهمة من حيث توقفت",
+      "Task resumed in a new branch": "تم استئناف المهمة في فرع جديد",
+      "Please wait for the current task to finish.": "يرجى الانتظار حتى انتهاء المهمة الحالية.",
+      "Task plan": "خطة المهمة",
+      "Current step": "الخطوة الحالية",
+      "Plan incomplete": "الخطة غير مكتملة",
+      "completed": "مكتملة",
+      "Self-review started": "بدأت المراجعة الذاتية",
+      "Self-review completed": "اكتملت المراجعة الذاتية",
+      "Self-review passed": "نجحت المراجعة الذاتية",
+      "Self-review found issues": "وجدت المراجعة الذاتية ملاحظات",
+      "Self-review unavailable": "تعذّرت المراجعة الذاتية",
+      "Approve tool": "الموافقة على الأداة",
+      "This action requires your approval.": "يتطلب هذا الإجراء موافقتك.",
+      "Tool": "الأداة",
+      "Reason": "السبب",
+      "Approve": "موافقة",
+      "Deny": "رفض",
+      "Tool approved": "تمت الموافقة على الأداة",
+      "Tool denied": "تم رفض الأداة",
+      "Tool request timed out": "انتهت مهلة طلب الأداة",
+      "Could not send your decision": "تعذّر إرسال قرارك"
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
     function _webTx(text) {
@@ -6943,6 +7278,7 @@
       });
       await openHomeView();
       await loadHistory();
+      await loadResumableTasks();
       showToast('Welcome, ' + data.email.split('@')[0]);
     } catch (e) {
       errEl.textContent = 'Server unavailable. You can continue as Local Guest.';
@@ -6960,6 +7296,7 @@
     localStorage.setItem('ethos_guest', '1');
     hideAuthPage();
     openHomeView();
+    loadResumableTasks();
   }
 
   async function showPublicShare(token) {
@@ -7014,11 +7351,13 @@
     else if (!hasAuth) {
       await openHomeView();
       await loadHistory();
+      await loadResumableTasks();
     }
     else {
       await openHomeView();
       await loadHistory();
       await loadProfileState();
+      await loadResumableTasks();
     }
   })();
 
@@ -7719,6 +8058,7 @@
     'profile-subpage': 'closeSubPage',
     'file-editor-page': 'closeFileEditor',
     'modal-backdrop': 'closeModal',
+    'confirm-modal-backdrop': 'closeConfirmationModal',
     'drawer-backdrop': 'closeDrawer',
     'ethos-auth-modal': 'closeAuthModal',
     'ethos-hub-modal': 'closeWorkspaceHub',

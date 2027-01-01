@@ -14,6 +14,8 @@ from agent.llm import LLMResponse, MockLLMProvider, ToolCall
 from agent.planner import TaskPlanner
 from agent.server import create_http_server
 
+ROOT = Path(__file__).resolve().parents[2]
+
 
 class CheckpointStoreTests(unittest.TestCase):
     def setUp(self):
@@ -1511,3 +1513,33 @@ class ServerAutonomyTests(_ServerCase):
         self.assertIn("تمت المعاينة بعد الموافقة.", events[-1].get("reply", ""))
         self.assertTrue(results)
         self.assertIn("confirmation_denied", results[0])
+
+
+class AutonomyWebTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "website/ethos/web/index.html").read_text(encoding="utf-8")
+
+    def test_resume_and_confirmation_controls_exist(self):
+        for marker in (
+            "async function loadResumableTasks()",
+            "async function resumeTask(",
+            "function handleConfirmationRequired(",
+            "async function resolveConfirmation(",
+            "/api/sessions/resume",
+            "/api/chat/confirm",
+            "resume: true",
+            "confirmation_required",
+            "self_review_completed",
+        ):
+            self.assertIn(marker, self.html)
+
+    def test_autonomy_web_strings_have_arabic_translations(self):
+        for english, arabic in (
+            ("Resume task", "استئناف المهمة"),
+            ("Approve tool", "الموافقة على الأداة"),
+            ("Deny", "رفض"),
+            ("This action requires your approval.", "يتطلب هذا الإجراء موافقتك."),
+            ("Task resumed in a new branch", "تم استئناف المهمة في فرع جديد"),
+        ):
+            self.assertIn(f'"{english}": "{arabic}"', self.html)
