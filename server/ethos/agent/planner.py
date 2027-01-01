@@ -421,6 +421,14 @@ class TaskPlanner:
             "blocked": sum(1 for s in steps if s["status"] == "blocked"),
         }
 
+    def has_incomplete_plan(self) -> bool:
+        """True when an active plan still has pending or in-progress steps."""
+        data = self._load()
+        steps = data.get("steps", [])
+        if not steps or data.get("status") != "active":
+            return False
+        return any(s.get("status") in ("pending", "in_progress") for s in steps)
+
     # ------------------------------------------------------------------
     # Recover / re-plan
     # ------------------------------------------------------------------

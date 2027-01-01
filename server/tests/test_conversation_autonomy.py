@@ -5,6 +5,8 @@ from pathlib import Path
 
 from agent.checkpoints import CheckpointStore
 from agent.config import AgentConfig
+from agent.core import GeneralAIAgent, _fallback_plan_steps, _task_is_nontrivial, should_auto_plan
+from agent.llm import LLMResponse, MockLLMProvider, ToolCall
 from agent.planner import TaskPlanner
 
 
@@ -86,3 +88,156 @@ class PlannerBudgetRestoreTests(unittest.TestCase):
         state = self.planner.check_budget()
         self.assertEqual(state["budget"]["max_tool_calls"], 10)
         self.assertEqual(state["used"]["tool_calls"], 4)
+
+
+class AutoPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        ws, data = root / "ws", root / "data"
+        ws.mkdir(); data.mkdir()
+        self.agent = GeneralAIAgent(
+            config=AgentConfig(provider="mock", model="mock", workspace_dir=ws,
+                               data_dir=data, enable_reflection=False),
+            llm=MockLLMProvider(),
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_should_auto_plan_skips_casual_and_accepts_complex(self):
+        self.assertFalse(should_auto_plan("مرحبا كيف حالك؟", {"intent": "casual_or_qa"}))
+        self.assertTrue(should_auto_plan("ابنِ موقعاً كاملاً لمتجر إلكتروني", {"intent": "code_and_files"}))
+        self.assertTrue(should_auto_plan("ابحث وحلل مصادر هذا الموضوع", {"intent": "research_and_media"}))
+
+    def test_should_auto_plan_skips_empty_and_trivial_requests(self):
+        self.assertFalse(should_auto_plan("", {"intent": "code_and_files"}))
+        self.assertFalse(should_auto_plan("   ", {"intent": "general_task"}))
+        self.assertFalse(should_auto_plan("اكتب ملف", {"intent": "code_and_files"}))
+        self.assertFalse(should_auto_plan("/fast ابن موقع", {"intent": "code_and_files"}))
+        self.assertTrue(should_auto_plan(
+            "خطط ونفذ نظام إدارة مهام كامل مع واجهة وتقارير",
+            {"intent": "general_task"},
+        ))
+        self.assertTrue(_task_is_nontrivial("ابنِ موقعاً كاملاً لمتجر إلكتروني"))
+        self.assertFalse(_task_is_nontrivial("اكتب ملف"))
+
+    def test_fallback_plan_steps_cover_intents(self):
+        for intent in ("code_and_files", "research_and_media", "general_task", "action_followup"):
+            steps = _fallback_plan_steps({"intent": intent}, "ابنِ موقعاً لمتجر")
+            self.assertGreaterEqual(len(steps), 3)
+            self.assertTrue(all(isinstance(s, str) and s.strip() for s in steps))
+
+    def test_bootstrap_creates_plan_with_fallback(self):
+        plan = self.agent._bootstrap_auto_plan("ابنِ موقعاً لمتجر", {"intent": "code_and_files"})
+        self.assertIsNotNone(plan)
+        self.assertGreaterEqual(len(plan["steps"]), 3)
+        self.assertEqual(self.agent.planner.get_plan()["goal"], "ابنِ موقعاً لمتجر")
+
+    def test_bootstrap_uses_model_json_and_reuses_active_plan(self):
+        calls = {"count": 0}
+
+        def handler(messages, system_prompt, tools):
+            calls["count"] += 1
+            if "[auto_plan]" in (system_prompt or ""):
+                return LLMResponse(content=json.dumps({
+                    "steps": [
+                        "تحليل المتطلبات",
+                        "إنشاء الملفات",
+                        "التحقق من النتائج",
+                        "تسليم المشروع",
+                    ]
+                }, ensure_ascii=False))
+            return LLMResponse(content="ok")
+
+        self.agent.llm = MockLLMProvider(handler)
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e))
+        plan = self.agent._bootstrap_auto_plan(
+            "ابنِ موقعاً كاملاً لمتجر إلكتروني", {"intent": "code_and_files"}
+        )
+        self.assertEqual(len(plan["steps"]), 4)
+        self.assertEqual(plan["steps"][0]["title"], "تحليل المتطلبات")
+        created = [e for e in events if e.event_type == "plan_created"]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].payload["goal"], "ابنِ موقعاً كاملاً لمتجر إلكتروني")
+        self.assertEqual(created[0].payload["step_count"], 4)
+        reused = self.agent._bootstrap_auto_plan(
+            "ابنِ موقعاً كاملاً لمتجر إلكتروني", {"intent": "code_and_files"}
+        )
+        self.assertEqual(reused["goal"], plan["goal"])
+        self.assertEqual(calls["count"], 1)
+        self.assertEqual(
+            len([e for e in events if e.event_type == "plan_created"]), 1
+        )
+
+    def test_incomplete_plan_gate_nudges_and_emits_incomplete_when_exhausted(self):
+        self.agent.planner.create_plan("goal", ["step one", "step two"])
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e.event_type))
+        # a scripted provider that never calls tools or updates the plan
+        self.agent.llm = MockLLMProvider(
+            handler=lambda messages, system_prompt, tools: LLMResponse(content="done")
+        )
+        reply = self.agent.run("اكمل المهمة")
+        self.assertIn("plan_incomplete", events)
+        self.assertEqual(self.agent.planner.get_plan_summary()["status"], "active")
+        self.assertTrue(any(s["status"] != "completed" for s in self.agent.planner.get_plan_summary()["steps"]))
+        self.assertEqual(events.count("plan_gate_nudge"), 3)
+        self.assertIn("done", reply)
+        self.assertIn("غير مكتملة", reply)
+
+    def test_run_auto_bootstraps_complex_task_with_autonomy_instruction(self):
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.config.provider = "openai"
+        seen = {"autonomy": False, "plan_prompt": False}
+
+        def handler(messages, system_prompt, tools):
+            sp = system_prompt or ""
+            if "[auto_plan]" in sp:
+                seen["plan_prompt"] = True
+                return LLMResponse(content=json.dumps({
+                    "steps": ["الخطوة الأولى", "الخطوة الثانية", "الخطوة الثالثة"]
+                }, ensure_ascii=False))
+            if "[execution_intro]" in sp:
+                return LLMResponse(content="سأبني الموقع المطلوب وأتحقق منه.")
+            if "[Autonomy]" in sp:
+                seen["autonomy"] = True
+            return LLMResponse(content="تم إنجاز ما يمكن إنجازه.")
+
+        self.agent.llm = MockLLMProvider(handler)
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e.event_type))
+        self.agent.run("ابنِ موقعاً كاملاً لمتجر إلكتروني")
+        self.assertTrue(seen["plan_prompt"])
+        self.assertTrue(seen["autonomy"])
+        self.assertIn("plan_created", events)
+        self.assertEqual(self.agent.planner.get_plan_summary()["goal"], "ابنِ موقعاً كاملاً لمتجر إلكتروني")
+
+    def test_recovery_injects_directive_and_emits_replanned(self):
+        self.agent.config.plan_gate_max_retries = 0
+        self.agent.planner.create_plan("goal", ["step one", "step two"])
+
+        state = {"calls": 0}
+
+        def handler(messages, system_prompt, tools):
+            state["calls"] += 1
+            if state["calls"] == 1:
+                return LLMResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCall(id="c1", name="calculator", arguments={"expression": "1/0"}),
+                        ToolCall(id="c2", name="calculator", arguments={"expression": "2/0"}),
+                    ],
+                )
+            return LLMResponse(content="تعذر إكمال الخطوة.")
+
+        self.agent.llm = MockLLMProvider(handler)
+        events = []
+        self.agent.event_bus.subscribe(lambda e: events.append(e.event_type))
+        self.agent.run("اكمل المهمة")
+        self.assertIn("planner_recovery", events)
+        self.assertIn("plan_replanned", events)
+        user_msgs = [m.content for m in self.agent.conversation.get_messages() if m.role == "user"]
+        self.assertTrue(any("[Dynamic Re-Planner]" in (c or "") for c in user_msgs))
+        self.assertGreaterEqual(self.agent.planner.get_plan_summary()["revision"], 2)

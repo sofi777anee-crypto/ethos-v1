@@ -122,6 +122,149 @@ def _is_fast_conversational_query(text: str) -> bool:
     return bool(classify_user_intent(text).get("fast_path", False))
 
 
+_AUTO_PLAN_EXCLUDED_INTENTS = frozenset({"casual_or_qa"})
+_AUTO_PLAN_ELIGIBLE_INTENTS = frozenset({
+    "code_and_files", "research_and_media", "general_task", "action_followup",
+})
+_AUTO_PLAN_VERBS = (
+    "ابن", "ابني", "ابْنِ", "انشئ", "أنشئ", "اصنع", "اكتب", "ابحث", "حلل",
+    "قارن", "خطط", "طور", "برمج", "أصلح", "اصلح", "حسّن", "انشر", "نفذ",
+    "أنشئ", "صمم", "build", "create", "write", "research", "analyze", "compare",
+    "plan", "implement", "develop", "design", "fix", "deploy", "make",
+)
+_AUTO_PLAN_NOUN_HINTS = (
+    "موقع", "تطبيق", "متجر", "نظام", "مشروع", "تقرير", "خطة", "واجهة",
+    "مصادر", "موضوع", "بحث", "تحليل", "اختبار", "منصة", "خدمة", "أداة",
+    "website", "site", "app", "system", "project", "report", "store", "platform",
+    "research", "analysis", "feature", "service",
+)
+_AUTO_PLAN_MIN_WORDS = 4
+_AUTO_PLAN_LONG_CHARS = 60
+_AUTO_PLAN_LONG_WORDS = 8
+
+
+def _task_is_nontrivial(text: str) -> bool:
+    """Small threshold helper deciding whether a task deserves a plan."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    tokens = re.findall(r"[\w\u0600-\u06FF]+", t)
+    if len(tokens) < 2:
+        return False
+    has_verb = any(v in t for v in _AUTO_PLAN_VERBS)
+    has_noun = any(n in t for n in _AUTO_PLAN_NOUN_HINTS)
+    if has_verb and has_noun:
+        return True
+    multi_markers = (" ثم ", "،", " كامل", " كاملة", " متعدد", " multiple", " then ", " full ")
+    if has_verb and len(tokens) >= _AUTO_PLAN_MIN_WORDS and any(m in t for m in multi_markers):
+        return True
+    return bool(len(t) >= _AUTO_PLAN_LONG_CHARS and len(tokens) >= _AUTO_PLAN_LONG_WORDS)
+
+
+def should_auto_plan(user_input: str, intent: Optional[Dict[str, Any]] = None) -> bool:
+    """Returns whether a user turn should be bootstrapped into a plan."""
+    text = (user_input or "").strip()
+    if not text:
+        return False
+    if text.lower().startswith("/fast"):
+        return False
+    intent_info = intent if isinstance(intent, dict) and intent.get("intent") else classify_user_intent(text)
+    intent_name = str(intent_info.get("intent") or "")
+    if intent_name in _AUTO_PLAN_EXCLUDED_INTENTS:
+        return False
+    if bool(intent_info.get("fast_path", False)):
+        return False
+    if intent_name and intent_name not in _AUTO_PLAN_ELIGIBLE_INTENTS:
+        return False
+    return _task_is_nontrivial(text)
+
+
+def _fallback_plan_steps(intent: Any = None, user_input: str = "") -> List[str]:
+    """Deterministic 3-4 step scaffold used when the planning LLM call fails."""
+    if isinstance(intent, dict):
+        intent_name = str(intent.get("intent") or "")
+    else:
+        intent_name = str(intent or "")
+    if intent_name == "code_and_files" and _is_website_project_request(user_input or ""):
+        return [
+            "تحليل متطلبات الموقع وتحديد هيكل الصفحات والملفات",
+            "إنشاء ملفات الموقع (HTML/CSS/JS) وتنفيذ الوظائف المطلوبة",
+            "نشر الموقع والتحقق من الروابط والأصول وإصلاح أي أخطاء",
+            "تلخيص المخرجات النهائية وروابط التسليم",
+        ]
+    if intent_name == "code_and_files":
+        return [
+            "تحديد المتطلبات والملفات المطلوب إنشاؤها أو تعديلها",
+            "تنفيذ التغييرات البرمجية المطلوبة باستخدام الأدوات",
+            "تشغيل التحقق أو الاختبارات وإصلاح الأخطاء",
+            "تسليم النتائج وتلخيص ما تم إنجازه",
+        ]
+    if intent_name == "research_and_media":
+        return [
+            "تحديد نطاق البحث والأسئلة والمصادر المطلوبة",
+            "جمع المعلومات من المصادر وتحليلها واستخراج النقاط الرئيسية",
+            "تلخيص النتائج مع الاستشهادات والتحقق من اكتمال الإجابة",
+        ]
+    return [
+        "تحديد الهدف والمتطلبات بدقة",
+        "تنفيذ الخطوات الأساسية المطلوبة باستخدام الأدوات",
+        "مراجعة النتائج والتحقق من الاكتمال",
+        "تقديم النتيجة النهائية وتلخيص ما أنجز",
+    ]
+
+
+def _parse_auto_plan_steps(raw: str) -> List[Any]:
+    """Parses a compact JSON plan response into planner step inputs."""
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    parsed: Any = None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        candidates = []
+        for opener, closer in (("{", "}"), ("[", "]")):
+            start = text.find(opener)
+            end = text.rfind(closer)
+            if start != -1 and end > start:
+                candidates.append(text[start:end + 1])
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate)
+                break
+            except (ValueError, TypeError):
+                continue
+    if isinstance(parsed, dict):
+        parsed = parsed.get("steps", parsed.get("plan"))
+    if not isinstance(parsed, list):
+        return []
+    steps: List[Any] = []
+    for item in parsed:
+        if isinstance(item, str):
+            title = item.strip()
+            if title:
+                steps.append(title[:200])
+        elif isinstance(item, dict):
+            title = str(item.get("title") or item.get("name") or item.get("step") or "").strip()
+            if not title:
+                continue
+            entry: Dict[str, Any] = {"title": title[:200]}
+            deps = item.get("depends_on", item.get("after"))
+            if isinstance(deps, (int, float)):
+                entry["depends_on"] = [int(deps)]
+            elif isinstance(deps, (list, tuple)):
+                entry["depends_on"] = [int(d) for d in deps if isinstance(d, (int, float))]
+            notes = item.get("notes")
+            if isinstance(notes, str) and notes.strip():
+                entry["notes"] = notes.strip()[:1000]
+            steps.append(entry)
+    return steps[:7]
+
+
 def _dedupe_intro_text(text: str) -> str:
     """Drops repeated or near-identical sentences from a streamed intro."""
     raw = str(text or "").strip()
@@ -660,7 +803,7 @@ class GeneralAIAgent:
             except Exception:
                 pass
             try:
-                plan_block = self.planner.prompt_block()
+                plan_block = "" if self._is_subagent else self.planner.prompt_block()
                 if plan_block:
                     fast_blocks.append(plan_block)
             except Exception:
@@ -770,7 +913,7 @@ class GeneralAIAgent:
         if knowledge_block:
             extra_blocks.append(knowledge_block)
         try:
-            plan_block = self.planner.prompt_block()
+            plan_block = "" if self._is_subagent else self.planner.prompt_block()
             if plan_block:
                 extra_blocks.append(plan_block)
         except Exception:
@@ -2011,6 +2154,27 @@ class GeneralAIAgent:
             except Exception:
                 elapsed_ms = 0.0
             self.telemetry.record_tool(tc.name, is_error=is_err, elapsed_ms=elapsed_ms, error=error_text)
+            if not is_err and tc.name in ("plan_create", "plan_update_step", "plan_replan", "plan_set_budget"):
+                try:
+                    summary = self.planner.get_plan_summary()
+                    if summary:
+                        steps_payload = summary.get("steps", []) or []
+                        remaining = sum(
+                            1 for s in steps_payload
+                            if s.get("status") in ("pending", "in_progress")
+                        )
+                        event_type = "plan_replanned" if tc.name == "plan_replan" else "plan_updated"
+                        self.event_bus.emit(
+                            event_type,
+                            goal=summary.get("goal", ""),
+                            status=summary.get("status", ""),
+                            revision=summary.get("revision", 1),
+                            step_count=len(steps_payload),
+                            remaining=remaining,
+                            steps=steps_payload,
+                        )
+                except Exception:
+                    pass
             if not is_err and tc.name in ("write_workspace_file", "write_file", "edit_file") and isinstance(tc.arguments, dict):
                 fpath = tc.arguments.get("path") or tc.arguments.get("filename")
                 if fpath and hasattr(self, "_turn_modified_files"):
@@ -2065,6 +2229,11 @@ class GeneralAIAgent:
                     if isinstance(result_data, dict):
                         err_text = str(result_data.get("error") or result_data.get("message") or "")
                     signature = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+                    try:
+                        before_summary = self.planner.get_plan_summary() or {}
+                        before_revision = int(before_summary.get("revision") or 1)
+                    except Exception:
+                        before_revision = None
                     observation = self.planner.observe_action(
                         signature,
                         state == "completed",
@@ -2079,6 +2248,27 @@ class GeneralAIAgent:
                             auto_replanned=bool(observation.get("auto_replanned")),
                             directive=str(observation["directive"])[:300],
                         )
+                        try:
+                            after_summary = self.planner.get_plan_summary() or {}
+                            after_steps = after_summary.get("steps", []) or []
+                            after_revision = int(after_summary.get("revision") or 1)
+                            recovery_payload = {
+                                "goal": after_summary.get("goal", ""),
+                                "status": after_summary.get("status", ""),
+                                "revision": after_revision,
+                                "step_count": len(after_steps),
+                                "remaining": sum(
+                                    1 for s in after_steps
+                                    if s.get("status") in ("pending", "in_progress")
+                                ),
+                                "steps": after_steps,
+                            }
+                            if before_revision is not None and after_revision != before_revision:
+                                self.event_bus.emit("plan_replanned", **recovery_payload)
+                            else:
+                                self.event_bus.emit("plan_updated", **recovery_payload)
+                        except Exception:
+                            pass
                 except Exception:
                     pass
             if vision_images:
@@ -2285,6 +2475,72 @@ class GeneralAIAgent:
                 self._turn_tool_memo[sig] = payload
         self.event_bus.emit("predictive_prefetch", count=len(valid_paths))
 
+    def _bootstrap_auto_plan(
+        self,
+        user_input: str,
+        intent_info: Dict[str, Any],
+        *,
+        allow_llm: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """Creates (or reuses) a structured plan for a complex user request."""
+        try:
+            if self.planner.has_incomplete_plan():
+                existing = self.planner.get_plan()
+                if existing.get("steps"):
+                    return existing
+        except Exception:
+            pass
+        min_steps = max(1, int(getattr(self.config, "auto_plan_min_steps", 3) or 3))
+        steps: List[Any] = []
+        try:
+            if allow_llm:
+                prompt = (
+                    "[auto_plan]\n"
+                    "أنشئ خطة تنفيذ موجزة للمهمة التالية. أعد JSON صالحاً فقط بالصيغة "
+                    '{"steps": ["خطوة", ...]} مع 3 إلى 7 خطوات عملية وملموسة بالترتيب، '
+                    "ويمكن استخدام كائنات {\"title\": \"...\", \"depends_on\": [..]} عند الحاجة. "
+                    "لا تنفذ المهمة ولا تستدعِ أدوات.\n"
+                    f"المهمة: {user_input}"
+                )
+                response = self._generate_with_fallback(
+                    prompt,
+                    context_messages=[Message(role="user", content=user_input)],
+                    tool_registry=ToolRegistry(),
+                )
+                steps = _parse_auto_plan_steps(getattr(response, "content", "") or "")
+        except Exception:
+            steps = []
+        if len(steps) < min_steps:
+            steps = _fallback_plan_steps(intent_info, user_input)
+        budget_kwargs = {
+            "budget_seconds": getattr(self.config, "task_budget_seconds", None),
+            "max_tool_calls": getattr(self.config, "max_task_tool_calls", None),
+            "max_cost_usd": getattr(self.config, "max_task_cost_usd", None),
+        }
+        created: Optional[Dict[str, Any]] = None
+        try:
+            created = self.planner.create_plan(user_input, steps, **budget_kwargs)
+        except Exception:
+            created = None
+        if not created or created.get("error"):
+            try:
+                created = self.planner.create_plan(
+                    user_input, _fallback_plan_steps(intent_info, user_input), **budget_kwargs
+                )
+            except Exception:
+                created = None
+        if not created or created.get("error"):
+            return None
+        plan_steps = created.get("steps", []) or []
+        self.event_bus.emit(
+            "plan_created",
+            goal=created.get("goal", ""),
+            steps=len(plan_steps),
+            step_count=len(plan_steps),
+            plan=created,
+        )
+        return created
+
     def _run_loop(
         self,
         user_input: str,
@@ -2338,9 +2594,34 @@ class GeneralAIAgent:
             else:
                 self.config.model = self._base_model
 
+        auto_plan_created = False
+        if (
+            not self._is_subagent
+            and slash_mode != "fast"
+            and bool(getattr(self.config, "auto_plan_enabled", True))
+            and should_auto_plan(user_input, intent_info)
+        ):
+            try:
+                had_active_plan = self.planner.has_incomplete_plan()
+            except Exception:
+                had_active_plan = False
+            allow_plan_llm = getattr(self.config, "provider", "") != "mock"
+            bootstrapped = self._bootstrap_auto_plan(
+                user_input, intent_info, allow_llm=allow_plan_llm
+            )
+            if bootstrapped and not bootstrapped.get("error") and not had_active_plan:
+                auto_plan_created = True
+
         user_msg = Message(role="user", content=user_input)
         self._active_user_input = user_input
         turn_system_prompt = self._build_turn_system_prompt(user_input)
+        if auto_plan_created:
+            turn_system_prompt += (
+                "\n[Autonomy] تم إنشاء خطة تنفيذ تلقائية لهذه المهمة. "
+                "اتبع خطوات الخطة بالترتيب ونفّذها بالأدوات، وحدّث حالة كل خطوة عبر "
+                "plan_update_step فور إنجازها، ولا تعد تنفيذ خطوة مكتملة. "
+                "عند الفشل المتكرر استخدم plan_replan ثم تابع من الخطوة الحالية."
+            )
         self.conversation.add(user_msg)
         self.session_store.log_message(self.session_id, user_msg)
 
@@ -2381,6 +2662,7 @@ class GeneralAIAgent:
         budget_calls_seen = 0
         budget_cost_seen = 0.0
         plan_gate_retries = 0
+        plan_gate_candidates: List[str] = []
         self.event_bus.emit("turn_started", user_input=user_input[:200], stream=stream, model=self.config.model)
         if intent_info.get("intent") in ("code_and_files", "research_and_media", "action_followup"):
             intro = self._generate_execution_intro(effective_task_for_tools)
@@ -2507,7 +2789,7 @@ class GeneralAIAgent:
                 except Exception:
                     plan_summary = {}
                 if (
-                    plan_gate_retries < 1
+                    not self._is_subagent
                     and plan_summary
                     and plan_summary.get("status") == "active"
                     and (self.config.max_iterations is None or iteration < self.config.max_iterations - 1)
@@ -2517,21 +2799,52 @@ class GeneralAIAgent:
                         if s.get("status") in ("pending", "in_progress")
                     ]
                     if incomplete:
-                        plan_gate_retries += 1
-                        current = plan_summary.get("current_step") or incomplete[0]
-                        self.event_bus.emit("plan_gate_nudge", remaining=len(incomplete))
-                        self.conversation.add(Message(role="assistant", content=response.content or ""))
-                        self.conversation.add(Message(
-                            role="user",
-                            content=(
-                                "[Plan Gate] ما زالت خطة المهمة نشطة وفيها خطوات غير مكتملة. "
-                                f"أكمل الخطوة الحالية #{current.get('step_id')} ({current.get('title')}) باستخدام الأدوات، "
-                                "وحدّث حالة كل خطوة عبر plan_update_step. إن تعذّر الإكمال فسجّل السبب عبر "
-                                "plan_update_step(status='failed') أو أعد التخطيط عبر plan_replan ثم قدّم النتيجة بصدق."
-                            ),
-                        ))
-                        iteration += 1
-                        continue
+                        if (response.content or "").strip():
+                            plan_gate_candidates.append((response.content or "").strip())
+                        max_gate_retries = max(
+                            0, int(getattr(self.config, "plan_gate_max_retries", 3) or 0)
+                        )
+                        if plan_gate_retries < max_gate_retries:
+                            plan_gate_retries += 1
+                            current = plan_summary.get("current_step") or incomplete[0]
+                            self.event_bus.emit("plan_gate_nudge", remaining=len(incomplete))
+                            self.conversation.add(Message(role="assistant", content=response.content or ""))
+                            self.conversation.add(Message(
+                                role="user",
+                                content=(
+                                    "[Plan Gate] ما زالت خطة المهمة نشطة وفيها خطوات غير مكتملة. "
+                                    f"أكمل الخطوة الحالية #{current.get('step_id')} ({current.get('title')}) باستخدام الأدوات، "
+                                    "وحدّث حالة كل خطوة عبر plan_update_step. إن تعذّر الإكمال فسجّل السبب عبر "
+                                    "plan_update_step(status='failed') أو أعد التخطيط عبر plan_replan ثم قدّم النتيجة بصدق."
+                                ),
+                            ))
+                            iteration += 1
+                            continue
+                        steps_payload = [
+                            {
+                                "step_id": s.get("step_id"),
+                                "title": s.get("title", ""),
+                                "status": s.get("status", "pending"),
+                            }
+                            for s in incomplete
+                        ]
+                        self.event_bus.emit(
+                            "plan_incomplete",
+                            remaining=len(incomplete),
+                            steps=steps_payload,
+                        )
+                        partial_candidates = [c for c in plan_gate_candidates if c.strip()]
+                        partial_text = max(partial_candidates, key=len) if partial_candidates else ""
+                        remaining_titles = "، ".join(
+                            f"#{s.get('step_id')} {s.get('title')}" for s in incomplete[:5]
+                        )
+                        note = (
+                            f"\n\n[الخطة غير مكتملة] ما زالت {len(incomplete)} خطوة غير مكتملة: "
+                            f"{remaining_titles}. حُفظت الخطة ويمكن استئناف المهمة لاحقاً."
+                        )
+                        if not partial_text:
+                            partial_text = "لم تكتمل المهمة بالكامل بعد."
+                        return self._finalize_reply(partial_text + note)
                 return self._finalize_reply(response.content)
             if not self._turn_ui["intro"] and not (response.content or "").strip():
                 # Even a short question can require execution (for example,
