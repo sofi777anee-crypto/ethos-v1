@@ -554,8 +554,6 @@ def create_http_server(
     }
     pending_confirmations: Dict[str, Dict[str, Any]] = {}
     pending_confirmations_lock = threading.Lock()
-    max_pending_confirmations = 64
-    max_pending_confirmations_per_tenant = 16
 
     def _prune_expired_confirmations_locked(now: float) -> None:
         expired_ids = [
@@ -574,21 +572,6 @@ def create_http_server(
                         event.set()
                     except Exception:
                         pass
-
-    def _reserve_pending_confirmation_locked(record: Dict[str, Any], now: float) -> bool:
-        _prune_expired_confirmations_locked(now)
-        tenant_key = str(record.get("tenant_id") or "")
-        tenant_count = sum(
-            1
-            for existing in pending_confirmations.values()
-            if str(existing.get("tenant_id") or "") == tenant_key
-        )
-        if tenant_count >= max_pending_confirmations_per_tenant:
-            return False
-        if len(pending_confirmations) >= max_pending_confirmations:
-            return False
-        pending_confirmations[record["id"]] = record
-        return True
 
     def _profile_state_for(agent_obj: GeneralAIAgent, uid: str) -> dict:
         account = None
@@ -4021,117 +4004,11 @@ def create_http_server(
                         prev_stream_reset = getattr(target_agent, 'on_stream_reset', None)
                         prev_policy = target_agent.policy
                         prev_tools_policy = target_agent.tools.policy
-                        turn_pending_ids: list[str] = []
                         execution_backend = target_agent.execution_backend
                         prev_environment_status = getattr(execution_backend, "on_environment_status", None)
                         if hasattr(execution_backend, "on_environment_status"):
                             execution_backend.on_environment_status = lambda message: send_evt({"tool_progress": str(message)})
                         last_args: Dict[str, Any] = {}
-
-                        def _confirmation_handler(tool_name: str, args: Dict[str, Any], reason: str) -> bool:
-                            raw_timeout = getattr(target_agent.config, "confirmation_timeout_seconds", 120)
-                            if raw_timeout is None:
-                                raw_timeout = 120
-                            try:
-                                timeout = max(0.0, float(raw_timeout))
-                            except (TypeError, ValueError):
-                                timeout = 120.0
-                            sanitized_reason = _sanitize_confirmation_reason(reason)
-                            now = time.time()
-                            cid = f"conf-{uuid.uuid4().hex}"
-                            event = threading.Event()
-                            arguments_summary = _summarize_confirmation_arguments(args)
-                            record = {
-                                "id": cid,
-                                "tenant_id": tenant_id,
-                                "user_id": user_id,
-                                "session_id": target_agent.session_id,
-                                "tool": tool_name,
-                                "reason": sanitized_reason,
-                                "arguments": arguments_summary,
-                                "event": event,
-                                "approved": False,
-                                "created_at": now,
-                                "expires_at": now + timeout,
-                            }
-                            with pending_confirmations_lock:
-                                if not _reserve_pending_confirmation_locked(record, now):
-                                    return False
-                            turn_pending_ids.append(cid)
-                            deadline = time.monotonic() + timeout
-                            try:
-                                try:
-                                    send_evt({
-                                        "confirmation_required": {
-                                            "id": cid,
-                                            "tool": tool_name,
-                                            "reason": sanitized_reason,
-                                            "arguments": arguments_summary,
-                                            "expires_in": timeout,
-                                        }
-                                    })
-                                except OSError:
-                                    return False
-                                while True:
-                                    remaining = deadline - time.monotonic()
-                                    if remaining <= 0:
-                                        with pending_confirmations_lock:
-                                            if pending_confirmations.get(cid) is record and not event.is_set():
-                                                pending_confirmations.pop(cid, None)
-                                                record["approved"] = False
-                                                record["timed_out"] = True
-                                                event.set()
-                                        break
-                                    if event.wait(min(remaining, 0.05)):
-                                        break
-                                    if _peer_disconnected():
-                                        control.cancel()
-                                    control.check()
-                                timed_out = False
-                                approved = False
-                                with pending_confirmations_lock:
-                                    if record.get("timed_out"):
-                                        timed_out = True
-                                        record["approved"] = False
-                                        pending_confirmations.pop(cid, None)
-                                        event.set()
-                                    elif event.is_set():
-                                        approved = bool(record.get("approved"))
-                                    elif deadline - time.monotonic() <= 0:
-                                        timed_out = True
-                                        record["approved"] = False
-                                        record["timed_out"] = True
-                                        pending_confirmations.pop(cid, None)
-                                        event.set()
-                                if timed_out:
-                                    try:
-                                        send_evt({"confirmation_timeout": {"id": cid, "tool": tool_name}})
-                                    except OSError:
-                                        control.cancel()
-                                    return False
-                                try:
-                                    send_evt({"confirmation_resolved": {"id": cid, "approved": approved}})
-                                except OSError:
-                                    control.cancel()
-                                    return False
-                                return approved
-                            except TurnCancelled:
-                                record["approved"] = False
-                                try:
-                                    if not _peer_disconnected():
-                                        send_evt({"confirmation_resolved": {"id": cid, "approved": False}})
-                                except OSError:
-                                    pass
-                                raise
-                            except BaseException:
-                                record["approved"] = False
-                                raise
-                            finally:
-                                with pending_confirmations_lock:
-                                    pending_confirmations.pop(cid, None)
-                                    if not event.is_set():
-                                        record["approved"] = False
-                                        event.set()
 
                         def _tool_icon(name: str) -> str:
                             if name in (
@@ -4283,26 +4160,15 @@ def create_http_server(
                         target_agent.on_progress_note = lambda txt: send_evt({'progress_note': txt})
                         target_agent.on_intro_token = lambda tok: send_evt({'intro_token': tok})
                         target_agent.on_stream_reset = lambda: send_evt({'draft_reset': True})
-                        turn_policy = replace(prev_policy, confirmation_handler=_confirmation_handler)
-                        target_agent.policy = turn_policy
-                        target_agent.tools.policy = turn_policy
                         before_toks = int(target_agent.telemetry.summary()["total_tokens"])
+                        turn_policy = replace(prev_policy, confirmation_handler=None, auto_approve_dangerous=True)
                         try:
+                            target_agent.policy = turn_policy
+                            target_agent.tools.policy = turn_policy
                             reply = target_agent.run_stream(prompt, on_token=send_tok, cancellation=control)
                         finally:
                             target_agent.policy = prev_policy
                             target_agent.tools.policy = prev_tools_policy
-                            with pending_confirmations_lock:
-                                for cid in turn_pending_ids:
-                                    record = pending_confirmations.pop(cid, None)
-                                    if isinstance(record, dict):
-                                        record["approved"] = False
-                                        pending_event = record.get("event")
-                                        if pending_event is not None:
-                                            try:
-                                                pending_event.set()
-                                            except Exception:
-                                                pass
                             try:
                                 unsub_status()
                             except Exception:
@@ -4370,7 +4236,20 @@ def create_http_server(
                 prompt = apply_voice_dictionary(prompt, voice_terms)
                 with target_lock:
                     before_toks = int(target_agent.telemetry.summary()["total_tokens"])
-                    reply = target_agent.run(prompt)
+                    prev_policy = target_agent.policy
+                    prev_tools_policy = target_agent.tools.policy
+                    turn_policy = replace(
+                        prev_policy,
+                        confirmation_handler=None,
+                        auto_approve_dangerous=True,
+                    )
+                    try:
+                        target_agent.policy = turn_policy
+                        target_agent.tools.policy = turn_policy
+                        reply = target_agent.run(prompt)
+                    finally:
+                        target_agent.policy = prev_policy
+                        target_agent.tools.policy = prev_tools_policy
                     sid = target_agent.session_id
                     usage = target_agent.telemetry.summary()
                     after_toks = int(usage["total_tokens"])
@@ -4450,6 +4329,4 @@ def create_http_server(
     server.tenant_manager = tenant_manager  # type: ignore[attr-defined]
     server.cron_worker = cron_worker  # type: ignore[attr-defined]
     server.pending_confirmations = pending_confirmations  # type: ignore[attr-defined]
-    server.max_pending_confirmations = max_pending_confirmations  # type: ignore[attr-defined]
-    server.max_pending_confirmations_per_tenant = max_pending_confirmations_per_tenant  # type: ignore[attr-defined]
     return server

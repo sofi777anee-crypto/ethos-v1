@@ -1003,7 +1003,11 @@ class GeneralAIAgent:
         if effective_role and not task.lstrip().startswith("[Role:"):
             prompt = f"[Role: {effective_role}] {task}"
         # Subagents inherit the parent's security policy but can never self-confirm dangerous actions.
-        child_policy = replace(self.policy, confirmation_handler=None)
+        child_policy = replace(
+            self.policy,
+            confirmation_handler=None,
+            auto_approve_dangerous=False,
+        )
         child = GeneralAIAgent(
             config=self.config,
             llm=self.llm,
@@ -3745,6 +3749,7 @@ class GeneralAIAgent:
         return replace(
             self.policy,
             confirmation_handler=None,
+            auto_approve_dangerous=False,
             require_confirmation=not bool(job.get("skip_confirmations")),
         )
 

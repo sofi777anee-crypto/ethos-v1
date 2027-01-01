@@ -153,7 +153,6 @@ fun EthosApp(
                 onAssignProject = viewModel::assignCurrentTaskToProject,
                 onCreateProject = { name -> viewModel.createProject(name) },
                 onResumeTask = viewModel::resumeTask,
-                onConfirmTool = viewModel::confirmPendingTool,
             )
 
             AppScreen.PROFILE -> ProfileScreen(

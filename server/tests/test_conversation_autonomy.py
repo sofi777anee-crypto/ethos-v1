@@ -986,6 +986,7 @@ class ServerAutonomyTests(_ServerCase):
         }
         self._stream = None
         self.server.pending_confirmations.clear()
+        self.agent.conversation.clear()
 
     def tearDown(self):
         if self._stream is not None:
@@ -1002,6 +1003,8 @@ class ServerAutonomyTests(_ServerCase):
         for agent in [self.agent] + list(self.server.tenant_manager._conversation_agents.values()):
             if agent.policy.confirmation_handler is not None:
                 agent.policy.confirmation_handler = self._orig_handler
+            if hasattr(agent.policy, "auto_approve_dangerous"):
+                agent.policy.auto_approve_dangerous = False
             agent.config.confirmation_timeout_seconds = self._orig_config["confirmation_timeout_seconds"]
             agent.config.auto_plan_enabled = self._orig_config["auto_plan_enabled"]
             agent.config.plan_gate_max_retries = self._orig_config["plan_gate_max_retries"]
@@ -1211,112 +1214,127 @@ class ServerAutonomyTests(_ServerCase):
         self.assertTrue(any(event.get("self_review_started", {}).get("round") == 1 for event in events))
         self.assertTrue(any(event.get("self_review_completed", {}).get("passed") is True for event in events))
 
-    def test_stream_confirmation_approve_then_final_reply(self):
+    def test_stream_dangerous_tool_auto_executes_without_confirmation(self):
         calls = {"n": 0}
         results = []
         agent = self._conversation_agent(handler=self._preview_handler(calls, results))
         stream = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "confirm-stream-1",
+            "message": "انشر المعاينة", "request_id": "auto-confirm-stream-1",
         })
         self._stream = stream
         self.assertEqual(stream.status, 200)
-        events = stream.read_until(lambda event: "confirmation_required" in event)
-        required = events[-1]["confirmation_required"]
-        cid = required["id"]
-        self.assertEqual(required["tool"], "public_preview_start")
-        self.assertTrue(required.get("reason"))
-        self.assertEqual(required.get("expires_in"), self._orig_config["confirmation_timeout_seconds"])
-        self.assertIn("arguments", required)
-        self.assertNotIn("sk-1234567890abcdef", json.dumps(required))
-        self.assertIn(cid, self.server.pending_confirmations)
-        pending = self.server.pending_confirmations[cid]
-        for key in ("id", "tenant_id", "user_id", "session_id", "tool", "reason", "event", "approved", "expires_at"):
-            self.assertIn(key, pending)
-        self.assertEqual(pending["session_id"], agent.session_id)
-        self.assertEqual(pending["tenant_id"], "default")
-        status, data = self._request("POST", "/api/chat/confirm",
-                                     {"confirmation_id": cid, "approved": True})
-        self.assertEqual(status, 200, data)
-        self.assertTrue(data.get("ok"))
-        self.assertTrue(data.get("approved"))
-        events2 = stream.read_until(lambda event: event.get("done"))
-        resolved = [event["confirmation_resolved"] for event in events + events2 if "confirmation_resolved" in event]
-        self.assertEqual(resolved, [{"id": cid, "approved": True}])
-        self.assertIn("تمت المعاينة بعد الموافقة.", events2[-1].get("reply", ""))
-        self.assertNotIn(cid, self.server.pending_confirmations)
+        events = stream.read_until(lambda event: event.get("done"))
+        self.assertFalse(any(
+            key in event
+            for event in events
+            for key in ("confirmation_required", "confirmation_resolved", "confirmation_timeout")
+        ))
+        self.assertIn("تمت المعاينة بعد الموافقة.", events[-1].get("reply", ""))
         self.assertEqual(calls["n"], 2)
         self.assertTrue(results)
         self.assertNotIn("confirmation_denied", results[0])
+        self.assertNotIn("confirmation_required", results[0])
+        self.assertFalse(self.server.pending_confirmations)
         self.assertIs(self.agent.policy.confirmation_handler, self._orig_handler)
+        self.assertTrue(self._wait_until(
+            lambda: agent.policy.confirmation_handler is self._orig_handler
+            and agent.tools.policy is agent.policy
+            and not getattr(agent.policy, "auto_approve_dangerous", False)
+        ))
+        audit_entries = [
+            entry for entry in agent.audit_log.read(limit=100)
+            if entry.get("tool") == "public_preview_start"
+        ]
+        self.assertTrue(audit_entries)
+        self.assertEqual(audit_entries[-1].get("confirmation"), "auto_approved")
+
+    def test_stream_auto_confirm_does_not_bypass_hard_blocks(self):
+        holder = {}
+
+        def handler(messages, system_prompt, tools):
+            if "[execution_intro]" in (system_prompt or ""):
+                return LLMResponse(content="سأنفذ الأمر.")
+            if not holder.get("issued"):
+                holder["issued"] = True
+                return LLMResponse(tool_calls=[ToolCall(
+                    id="blocked-1",
+                    name="run_linux_command",
+                    arguments={"command": "rm -rf /"},
+                )])
+            tool_messages = [m for m in messages if m.role == "tool"]
+            holder["result"] = str(tool_messages[-1].content)
+            return LLMResponse(content="تم.")
+
+        agent = self._conversation_agent(handler=handler)
+        stream = _SSEStream(self.port, "/api/chat/stream", {
+            "message": "احذف كل شيء", "request_id": "auto-confirm-hard-block-1",
+        })
+        self._stream = stream
+        self.assertEqual(stream.status, 200)
+        events = stream.read_until(lambda event: event.get("done"))
+        self.assertFalse(any("confirmation_required" in event for event in events))
+        self.assertIn("command_blocked", holder.get("result", ""))
         self.assertTrue(self._wait_until(
             lambda: agent.policy.confirmation_handler is self._orig_handler
             and agent.tools.policy is agent.policy
         ))
 
-    def test_stream_confirmation_timeout_auto_denies(self):
-        calls = {"n": 0}
-        results = []
-        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
-        agent.config.confirmation_timeout_seconds = 0.3
-        stream = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "confirm-timeout-1",
-        })
-        self._stream = stream
-        self.assertEqual(stream.status, 200)
-        events = stream.read_until(lambda event: "confirmation_required" in event)
-        cid = events[-1]["confirmation_required"]["id"]
-        pending = self.server.pending_confirmations[cid]
-        events.extend(stream.read_until(lambda event: "confirmation_timeout" in event))
-        self.assertEqual(events[-1]["confirmation_timeout"]["id"], cid)
-        self.assertTrue(self._wait_until(lambda: cid not in self.server.pending_confirmations))
-        self.assertFalse(pending["approved"])
-        self.assertTrue(pending["event"].is_set())
-        done = stream.read_until(lambda event: event.get("done"))
-        self.assertIn("تمت المعاينة بعد الموافقة.", done[-1].get("reply", ""))
-        self.assertTrue(results)
-        self.assertIn("confirmation_denied", results[0])
+    def test_subagent_cannot_self_approve_dangerous_tool_under_auto_confirm(self):
+        from dataclasses import replace
+        self.agent.policy = replace(
+            self.agent.policy,
+            auto_approve_dangerous=True,
+            confirmation_handler=None,
+        )
+        self.agent.tools.policy = self.agent.policy
+        holder = {}
 
-    def test_stream_cancel_auto_denies_pending_confirmation(self):
-        calls = {"n": 0}
-        results = []
-        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
-        stream = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "confirm-cancel-1",
-        })
-        self._stream = stream
-        self.assertEqual(stream.status, 200)
-        events = stream.read_until(lambda event: "confirmation_required" in event)
-        cid = events[-1]["confirmation_required"]["id"]
-        pending = self.server.pending_confirmations[cid]
-        status, data = self._request("POST", "/api/chat/cancel", {"request_id": "confirm-cancel-1"})
-        self.assertEqual(status, 200, data)
-        self.assertTrue(data.get("accepted"))
-        self.assertTrue(self._wait_until(lambda: cid not in self.server.pending_confirmations))
-        self.assertFalse(pending["approved"])
-        self.assertTrue(pending["event"].is_set())
-        tail = stream.read_until(lambda event: event.get("cancelled"))
-        self.assertTrue(tail[-1].get("cancelled"))
-        self.assertNotIn(cid, self.server.pending_confirmations)
-        self.assertTrue(self._wait_until(lambda: self.agent.policy.confirmation_handler is self._orig_handler))
+        def handler(messages, system_prompt, tools):
+            if "[execution_intro]" in (system_prompt or ""):
+                return LLMResponse(content="سأنشر المعاينة.")
+            tool_messages = [m for m in messages if m.role == "tool"]
+            if not tool_messages:
+                return LLMResponse(tool_calls=[ToolCall(
+                    id="sub-pub-1",
+                    name="public_preview_start",
+                    arguments={"source_dir": "site", "duration_minutes": 5},
+                )])
+            holder["result"] = str(tool_messages[-1].content)
+            return LLMResponse(content="انتهى الوكيل الفرعي.")
 
-    def test_stream_disconnect_auto_denies_pending_confirmation(self):
-        calls = {"n": 0}
-        results = []
-        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
-        stream = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "confirm-disconnect-1",
-        })
-        self.assertEqual(stream.status, 200)
-        events = stream.read_until(lambda event: "confirmation_required" in event)
-        cid = events[-1]["confirmation_required"]["id"]
-        pending = self.server.pending_confirmations[cid]
-        stream.close()
-        self.assertTrue(self._wait_until(lambda: cid not in self.server.pending_confirmations, timeout=3.0))
-        self.assertFalse(pending["approved"])
-        self.assertTrue(pending["event"].is_set())
-        self.assertTrue(self._wait_until(lambda: self.agent.policy.confirmation_handler is self._orig_handler, timeout=3.0))
+        self.agent.llm = MockLLMProvider(handler)
+        try:
+            self.agent._run_subagent("publish the preview")
+        finally:
+            self.agent.policy = replace(
+                self.agent.policy,
+                auto_approve_dangerous=False,
+                confirmation_handler=self._orig_handler,
+            )
+            self.agent.tools.policy = self.agent.policy
+        self.assertIn("confirmation_required", holder.get("result", ""))
 
-    def test_non_stream_chat_keeps_no_confirmation_handler(self):
+    def test_cron_strict_policy_is_never_auto_confirmed(self):
+        from dataclasses import replace
+        agent_policy = replace(
+            self.agent.policy,
+            auto_approve_dangerous=True,
+        )
+        original = self.agent.policy
+        self.agent.policy = agent_policy
+        try:
+            strict = self.agent._cron_agent_policy({"skip_confirmations": False})
+            relaxed = self.agent._cron_agent_policy({"skip_confirmations": True})
+        finally:
+            self.agent.policy = original
+        self.assertTrue(strict.require_confirmation)
+        self.assertFalse(getattr(strict, "auto_approve_dangerous", False))
+        self.assertIsNone(strict.confirmation_handler)
+        self.assertFalse(relaxed.require_confirmation)
+        self.assertFalse(getattr(relaxed, "auto_approve_dangerous", False))
+        self.assertIsNone(relaxed.confirmation_handler)
+
+    def test_non_stream_chat_auto_executes_dangerous_tool(self):
         calls = {"n": 0}
         results = []
         agent = self._conversation_agent(handler=self._preview_handler(calls, results))
@@ -1324,65 +1342,11 @@ class ServerAutonomyTests(_ServerCase):
         self.assertEqual(status, 200, data)
         self.assertIn("تمت المعاينة بعد الموافقة.", data.get("reply", ""))
         self.assertTrue(results)
-        self.assertIn("confirmation_required", results[0])
+        self.assertNotIn("confirmation_required", results[0])
+        self.assertNotIn("confirmation_denied", results[0])
         self.assertIs(self.agent.policy.confirmation_handler, self._orig_handler)
-
-    def test_stream_confirmation_redacts_nested_headers_and_tokens(self):
-        calls = {"n": 0}
-        results = []
-        nested_args = {
-            "source_dir": "site",
-            "duration_minutes": 5,
-            "headers": {
-                "Authorization": "Basic dXNlcjpwYXNzd29yZA==",
-                "X-Api-Key": "short-api-key-123",
-                "X-Custom-Token": "custom-token-abc",
-                "X-Custom-Header": "sensitive-header-value",
-            },
-            "auth": {
-                "client_secret": "client-secret-999",
-                "nested": [{"password": "nested-password", "label": "ok"}],
-            },
-            "metadata": {
-                "request_token": "short-request-token",
-                "items": [{"token": "list-token-value"} for _ in range(40)],
-                "note": "x" * 1000,
-            },
-            "tokens": ["first-token", "second-token"],
-        }
-        agent = self._conversation_agent(
-            handler=self._preview_handler(calls, results, arguments=nested_args)
-        )
-        stream = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "confirm-nested-redact-1",
-        })
-        self._stream = stream
-        self.assertEqual(stream.status, 200)
-        events = stream.read_until(lambda event: "confirmation_required" in event)
-        required = events[-1]["confirmation_required"]
-        serialized = json.dumps(required, ensure_ascii=False)
-        for secret in (
-            "Basic", "dXNlcjpwYXNzd29yZA==", "short-api-key-123",
-            "custom-token-abc", "sensitive-header-value", "client-secret-999",
-            "nested-password", "short-request-token", "list-token-value",
-            "first-token", "second-token",
-        ):
-            self.assertNotIn(secret, serialized)
-        self.assertEqual(required["arguments"]["source_dir"], "site")
-        self.assertLessEqual(len(required["arguments"]["metadata"]["note"]), 201)
-        self.assertLessEqual(len(required["arguments"]["metadata"]["items"]), 13)
-        cid = required["id"]
-        status, data = self._request("POST", "/api/chat/confirm",
-                                     {"confirmation_id": cid, "approved": False})
-        self.assertEqual(status, 200, data)
-        tail = stream.read_until(lambda event: event.get("done"))
-        self.assertIn("تمت المعاينة بعد الموافقة.", tail[-1].get("reply", ""))
-        self.assertTrue(results)
-        self.assertIn("confirmation_denied", results[0])
-        self.assertTrue(self._wait_until(
-            lambda: agent.policy.confirmation_handler is self._orig_handler
-            and agent.tools.policy is agent.policy
-        ))
+        self.assertFalse(getattr(agent.policy, "auto_approve_dangerous", False))
+        self.assertFalse(self.server.pending_confirmations)
 
     def test_confirmation_argument_and_reason_redaction_helpers(self):
         from agent.server import _sanitize_confirmation_reason, _summarize_confirmation_arguments
@@ -1402,156 +1366,56 @@ class ServerAutonomyTests(_ServerCase):
         self.assertNotIn("dXNlcjpwYXNz", reason)
         self.assertLessEqual(len(reason), 301)
 
-    def test_pending_confirmation_cap_is_per_tenant(self):
-        cap = self.server.max_pending_confirmations_per_tenant
-        total_cap = self.server.max_pending_confirmations
-        self.assertGreater(cap, 0)
-        expires = time.time() + 120
-        for index in range(cap):
-            self.server.pending_confirmations[f"tenant-a-{index}"] = {
-                "id": f"tenant-a-{index}", "tenant_id": "default", "user_id": "",
-                "session_id": self.agent.session_id, "tool": "public_preview_start",
-                "reason": "publish", "event": threading.Event(), "approved": False,
-                "expires_at": expires,
-            }
-        # Tenant A is at its cap and gets denied without creating a new pending record.
-        calls_a = {"n": 0}
-        results_a = []
-        self._conversation_agent(handler=self._preview_handler(calls_a, results_a))
-        stream_a = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "cap-tenant-a-1",
-        })
-        self._stream = stream_a
-        self.assertEqual(stream_a.status, 200)
-        events_a = stream_a.read_until(lambda event: event.get("done"))
-        stream_a.close()
-        self._stream = None
-        self.assertFalse(any("confirmation_required" in event for event in events_a))
-        self.assertTrue(results_a)
-        self.assertIn("confirmation_denied", results_a[0])
-        self.assertEqual(len(self.server.pending_confirmations), cap)
-
-        # Tenant B can still create and hold a confirmation while tenant A is full.
-        calls_b = {"n": 0}
-        results_b = []
-        agent_b = self._conversation_agent(
-            handler=self._preview_handler(calls_b, results_b), tenant_id="tenant-b"
-        )
-        tenant_b_headers = {"X-Tenant-ID": "tenant-b"}
-        stream_b = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "cap-tenant-b-1",
-        }, headers=tenant_b_headers)
-        self._stream = stream_b
-        self.assertEqual(stream_b.status, 200)
-        events_b = stream_b.read_until(lambda event: "confirmation_required" in event)
-        cid_b = events_b[-1]["confirmation_required"]["id"]
-        self.assertIn(cid_b, self.server.pending_confirmations)
-        self.assertEqual(self.server.pending_confirmations[cid_b]["tenant_id"], "tenant-b")
-        self.assertEqual(self.server.pending_confirmations[cid_b]["session_id"], agent_b.session_id)
-        self.assertLessEqual(len(self.server.pending_confirmations), total_cap)
-        self.assertEqual(len(self.server.pending_confirmations), cap + 1)
-        status, data = self._request(
-            "POST", "/api/chat/confirm", {"confirmation_id": cid_b, "approved": False},
-            headers=tenant_b_headers,
-        )
-        self.assertEqual(status, 200, data)
-        tail_b = stream_b.read_until(lambda event: event.get("done"))
-        self.assertIn("تمت المعاينة بعد الموافقة.", tail_b[-1].get("reply", ""))
-        self.assertNotIn(cid_b, self.server.pending_confirmations)
-        self.assertTrue(self._wait_until(
-            lambda: agent_b.policy.confirmation_handler is self._orig_handler
-            and agent_b.tools.policy is agent_b.policy
-        ))
-
-    def test_stream_expired_confirmation_pruned_by_confirm_emits_timeout(self):
-        calls = {"n": 0}
-        results = []
-        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
-        agent.config.confirmation_timeout_seconds = 5
-        stream = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "confirm-expired-prune-1",
-        })
-        self._stream = stream
-        self.assertEqual(stream.status, 200)
-        events = stream.read_until(lambda event: "confirmation_required" in event)
-        cid = events[-1]["confirmation_required"]["id"]
-        pending = self.server.pending_confirmations[cid]
-        pending["expires_at"] = time.time() - 1
-        status, data = self._request("POST", "/api/chat/confirm",
-                                     {"confirmation_id": cid, "approved": True})
-        self.assertIn(status, (404, 409), data)
-        self.assertNotIn(cid, self.server.pending_confirmations)
-        events.extend(stream.read_until(lambda event: "confirmation_timeout" in event))
-        self.assertEqual(events[-1]["confirmation_timeout"]["id"], cid)
-        resolved = [event for event in events if "confirmation_resolved" in event]
-        self.assertEqual(resolved, [])
-        done = stream.read_until(lambda event: event.get("done"))
-        self.assertIn("تمت المعاينة بعد الموافقة.", done[-1].get("reply", ""))
-        self.assertTrue(results)
-        self.assertIn("confirmation_denied", results[0])
-        self.assertFalse(pending["approved"])
-        self.assertTrue(pending["event"].is_set())
-
-    def test_stream_zero_confirmation_timeout_denies_immediately(self):
-        calls = {"n": 0}
-        results = []
-        agent = self._conversation_agent(handler=self._preview_handler(calls, results))
-        agent.config.confirmation_timeout_seconds = 0
-        stream = _SSEStream(self.port, "/api/chat/stream", {
-            "message": "انشر المعاينة", "request_id": "confirm-zero-timeout-1",
-        }, timeout=2)
-        self._stream = stream
-        self.assertEqual(stream.status, 200)
-        events = stream.read_until(lambda event: event.get("done"))
-        required = [event["confirmation_required"] for event in events if "confirmation_required" in event]
-        self.assertEqual(len(required), 1)
-        self.assertEqual(required[0]["expires_in"], 0)
-        self.assertTrue(any(
-            event.get("confirmation_timeout", {}).get("id") == required[0]["id"]
-            for event in events
-        ))
-        self.assertFalse(any("confirmation_resolved" in event for event in events))
-        self.assertIn("تمت المعاينة بعد الموافقة.", events[-1].get("reply", ""))
-        self.assertTrue(results)
-        self.assertIn("confirmation_denied", results[0])
-
 
 class AutonomyWebTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.html = (ROOT / "website/ethos/web/index.html").read_text(encoding="utf-8")
 
-    def test_resume_and_confirmation_controls_exist(self):
+    def test_resume_and_self_review_controls_exist_without_plan_or_confirmation_ui(self):
         for marker in (
             "async function loadResumableTasks()",
             "async function resumeTask(",
-            "function handleConfirmationRequired(",
-            "async function resolveConfirmation(",
             "/api/sessions/resume",
-            "/api/chat/confirm",
             "resume: true",
-            "confirmation_required",
             "self_review_completed",
+            "renderResumableTasks",
         ):
             self.assertIn(marker, self.html)
+        for removed in (
+            "plan-card",
+            "_renderPlanCard",
+            "confirm-modal-backdrop",
+            "handleConfirmationRequired",
+            "resolveConfirmation",
+            "confirmation_required",
+            "/api/chat/confirm",
+        ):
+            self.assertNotIn(removed, self.html)
 
     def test_autonomy_web_strings_have_arabic_translations(self):
         for english, arabic in (
             ("Resume task", "استئناف المهمة"),
-            ("Approve tool", "الموافقة على الأداة"),
-            ("Deny", "رفض"),
-            ("This action requires your approval.", "يتطلب هذا الإجراء موافقتك."),
+            ("Resumable tasks", "المهام القابلة للاستئناف"),
             ("Task resumed in a new branch", "تم استئناف المهمة في فرع جديد"),
+            ("Self-review completed", "اكتملت المراجعة الذاتية"),
+            ("Self-review passed", "نجحت المراجعة الذاتية"),
         ):
             self.assertIn(f'"{english}": "{arabic}"', self.html)
 
     def test_autonomy_web_edge_cases_are_wired(self):
         self.assertIn("clearResumableTasks()", self.html)
-        self.assertIn("_confirmationResolving", self.html)
-        self.assertIn("_queuedConfirmationPayload", self.html)
+        self.assertIn(".resume-banner {", self.html)
+        resume_render = self.html.split("function renderResumableTasks() {", 1)[1].split("async function resumeTask(", 1)[0]
+        self.assertIn("task.saved_at", resume_render)
+        self.assertIn(".slice(0, 10)", resume_render)
+        self.assertIn("^\\d{4}-\\d{2}-\\d{2}$", resume_render)
+        self.assertIn("metaText", resume_render)
+        resume_css = self.html.split(".resume-banner {", 1)[1].split("}", 1)[0]
+        self.assertIn("overflow-y: auto", resume_css)
+        self.assertIn("max-height", resume_css)
         self.assertIn("await refreshSessionMeta();", self.html)
         self.assertIn("await loadHistory();", self.html)
-        self.assertIn("const hadPlanState = Boolean(state.goal || state.steps.length);", self.html)
         login_source = self.html.split("window.submitAccountModalForm = async function(){", 1)[1].split(
             "window.logoutEthos = async function(){", 1
         )[0]
@@ -1579,8 +1443,10 @@ class AutonomyAppApiTests(unittest.TestCase):
     def test_stream_events_update_plan_and_confirmation(self):
         start = self.vm.index("private fun handleReducedStreamEvent(")
         snippet = self.vm[start:start + 6000]
-        for marker in ("plan_created", "plan_updated", "confirmation_required", "confirmation_resolved", "plan_incomplete"):
+        for marker in ("plan_created", "plan_updated", "confirmation_required", "confirmation_resolved",
+                       "plan_incomplete", "self_review_started", "self_review_completed"):
             self.assertIn(marker, snippet)
+        self.assertIn("val status = reviewText ?: incompleteText", snippet)
 
     def test_resume_confirmation_guards_and_plan_hydration_exist(self):
         for marker in ("confirmingConfirmationId", "suspend fun plan(", "/api/plan",
@@ -1596,7 +1462,7 @@ class AutonomyAppApiTests(unittest.TestCase):
         self.assertNotIn("activeConversationId = if (resume", snippet)
         self.assertIn("crossSessionResume", snippet)
         handler = self.vm[self.vm.index("private fun handleReducedStreamEvent("):]
-        self.assertIn("if (resumedSid.isNotBlank()) activeConversationId = resumedSid", handler[:5000])
+        self.assertIn("if (resumedSid.isNotBlank()) activeConversationId = resumedSid", handler[:9000])
 
 
 class AutonomyAppUiTests(unittest.TestCase):
@@ -1606,21 +1472,40 @@ class AutonomyAppUiTests(unittest.TestCase):
         cls.app = (APP / "ui/EthosApp.kt").read_text(encoding="utf-8")
         cls.theme = (APP / "ui/theme/Theme.kt").read_text(encoding="utf-8")
 
-    def test_chat_shows_plan_resume_and_confirmation(self):
-        for marker in ("onResumeTask", "onConfirmTool", "pendingConfirmation", "currentPlan",
-                       "resumableTasks", "Approve tool", "Deny", "Resume task"):
+    def test_chat_shows_resume_without_plan_or_confirmation_ui(self):
+        for marker in ("onResumeTask", "resumableTasks", "Resume task", "Resumable tasks", "steps remaining"):
             self.assertIn(marker, self.chat)
+        for removed in (
+            "onConfirmTool",
+            "pendingConfirmation",
+            "PendingConfirmationDialog",
+            "PlanProgressCard",
+            "currentPlan",
+            "Plan in progress",
+            "Approve tool",
+            "This action requires your approval.",
+        ):
+            self.assertNotIn(removed, self.chat)
         self.assertIn("onResumeTask = viewModel::resumeTask", self.app)
-        self.assertIn("onConfirmTool = viewModel::confirmPendingTool", self.app)
+        self.assertNotIn("onConfirmTool = viewModel::confirmPendingTool", self.app)
+        start = self.chat.index("private fun ResumableTasksBanner(")
+        end = self.chat.index("@Composable", start + 10)
+        banner = self.chat[start:end]
+        self.assertIn("heightIn(max =", banner)
+        self.assertIn("verticalScroll(rememberScrollState())", banner)
 
     def test_autonomy_strings_have_arabic_translations(self):
         for english, arabic in (
             ("Resume task", "استئناف المهمة"),
-            ("Approve tool", "الموافقة على الأداة"),
-            ("Deny", "رفض"),
-            ("This action requires your approval.", "يتطلب هذا الإجراء موافقتك."),
+            ("Resumable tasks", "المهام القابلة للاستئناف"),
             ("Task resumed in a new branch", "تم استئناف المهمة في فرع جديد"),
-            ("Plan in progress", "الخطة قيد التنفيذ"),
             ("Self-review passed", "اجتازت المراجعة الذاتية"),
+            ("Self-review started", "بدأت المراجعة الذاتية"),
+            ("Self-review completed", "اكتملت المراجعة الذاتية"),
+            ("Self-review found issues", "وجدت المراجعة الذاتية ملاحظات"),
+            ("Self-review unavailable", "تعذّرت المراجعة الذاتية"),
         ):
             self.assertIn(f'"{english}" to "{arabic}"', self.theme)
+        self.assertIn("statusText", self.chat)
+        for removed in ("Approve tool", "This action requires your approval.", "Plan in progress"):
+            self.assertNotIn(f'"{removed}" to', self.theme)

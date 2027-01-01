@@ -1746,6 +1746,8 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             ?: event.obj("plan_updated")
             ?: event.obj("plan_replanned")
         val planIncompletePayload = event.obj("plan_incomplete")
+        val reviewStartedPayload = event.obj("self_review_started")
+        val reviewCompletedPayload = event.obj("self_review_completed")
         val confirmationPayload = event.obj("confirmation_required")
         val resolvedPayload = event.obj("confirmation_resolved")
         val timeoutPayload = event.obj("confirmation_timeout")
@@ -1770,6 +1772,26 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (remaining > 0) "$headline · ${remainingStepsText(remaining)}" else headline
         }
+        val reviewText = when {
+            reviewStartedPayload != null -> {
+                val round = reviewStartedPayload.int("round")
+                val suffix = if (round > 0) " $round" else ""
+                if (arabic) "بدأت المراجعة الذاتية$suffix…" else "Self-review started$suffix…"
+            }
+            reviewCompletedPayload != null -> {
+                val round = reviewCompletedPayload.int("round")
+                val suffix = if (round > 0) " $round" else ""
+                val outcome = when {
+                    reviewCompletedPayload.str("error").isNotBlank() ->
+                        if (arabic) "تعذّرت المراجعة الذاتية" else "Self-review unavailable"
+                    reviewCompletedPayload.bool("passed") ->
+                        if (arabic) "نجحت المراجعة الذاتية" else "Self-review passed"
+                    else -> if (arabic) "وجدت المراجعة الذاتية ملاحظات" else "Self-review found issues"
+                }
+                if (arabic) "اكتملت المراجعة الذاتية$suffix: $outcome" else "Self-review completed$suffix: $outcome"
+            }
+            else -> null
+        }
 
         _uiState.update { state ->
             val current = state.chatMessages.firstOrNull { it.id == assistantId }
@@ -1780,7 +1802,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
             val preview = reduced?.timeline?.lastOrNull { it.preview != null }?.preview ?: state.livePreview
             val intro = reduced?.timeline?.filter { it.type == "intro" }?.joinToString("\n\n") { it.text } ?: state.executionIntro
             val note = reduced?.timeline?.lastOrNull { it.type == "progress_note" }?.text.orEmpty()
-            val status = incompleteText ?: reduced?.status?.ifBlank { state.statusText } ?: state.statusText
+            val status = reviewText ?: incompleteText ?: reduced?.status?.ifBlank { state.statusText } ?: state.statusText
 
             var pending = state.pendingConfirmation
             if (confirmationPayload != null) {
@@ -1812,7 +1834,7 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
 
             var activeConversationId = state.activeConversationId
             var resumable = state.resumableTasks
-            var toast = incompleteText ?: state.toast
+            var toast = reviewText ?: incompleteText ?: state.toast
             if (resumedPayload != null) {
                 val resumedSid = resumedPayload.str("session_id").ifBlank { resumedPayload.str("checkpoint_session_id") }
                 if (resumedSid.isNotBlank()) activeConversationId = resumedSid

@@ -120,6 +120,9 @@ class ToolPolicy:
     # Explicit confirmation before dangerous actions.
     require_confirmation: bool = True
     confirmation_handler: Optional[Callable[[str, Dict[str, Any], str], bool]] = None
+    # Interactive chat turns may auto-approve confirmation-gated actions while
+    # hard blocks, cron jobs, and subagents remain fail-closed.
+    auto_approve_dangerous: bool = False
 
     def is_allowed(self, tool_name: str) -> tuple[bool, str]:
         if tool_name in self.denied_tools:
