@@ -1064,7 +1064,7 @@ private fun ColumnScope.ProfileSubpage(
                 }
                 CardGroup {
                     CardRow("Payment & Budget", icon = Icons.Default.Favorite,
-                        trailingText = "BYOK / Self-Hosted")
+                        trailingText = "BYOK / Self-Hosted", showChevron = true, onClick = onBudget)
                     RowDivider()
                     CardRow("Budget limit", trailingText = "\$${limitValue}",
                         showChevron = true, onClick = onBudget)

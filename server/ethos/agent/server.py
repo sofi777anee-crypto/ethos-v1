@@ -2853,9 +2853,13 @@ def create_http_server(
                     _save_profile_state(target_agent.config.profile_dir, pstate)
                     slack_cfg = integ.get("slack", {})
                     tok = str(slack_cfg.get("webhook") or slack_cfg.get("bot_token") or "")
-                if tok and not body.get("skip_outbound"):
-                    MessagingWebhookBridge.send_slack(tok, str(reply), channel=channel)
-                self._send_json(200, {"ok": True, "reply": str(reply)})
+                outbound = {"attempted": False, "reason": "no_saved_target"}
+                if body.get("skip_outbound"):
+                    outbound = {"attempted": False, "reason": "skip_outbound"}
+                elif tok:
+                    sent = MessagingWebhookBridge.send_slack(tok, str(reply), channel=channel)
+                    outbound = {**(sent if isinstance(sent, dict) else {"ok": bool(sent)}), "attempted": True}
+                self._send_json(200, {"ok": True, "reply": str(reply), "outbound": outbound})
                 return
             if self.path == "/api/webhooks/telegram":
                 msg = body.get("message") or body.get("edited_message") or {}
@@ -2881,9 +2885,15 @@ def create_http_server(
                     integ["log"] = integ["log"][:30]
                     _save_profile_state(target_agent.config.profile_dir, pstate)
                     tg_token = str(integ.get("cue_apps", {}).get("telegram_token") or "")
-                if tg_token and chat_id and not body.get("skip_outbound"):
-                    MessagingWebhookBridge.send_telegram(tg_token, chat_id, str(reply))
-                self._send_json(200, {"ok": True, "reply": str(reply)})
+                outbound = {"attempted": False, "reason": "no_saved_target"}
+                if body.get("skip_outbound"):
+                    outbound = {"attempted": False, "reason": "skip_outbound"}
+                elif tg_token and chat_id:
+                    sent = MessagingWebhookBridge.send_telegram(tg_token, chat_id, str(reply))
+                    outbound = {**(sent if isinstance(sent, dict) else {"ok": bool(sent)}), "attempted": True}
+                elif tg_token:
+                    outbound = {"attempted": False, "reason": "missing_chat_id"}
+                self._send_json(200, {"ok": True, "reply": str(reply), "outbound": outbound})
                 return
             if self.path == "/api/webhooks/cue":
                 platform = str(body.get("platform") or "Cue")
@@ -2908,9 +2918,13 @@ def create_http_server(
                     integ["log"] = integ["log"][:30]
                     _save_profile_state(target_agent.config.profile_dir, pstate)
                     wh = str(body.get("reply_webhook") or integ.get("cue_apps", {}).get("webhook") or "")
-                if wh and not body.get("skip_outbound"):
-                    MessagingWebhookBridge.post_json(wh, {"platform": platform, "reply": str(reply)})
-                self._send_json(200, {"ok": True, "reply": str(reply)})
+                outbound = {"attempted": False, "reason": "no_saved_target"}
+                if body.get("skip_outbound"):
+                    outbound = {"attempted": False, "reason": "skip_outbound"}
+                elif wh:
+                    sent = MessagingWebhookBridge.post_json(wh, {"platform": platform, "reply": str(reply)})
+                    outbound = {**(sent if isinstance(sent, dict) else {"ok": bool(sent)}), "attempted": True}
+                self._send_json(200, {"ok": True, "reply": str(reply), "outbound": outbound})
                 return
             if self.path == "/api/connectors":
                 action = str(body.get("action") or "toggle")

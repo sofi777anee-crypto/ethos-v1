@@ -27,7 +27,7 @@
 | Video timeline | CONFIG_REQUIRED | CRUD حقيقي + render عبر ffmpeg/espeak |
 | Multi-agent / planner / eval / snapshots | REAL | `multi_agent.py`, `planner.py`, `eval_harness.py`, `snapshots.py` |
 | Cron والمهام المجدولة | REAL | التشغيل الحقيقي يطبّق خيارات المشروع/الوكيل/الـ sandbox/skip-confirm/run option (same/new) ويعيد استخدام الجلسة حسب الخيار |
-| Automations وConnectorsHub وMCP | REAL | endpoints موجودة؛ الواجهة غير موصولة بها |
+| Automations وConnectorsHub وMCP | REAL | endpoints موجودة وموصولة بـ Workspace Hub في الموقع (rules/configured/catalog/mcp_servers) وConnectors في التطبيق |
 | Cloud sandbox (E2B/Docker) | CONFIG_REQUIRED | `cloud_sandbox.py` يرفض التشغيل بدون مفتاح E2B أو Docker |
 | Phone عبر ADB | CONFIG_REQUIRED | `backends.py` (`SystemDeviceManager`)؛ يحتاج adb + جهاز موصول |
 | Desktop pairing/daemon | PARTIAL | بروتوكول pairing/أوامر موجود، لكن `desktop_daemon_rust/` غير موجود في المستودع |
@@ -80,7 +80,7 @@
 | Send / Stream / Cancel / Queue / Steer | REAL | `/api/chat/stream`, `/api/chat/cancel` |
 | أوضاع Composer (Slides/Website/Apps/Spreadsheets/Games/Research/Email) | PARTIAL | مجرد prefix للنص، بدون تخصيص أدوات أو تنسيق إخراج |
 | رفع ملفات / صور | REAL | multipart عبر `/api/files`؛ الكاميرا غير مغطاة |
-| Library / Recent tasks / Skills | REAL / UI_ONLY / REAL قراءة | Recent tasks قائمة غير قابلة للنقر |
+| Library / Recent tasks / Skills | REAL / REAL / REAL قراءة | Recent tasks تفتح الجلسة مباشرة (`switchToSession`) وتغلق الدرج |
 | Connectors pill/sheet | REAL (CONFIG_REQUIRED) | `/api/hub/connectors` مع تسجيل/حذف؛ الأدوات تحتاج خدمة/MCP مهيأة |
 | Ethos's computer live timeline | REAL | `/api/traces` + أحداث SSE |
 | Voice input | CONFIG_REQUIRED | Web Speech API في المتصفح + قاموس محلي |
@@ -118,7 +118,7 @@
 | Cloud Browser (persist login/cookies) | CONFIG_REQUIRED | حقيقي عبر `browser.py`; يحتاج Chrome/Playwright |
 | Skills | REAL | `/api/skills`, `/api/skills/manage`; 3 مهارات demo ثابتة عند الفشل |
 | Connectors: Trip/Google/Calendar/Gmail/Slack | REAL (CONFIG_REQUIRED) | موحّد مع `/api/hub/connectors`؛ يتطلب تهيئة الخدمة/MCP/OAuth |
-| Integrations (Slack/Telegram/Cue) | PARTIAL / CONFIG_REQUIRED | tokens تُحفظ وتُستعمل؛ Test Webhook يشتغل بـ `skip_outbound=true` فلا يرسل رسالة فعلية |
+| Integrations (Slack/Telegram/Cue) | REAL (CONFIG_REQUIRED) | tokens/webhooks تُحفظ وتُستعمل؛ Test Webhook يرسل الرد الخارجي فعلياً عند توفر هدف ويعرض حالة `outbound`، وأضيف زر Send test message عبر `/api/integrations/send` |
 | Email (email-agent) | CONFIG_REQUIRED | SMTP/IMAP حقيقي عبر `EmailGateway` |
 | Phone: Scan ADB Devices | CONFIG_REQUIRED | `GET /api/phone/devices` فقط قراءة؛ لا واجهة للأوامر |
 | My computer: telemetry | REAL | `/api/computer/status` |
@@ -132,7 +132,7 @@
 | Rate this app / Get help / Version | UI_ONLY | Toast/نص ثابت |
 | Clear cache | REAL | `/api/cache/clear` |
 | Workspace Hub: Apps & Games | REAL عرض/فتح | لا واجهة إنشاء؛ الإنشاء عبر أدوات الوكيل |
-| Workspace Hub: Automations & Connectors | PARTIAL / مكسور العرض | مفاتيح استجابة غير متطابقة |
+| Workspace Hub: Automations & Connectors | REAL | يقرأ `rules` من `/api/automations` و`configured`/`catalog`/`mcp_servers` من `/api/hub/connectors`؛ مغطّى باختبار حي للاستجابات |
 | Workspace Hub: Storage & Backup | REAL | `/api/system/storage-stats`, `/api/system/backup` (بدون تنزيل/استرجاع) |
 | /admin | PARTIAL / CONFIG_REQUIRED | يتطلب `ETHOS_ADMIN_TOKEN` في header؛ صفحته المستقلة لا تزال تطبّق الخطة على `default` المحلي فقط. إدارة الحسابات الحقيقية متاحة عبر نافذة Admin & Billing في الموقع والتطبيق وAPI |
 
@@ -219,7 +219,7 @@
 | Email subpage | REAL (CONFIG_REQUIRED) | نموذج SMTP/IMAP + عرض البريد الوارد + مزامنة (`/api/email/sync`) + إرسال (`/api/email/send`) |
 | Phone subpage | REAL (CONFIG_REQUIRED) | فحص أجهزة ADB (`/api/phone/devices`) + تشغيل أوامر (`/api/phone/command`) وعرض المخرجات |
 | My computer subpage | REAL (CONFIG_REQUIRED) | عرض الأجهزة المحلية + Cloud Computers عبر `/api/sandboxes` وإنشاء/حذف |
-| Wallet: Payment & Budget row | UI_ONLY | `onClick = {}` بلا أي إجراء |
+| Wallet: Payment & Budget row | REAL | يفتح نافذة حد الميزانية (`onBudget`) مع سهم واضح |
 | Wallet: Budget limit dialog | REAL | يحفظ ويتحقق من `res.ok`؛ الخادم يفرض الميزانية |
 | Wallet: cost/tokens/calls | REAL قراءة | `/api/wallet` |
 | Account: profile color | REAL | النقر على الصورة أو الزر يغيّر اللون؛ لا رفع صورة (التسمية صريحة) |
