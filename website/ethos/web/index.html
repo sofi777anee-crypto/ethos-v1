@@ -4319,7 +4319,7 @@
         const res = await fetch("/api/sessions");
         const data = await res.json();
         const rows = (data.sessions || []).map(s =>
-          `<div class="file-row"><span>${escapeHtml(s.title || s.session_id)}</span><span style="color:var(--muted);font-size:12px;">${escapeHtml(s.project_name || "") || (s.starred ? "★" : "")}</span></div>`
+          `<div class="file-row" style="cursor:pointer;" onclick="closeDrawer(); switchToSession(${jsArg(s.session_id)})"><span>${escapeHtml(s.title || s.session_id)}</span><span style="color:var(--muted);font-size:12px;">${escapeHtml(s.project_name || "") || (s.starred ? "★" : "")}</span></div>`
         ).join("");
         insp.innerHTML = rows || "No recent tasks yet.";
       } catch (e) {}
@@ -5017,7 +5017,20 @@
       "Could not update plan": "تعذّر تحديث الخطة",
       "Enter the server's ETHOS_ADMIN_TOKEN. Plans applied to a registered account update its real token quota and login plan.": "أدخل رمز ETHOS_ADMIN_TOKEN الخاص بالخادم. تطبيق الخطة على حساب مسجّل يحدّث حصة الرموز الحقيقية وخطة تسجيل الدخول.",
       "Enter the admin token to load accounts and billing.": "أدخل رمز المشرف لتحميل الحسابات والفواتير.",
-      "Loading...": "جارٍ التحميل..."
+      "Loading...": "جارٍ التحميل...",
+      "Send test message": "إرسال رسالة تجريبية",
+      "Test message sent": "تم إرسال الرسالة التجريبية",
+      "Integration send failed": "فشل إرسال التكامل",
+      "Message text is required": "نص الرسالة مطلوب",
+      "Webhook executed": "تم تنفيذ الويب هوك",
+      "Webhook failed": "فشل الويب هوك",
+      "Webhook executed — reply sent": "تم تنفيذ الويب هوك — أُرسل الرد",
+      "Webhook executed — outbound failed": "تم تنفيذ الويب هوك — فشل الإرسال الخارجي",
+      "Webhook executed — configure a target to send the reply": "تم تنفيذ الويب هوك — اضبط هدفاً لإرسال الرد",
+      "Override target (optional — uses saved credential)": "تجاوز الهدف (اختياري — يستخدم البيانات المحفوظة)",
+      "Telegram chat ID": "معرّف محادثة تيليجرام",
+      "Message text": "نص الرسالة",
+      "Telegram chat ID (Telegram only)": "معرّف محادثة تيليجرام (Telegram فقط)"
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
     function _webTx(text) {
@@ -5587,9 +5600,10 @@
               <div style="font-size:13px;color:#6b7280;margin-top:3px;line-height:1.4;">Webhooks active: /api/webhooks/slack, /api/webhooks/telegram, /api/webhooks/cue</div>
             </div>
           </div>
-          <div style="display:flex;gap:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="pill-btn-light" style="flex:1;margin:0;" onclick="openCueConfigModal('Cue')">Configure Tokens</button>
-            <button class="pill-btn-dark" style="flex:1;margin:0;" onclick="openTestWebhookModal()">Test Webhook</button>
+            <button class="pill-btn-dark" style="flex:1;margin:0;" onclick="openIntegrationSendModal()">Send test message</button>
+            <button class="pill-btn-light" style="flex:1;margin:0;" onclick="openTestWebhookModal()">Test Webhook</button>
           </div>
         </div>
         ${logsHtml ? `<div class="sub-sec-label">Recent Webhook Activity</div>` + logsHtml : ''}
@@ -6100,9 +6114,10 @@
       if (!msg) return;
       const prefs = profileState.preferences || {};
       const senderName = prefs.name || (prefs.email || '').split('@')[0] || 'Account';
-      const payload = plat === 'slack' ? { event: { text: msg, user: senderName }, skip_outbound: true }
-                    : plat === 'telegram' ? { message: { text: msg, chat: { id: 1 }, from: { username: senderName } }, skip_outbound: true }
-                    : { platform: 'Cue', sender: senderName, message: msg, skip_outbound: true };
+      const payload = plat === 'slack' ? { event: { text: msg, user: senderName } }
+                    : plat === 'telegram' ? { message: { text: msg, chat: { id: 1 }, from: { username: senderName } } }
+                    : { platform: 'Cue', sender: senderName, message: msg };
+      let toast = 'Webhook executed';
       try {
         const res = await fetch('/api/webhooks/' + plat, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -6110,13 +6125,50 @@
         });
         let data = {};
         try { data = await res.json(); } catch (_) {}
-        if (!res.ok || !data.ok) { showToast(data.error || 'Webhook failed'); return; }
+        if (!res.ok || !data.ok) { showToast(_webTx(data.error || 'Webhook failed')); return; }
         await loadProfileState();
+        const out = data.outbound || {};
+        if (out.attempted) toast = out.ok ? 'Webhook executed — reply sent' : 'Webhook executed — outbound failed';
+        else if (out.reason === 'no_saved_target' || out.reason === 'missing_chat_id') toast = 'Webhook executed — configure a target to send the reply';
       } catch (_) {
-        showToast('Webhook failed');
+        showToast(_webTx('Webhook failed'));
         return;
       }
-      closeModal(); renderSubPage('integrations'); showToast('Webhook executed');
+      closeModal(); renderSubPage('integrations'); showToast(_webTx(toast));
+    });
+  }
+
+  function openIntegrationSendModal() {
+    openModal('Send test message', `
+      <select id="is-platform" class="modal-input">
+        <option value="Slack">Slack</option>
+        <option value="Telegram">Telegram</option>
+        <option value="Cue">Cue</option>
+      </select>
+      <input id="is-target" class="modal-input" placeholder="Override target (optional — uses saved credential)">
+      <input id="is-chat" class="modal-input" placeholder="Telegram chat ID (Telegram only)">
+      <input id="is-text" class="modal-input" placeholder="Message text">
+    `, 'Send', async () => {
+      const platform = document.getElementById('is-platform').value;
+      const target = document.getElementById('is-target').value.trim();
+      const chatId = document.getElementById('is-chat').value.trim();
+      const text = document.getElementById('is-text').value.trim();
+      if (!text) { showToast(_webTx('Message text is required')); return; }
+      const payload = { platform, text };
+      if (target) payload.target = target;
+      if (chatId) payload.chat_id = chatId;
+      try {
+        const res = await fetch('/api/integrations/send', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) { showToast(_webTx(data.error || 'Integration send failed')); return; }
+      } catch (_) {
+        showToast(_webTx('Integration send failed'));
+        return;
+      }
+      closeModal(); renderSubPage('integrations'); showToast(_webTx('Test message sent'));
     });
   }
 
