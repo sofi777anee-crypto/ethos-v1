@@ -5,6 +5,9 @@ ADMIN_PORTAL_HTML = """<!doctype html>
   body{margin:0;font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;padding:24px}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}
   .card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px}
+  .row{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid #1e293b}
+  .controls{display:flex;gap:8px;align-items:center}
+  .muted{color:#94a3b8;font-size:12px}
   button,select{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
   select{background:#1e293b;border:1px solid #334155}
 </style>
@@ -13,9 +16,13 @@ ADMIN_PORTAL_HTML = """<!doctype html>
   <h2>Ethos Admin, Quotas &amp; Billing Portal</h2>
   <div class="grid" id="metrics"></div>
   <div class="card">
-    <h3>Plan &amp; Quota Control</h3>
-    <select id="planSel"><option value="free">Free ($0/mo)</option><option value="pro">Pro ($29/mo)</option><option value="enterprise">Enterprise ($199/mo)</option></select>
-    <button onclick="upgrade()">Apply Plan</button>
+    <h3>Registered accounts</h3>
+    <div id="accounts"></div>
+    <h3 style="margin-top:18px;">Local portal (default)</h3>
+    <div class="controls" style="margin-bottom:12px;">
+      <select id="localPlan"></select>
+      <button type="button" onclick="setLocalPlan()">Apply local plan</button>
+    </div>
     <pre id="out" style="font-size:12px;color:#94a3b8;margin-top:12px"></pre>
   </div>
   <script>
@@ -24,26 +31,78 @@ ADMIN_PORTAL_HTML = """<!doctype html>
       if(!token){ token = prompt('Admin token:') || ''; if(token) sessionStorage.setItem('ethos_admin_token', token); }
       return token;
     }
+    async function adminApi(path, opts){
+      opts = opts || {};
+      const headers = Object.assign({'X-Admin-Token':adminToken()}, opts.headers || {});
+      if(opts.body) headers['Content-Type'] = 'application/json';
+      const resp = await fetch(path, Object.assign({credentials:'same-origin', headers}, opts));
+      let data = {};
+      try { data = await resp.json(); } catch(_) {}
+      if(!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+      return data;
+    }
+    function renderPlanOptions(select, plans, selected){
+      select.textContent = '';
+      Object.keys(plans || {}).forEach(p => {
+        const o = document.createElement('option');
+        o.value = p; o.textContent = p; o.selected = (p === selected);
+        select.appendChild(o);
+      });
+    }
     async function load(){
-      const resp = await fetch('/api/admin/overview',{credentials:'same-origin',headers:{'X-Admin-Token':adminToken()}});
-      let r = {};
-      try { r = await resp.json(); } catch(_) {}
-      if(!resp.ok || !r.ok){ document.getElementById('out').textContent = r.error || 'Admin access required.'; return; }
-      const res = (r.overview && r.overview.resources) || {};
+      let r;
+      try { r = await adminApi('/api/admin/overview'); }
+      catch(e){ document.getElementById('out').textContent = e.message || 'Admin access required.'; return; }
+      const ov = r.overview || {};
+      const res = ov.resources || {};
       const box = document.getElementById('metrics');
       box.textContent = '';
       Object.entries(res).forEach(([k,v])=>{
         const c = document.createElement('div'); c.className = 'card';
-        const t = document.createElement('div'); t.style.cssText = 'color:#94a3b8;font-size:12px'; t.textContent = k;
+        const t = document.createElement('div'); t.className = 'muted'; t.textContent = k;
         const n = document.createElement('div'); n.style.cssText = 'font-size:24px;font-weight:700'; n.textContent = String(v);
         c.appendChild(t); c.appendChild(n); box.appendChild(c);
       });
-      document.getElementById('out').textContent = JSON.stringify(r.default_billing, null, 2);
+      const plans = ov.plans || {};
+      const accounts = ov.registered_accounts || [];
+      const accountsBox = document.getElementById('accounts');
+      accountsBox.textContent = '';
+      if(!accounts.length){
+        const empty = document.createElement('div'); empty.className = 'muted'; empty.textContent = 'No registered accounts yet.';
+        accountsBox.appendChild(empty);
+      }
+      accounts.forEach(a => {
+        const row = document.createElement('div'); row.className = 'row';
+        const info = document.createElement('div');
+        const title = document.createElement('strong'); title.textContent = a.email || a.user_id;
+        const sub = document.createElement('div'); sub.className = 'muted';
+        sub.textContent = a.user_id + ' · ' + (a.tokens_used || 0) + ' / ' + (a.token_quota || 0) + ' tokens';
+        info.appendChild(title); info.appendChild(sub);
+        const controls = document.createElement('div'); controls.className = 'controls';
+        const sel = document.createElement('select'); sel.id = 'plan-' + a.user_id;
+        renderPlanOptions(sel, plans, a.plan || 'free');
+        const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = 'Apply';
+        btn.onclick = () => setAccountPlan(a.user_id);
+        controls.appendChild(sel); controls.appendChild(btn); row.appendChild(info); row.appendChild(controls);
+        accountsBox.appendChild(row);
+      });
+      renderPlanOptions(document.getElementById('localPlan'), plans, (r.default_billing || {}).plan || 'free');
+      document.getElementById('out').textContent = JSON.stringify({registered_accounts: accounts.length, local_plan: (r.default_billing || {}).plan || 'free'}, null, 2);
     }
-    async function upgrade(){
-      const plan = document.getElementById('planSel').value;
-      await fetch('/api/admin/billing',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Token':adminToken()},body:JSON.stringify({action:'set_plan',account_id:'default',plan})});
-      load();
+    async function setAccountPlan(uid){
+      const sel = document.getElementById('plan-' + uid);
+      const plan = sel ? sel.value : 'free';
+      try {
+        await adminApi('/api/admin/billing', {method:'POST', body: JSON.stringify({action:'set_plan', account_id: uid, plan})});
+        await load();
+      } catch(e){ document.getElementById('out').textContent = e.message; }
+    }
+    async function setLocalPlan(){
+      const plan = document.getElementById('localPlan').value;
+      try {
+        await adminApi('/api/admin/billing', {method:'POST', body: JSON.stringify({action:'set_plan', account_id:'default', plan})});
+        await load();
+      } catch(e){ document.getElementById('out').textContent = e.message; }
     }
     load();
   </script>
@@ -1629,10 +1688,12 @@ def create_http_server(
                     plan = target_agent.planner.get_plan()
                 self._send_json(200, plan)
                 return
-            if self.path == "/api/sessions":
+            if urllib.parse.urlparse(self.path).path == "/api/sessions":
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                q = str((qs.get("q") or [""])[0]).strip()
                 with target_lock:
-                    sess_list = target_agent.session_store.list_sessions(include_archived=True)
-                self._send_json(200, {"sessions": sess_list, "current_session_id": target_agent.session_id})
+                    sess_list = target_agent.session_store.list_sessions(include_archived=True, query=q)
+                self._send_json(200, {"sessions": sess_list, "current_session_id": target_agent.session_id, "query": q})
                 return
             if self.path == "/api/session/share":
                 with target_lock:

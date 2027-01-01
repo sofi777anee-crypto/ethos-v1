@@ -111,6 +111,7 @@ fun EthosApp(
                 onCreateTask = viewModel::createNewTask,
                 onOpenFiles = viewModel::openFiles,
                 onOpenSubpage = viewModel::openProfileAt,
+                onSearchTasks = viewModel::searchTasks,
             )
 
             AppScreen.FILES -> ai.ethos.agent.ui.screens.FilesScreen(
@@ -140,6 +141,7 @@ fun EthosApp(
                 onRate = viewModel::rateTask,
                 onNewTask = viewModel::createNewTask,
                 onOpenFiles = viewModel::openFiles,
+                onAttachFile = viewModel::uploadAttachment,
                 onOpenScheduled = viewModel::openScheduledFromChat,
                 onOpenConnectors = viewModel::openConnectorsFromChat,
                 onCopyShareLink = viewModel::copyShareLink,
@@ -210,6 +212,7 @@ fun EthosApp(
                 onOpenScheduledResult = viewModel::openScheduledResult,
                 onLoadAdminBilling = viewModel::loadAdminBilling,
                 onSetAccountPlan = viewModel::setAccountPlan,
+                onManageApp = viewModel::manageApp,
                 onCreateProject = { name, instructions -> viewModel.createProject(name, instructions) },
                 onUpdateProject = viewModel::updateProject,
                 onAssignProject = viewModel::assignCurrentTaskToProject,

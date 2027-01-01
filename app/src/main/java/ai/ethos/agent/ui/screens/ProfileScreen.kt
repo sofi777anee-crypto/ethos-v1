@@ -171,6 +171,7 @@ fun ProfileScreen(
     onOpenScheduledResult: (String, String) -> Unit,
     onLoadAdminBilling: (String) -> Unit,
     onSetAccountPlan: (String, String) -> Unit,
+    onManageApp: (String, String, String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     var logoutConfirm by remember { mutableStateOf(false) }
@@ -279,6 +280,7 @@ fun ProfileScreen(
                         ProfileMenuItem("Cloud Browser", Icons.Default.Share, subpage = "cloud-browser"),
                         ProfileMenuItem("Skills", Icons.Default.Settings, subpage = "skills"),
                         ProfileMenuItem("Connectors", Icons.Default.Build, subpage = "connectors"),
+                        ProfileMenuItem("Apps & Games", Icons.Default.Folder, subpage = "app-manager"),
                         ProfileMenuItem("Integrations", Icons.Default.Send, subpage = "integrations"),
                         ProfileMenuItem("Admin & Billing", Icons.Default.Lock, subpage = "admin-billing"),
                         ProfileMenuItem("Evaluation & Training Data", Icons.Default.Info, subpage = "eval"),
@@ -381,6 +383,7 @@ fun ProfileScreen(
                 onOpenTask = onOpenTask,
                 onLoadAdminBilling = onLoadAdminBilling,
                 onSetAccountPlan = onSetAccountPlan,
+                onManageApp = onManageApp,
             )
         }
     }
@@ -655,6 +658,7 @@ private fun ColumnScope.ProfileSubpage(
     onOpenTask: (TaskSummary) -> Unit,
     onLoadAdminBilling: (String) -> Unit,
     onSetAccountPlan: (String, String) -> Unit,
+    onManageApp: (String, String, String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     val profile = state.profileState
@@ -860,6 +864,88 @@ private fun ColumnScope.ProfileSubpage(
                                     text = plan,
                                     tint = if (plan == localPlan) colors.blue else colors.muted,
                                 ) { onSetAccountPlan("default", plan) }
+                            }
+                        }
+                    }
+                }
+            }
+            "app-manager" -> {
+                val managed = state.managedApps
+                if (managed == null) {
+                    EmptyMessage(ethosUiText("No apps or games yet."))
+                } else {
+                    val apps = managed.arr("apps")?.mapNotNull { it as? JsonObject }.orEmpty()
+                    val games = managed.arr("games")?.mapNotNull { it as? JsonObject }.orEmpty()
+                    val mobile = managed.arr("mobile_apps")?.mapNotNull { it as? JsonObject }.orEmpty()
+                    Text(ethosUiText("Hosted Apps"), color = colors.muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    if (apps.isEmpty()) EmptyMessage(ethosUiText("No hosted apps yet."))
+                    apps.forEach { app ->
+                        val slug = app.str("slug")
+                        val published = app.bool("published")
+                        CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
+                            Text(
+                                app.str("title").ifBlank { slug },
+                                color = colors.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(slug, color = colors.muted, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SmallActionInline(if (published) "Unpublish" else "Publish") {
+                                    onManageApp("apps", if (published) "unpublish" else "publish", slug)
+                                }
+                                SmallActionInline("Delete", tint = colors.danger) {
+                                    onManageApp("apps", "delete", slug)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(ethosUiText("Games"), color = colors.muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    if (games.isEmpty()) EmptyMessage(ethosUiText("No games created yet."))
+                    games.forEach { game ->
+                        val slug = game.str("slug")
+                        CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
+                            Text(
+                                game.str("title").ifBlank { slug },
+                                color = colors.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(slug, color = colors.muted, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SmallActionInline("Delete", tint = colors.danger) {
+                                    onManageApp("games", "delete", slug)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(ethosUiText("Mobile Apps"), color = colors.muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    if (mobile.isEmpty()) EmptyMessage(ethosUiText("No mobile apps yet."))
+                    mobile.forEach { app ->
+                        val slug = app.str("slug")
+                        CardGroup(modifier = Modifier.padding(bottom = 8.dp), contentPadding = PaddingValues(14.dp)) {
+                            Text(
+                                app.str("title").ifBlank { slug },
+                                color = colors.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text("${app.str("framework").ifBlank { "pwa" }} · $slug", color = colors.muted, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SmallActionInline("Export ZIP") {
+                                    onManageApp("mobile_apps", "export_zip", slug)
+                                }
+                                SmallActionInline("Delete", tint = colors.danger) {
+                                    onManageApp("mobile_apps", "delete", slug)
+                                }
                             }
                         }
                     }

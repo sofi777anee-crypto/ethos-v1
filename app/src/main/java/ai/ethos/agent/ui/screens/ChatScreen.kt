@@ -1,6 +1,7 @@
 package ai.ethos.agent.ui.screens
 
 import android.content.Intent
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.app.Activity
@@ -147,6 +148,7 @@ fun ChatScreen(
     onRate: (Int) -> Unit,
     onNewTask: () -> Unit,
     onOpenFiles: () -> Unit,
+    onAttachFile: (String, ByteArray) -> Unit,
     onOpenScheduled: () -> Unit,
     onOpenConnectors: () -> Unit,
     onCopyShareLink: () -> Unit,
@@ -192,6 +194,22 @@ fun ChatScreen(
                 input = listOf(input.trim(), spoken.trim()).filter(String::isNotBlank).joinToString(" ")
                 onDraftChange(input)
             }
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val resolver = context.contentResolver
+                var name = "attachment"
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (index >= 0) name = cursor.getString(index) ?: name
+                    }
+                }
+                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                onAttachFile(name, bytes)
+            }.onFailure { onToast("Could not read selected file") }
         }
     }
     val listState = rememberLazyListState()
@@ -448,7 +466,10 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ComposerToolButton(Icons.Default.Add, "Add to chat") { onOpenFiles() }
+                        ComposerToolButton(Icons.Default.Add, "Add to chat") {
+                            runCatching { filePicker.launch(arrayOf("*/*")) }
+                                .onFailure { onToast("File picker is unavailable") }
+                        }
                         ComposerToolButton(Icons.Default.Extension, "Connectors") { onOpenConnectors() }
                         ComposerToolButton(Icons.Default.Computer, "Execution preview") {
                             computerTimeline = state.chatMessages.lastOrNull { it.role == "assistant" }?.timeline.orEmpty()

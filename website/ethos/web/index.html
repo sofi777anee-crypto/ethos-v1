@@ -1607,7 +1607,7 @@
     </div>
 
     <div class="home-search-wrap" id="home-search-wrap">
-      <input class="card-input" id="home-search-input" placeholder="Search tasks or projects..." oninput="renderHomeTasks()" />
+      <input class="card-input" id="home-search-input" placeholder="Search tasks or projects..." oninput="scheduleHomeTaskSearch()" />
     </div>
 
     <div class="home-cards">
@@ -4626,12 +4626,17 @@
 
     let _homeSessions = [];
     let _filterProjectsOnly = false;
+    let _homeSearchQuery = "";
+    let _homeSearchTimer = null;
     async function openHomeView() {
       if (!["account", "local_open"].includes(window.ethosSessionState)) {
         document.getElementById("auth-page").classList.add("open");
         return;
       }
       _filterProjectsOnly = false;
+      _homeSearchQuery = "";
+      const searchInput = document.getElementById("home-search-input");
+      if (searchInput) searchInput.value = "";
       document.getElementById("home-page").classList.add("open");
       try {
         const res = await fetch("/api/sessions");
@@ -4640,6 +4645,33 @@
         _homeSessions = data.sessions || [];
       } catch (e) { _homeSessions = []; }
       renderHomeTasks();
+    }
+    async function scheduleHomeTaskSearch() {
+      clearTimeout(_homeSearchTimer);
+      _homeSearchTimer = setTimeout(async () => {
+        const raw = (document.getElementById("home-search-input")?.value || "").trim();
+        if (!raw) {
+          _homeSearchQuery = "";
+          try {
+            const res = await fetch("/api/sessions");
+            if (res.ok) {
+              const data = await res.json();
+              _homeSessions = data.sessions || [];
+            }
+          } catch (_) {}
+          renderHomeTasks();
+          return;
+        }
+        try {
+          const res = await fetch("/api/sessions?q=" + encodeURIComponent(raw));
+          if (res.ok) {
+            const data = await res.json();
+            _homeSessions = data.sessions || [];
+            _homeSearchQuery = raw;
+          }
+        } catch (_) {}
+        renderHomeTasks();
+      }, 180);
     }
     function closeHomeView() {
       document.getElementById("home-page").classList.remove("open");
@@ -4656,11 +4688,15 @@
     }
     function renderHomeTasks() {
       const list = document.getElementById("home-tasks-list");
-      const q = (document.getElementById("home-search-input")?.value || "").trim().toLowerCase();
+      const rawQuery = (document.getElementById("home-search-input")?.value || "").trim();
+      const q = rawQuery.toLowerCase();
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const remoteActive = rawQuery && _homeSearchQuery === rawQuery;
       const filtered = _homeSessions.filter(s => {
         if (_filterProjectsOnly && !s.project_name) return false;
-        if (!q) return true;
-        return (s.title || s.session_id || "").toLowerCase().includes(q) || (s.project_name || "").toLowerCase().includes(q);
+        if (!q || remoteActive) return true;
+        const hay = [s.title || "", s.session_id || "", s.project_name || ""].join(" ").toLowerCase();
+        return tokens.every(tok => hay.includes(tok));
       });
       if (filtered.length === 0) {
         list.innerHTML = `
@@ -5079,7 +5115,22 @@
       "Unavailable": "غير متاح",
       "heard=correct": "المسموع=الصحيح",
       "Misheard term = Correct term (or unique term)": "المسموع = الصحيح (أو كلمة فريدة)",
-      "Press Enter to add, or paste a list. Use heard=correct for substitutions; plain terms fix capitalization. Applied to browser speech input and server messages.": "اضغط Enter للإضافة أو الصق قائمة. استخدم heard=correct للاستبدال؛ المصطلحات المفردة تصحّح الكتابة. يُطبَّق على إدخال الكلام في المتصفح ورسائل الخادم."
+      "Press Enter to add, or paste a list. Use heard=correct for substitutions; plain terms fix capitalization. Applied to browser speech input and server messages.": "اضغط Enter للإضافة أو الصق قائمة. استخدم heard=correct للاستبدال؛ المصطلحات المفردة تصحّح الكتابة. يُطبَّق على إدخال الكلام في المتصفح ورسائل الخادم.",
+      "Hosted Apps": "التطبيقات المستضافة",
+      "Games": "الألعاب",
+      "Mobile Apps": "تطبيقات الجوال",
+      "Export ZIP": "تصدير ZIP",
+      "Unpublish": "إلغاء النشر",
+      "Publish": "نشر",
+      "App deleted": "تم حذف التطبيق",
+      "App published": "تم نشر التطبيق",
+      "App unpublished": "تم إلغاء نشر التطبيق",
+      "Could not update app": "تعذّر تحديث التطبيق",
+      "Game deleted": "تم حذف اللعبة",
+      "Could not update game": "تعذّر تحديث اللعبة",
+      "Mobile app deleted": "تم حذف تطبيق الجوال",
+      "Could not update mobile app": "تعذّر تحديث تطبيق الجوال",
+      "ZIP exported": "تم تصدير ZIP"
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
     function _webTx(text) {
@@ -7505,16 +7556,28 @@
     const body = document.getElementById('ethos-hub-body');
     body.innerHTML = '<div style="color:#94a3b8;font-size:13px;">Loading...</div>';
     if (tab === 'apps') {
-      const [appsR, gamesR] = await Promise.all([
+      const [appsR, gamesR, mobileR] = await Promise.all([
         fetch('/api/apps', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ apps: [] })),
-        fetch('/api/games', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ games: [] }))
+        fetch('/api/games', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ games: [] })),
+        fetch('/api/mobile-apps', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({ mobile_apps: [] }))
       ]);
       const apps = appsR.apps || [];
       const games = gamesR.games || [];
-      let html = '<h4 style="margin:6px 0;">Hosted Web Apps (' + apps.length + ')</h4>';
-      html += apps.length ? apps.map(a => '<div class="ethos-list-item"><span><strong>' + escapeHtml(a.title || a.slug) + '</strong> (' + escapeHtml(a.slug) + ')</span><a href="/apps/' + encodeURIComponent(a.slug) + '/" target="_blank" rel="noopener" style="color:#2563eb;">Open</a></div>').join('') : '<div style="color:var(--muted,#64748b);font-size:12px;">No hosted apps yet.</div>';
-      html += '<h4 style="margin:12px 0 6px;">Game Dev Sandbox (' + games.length + ')</h4>';
-      html += games.length ? games.map(g => '<div class="ethos-list-item"><span><strong>' + escapeHtml(g.title || g.slug) + '</strong></span><a href="/games/' + encodeURIComponent(g.slug) + '/" target="_blank" rel="noopener" style="color:#2563eb;">Play</a></div>').join('') : '<div style="color:var(--muted,#64748b);font-size:12px;">No games created yet.</div>';
+      const mobileApps = mobileR.mobile_apps || [];
+      const itemRow = (name, sub, actions) => '<div class="ethos-list-item"><span><strong>' + escapeHtml(name) + '</strong>' + (sub ? ' <span style="color:var(--muted);font-size:12px;">' + escapeHtml(sub) + '</span>' : '') + '</span><span style="display:flex;gap:8px;align-items:center;">' + actions + '</span></div>';
+      let html = '<h4 style="margin:6px 0;">Hosted Apps (' + apps.length + ')</h4>';
+      html += apps.length ? apps.map(a => itemRow(a.title || a.slug, a.slug,
+        '<a href="/apps/' + encodeURIComponent(a.slug) + '/" target="_blank" rel="noopener" style="color:#2563eb;">Open</a>'
+        + '<button type="button" class="connect-link" onclick="hubManageApp(' + jsArg(a.published ? 'unpublish' : 'publish') + ',' + jsArg(a.slug) + ')">' + (a.published ? 'Unpublish' : 'Publish') + '</button>'
+        + '<button type="button" class="connect-link" style="color:#ef4444;" onclick="hubManageApp(\'delete\',' + jsArg(a.slug) + ')">Delete</button>')).join('') : '<div style="color:var(--muted,#64748b);font-size:12px;">No hosted apps yet.</div>';
+      html += '<h4 style="margin:12px 0 6px;">Games (' + games.length + ')</h4>';
+      html += games.length ? games.map(g => itemRow(g.title || g.slug, g.slug,
+        '<a href="/games/' + encodeURIComponent(g.slug) + '/" target="_blank" rel="noopener" style="color:#2563eb;">Play</a>'
+        + '<button type="button" class="connect-link" style="color:#ef4444;" onclick="hubManageGame(' + jsArg(g.slug) + ')">Delete</button>')).join('') : '<div style="color:var(--muted,#64748b);font-size:12px;">No games created yet.</div>';
+      html += '<h4 style="margin:12px 0 6px;">Mobile Apps (' + mobileApps.length + ')</h4>';
+      html += mobileApps.length ? mobileApps.map(m => itemRow(m.title || m.slug, (m.framework || 'pwa') + ' · ' + m.slug,
+        '<button type="button" class="connect-link" onclick="hubManageMobile(\'export_zip\',' + jsArg(m.slug) + ')">Export ZIP</button>'
+        + '<button type="button" class="connect-link" style="color:#ef4444;" onclick="hubManageMobile(\'delete\',' + jsArg(m.slug) + ')">Delete</button>')).join('') : '<div style="color:var(--muted,#64748b);font-size:12px;">No mobile apps yet.</div>';
       body.innerHTML = html;
     } else if (tab === 'auto') {
       const [autoR, connR] = await Promise.all([
@@ -7542,6 +7605,36 @@
         + '<div id="ethos-backup-msg" style="margin-top:8px;font-size:12px;color:#34d399;"></div>';
     }
   };
+  async function hubManageApp(action, slug) {
+    try {
+      const res = await fetch('/api/apps', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, slug }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'Could not update app');
+      showToast(_webTx(action === 'delete' ? 'App deleted' : (action === 'publish' ? 'App published' : 'App unpublished')));
+      await loadHubTab('apps', document.querySelector('#ethos-hub-modal .ethos-tab'));
+    } catch (e) { showToast(_webTx(e.message || 'Could not update app')); }
+  }
+  window.hubManageApp = hubManageApp;
+  async function hubManageGame(slug) {
+    try {
+      const res = await fetch('/api/games', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete', slug }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'Could not update game');
+      showToast(_webTx('Game deleted'));
+      await loadHubTab('apps', document.querySelector('#ethos-hub-modal .ethos-tab'));
+    } catch (e) { showToast(_webTx(e.message || 'Could not update game')); }
+  }
+  window.hubManageGame = hubManageGame;
+  async function hubManageMobile(action, slug) {
+    try {
+      const res = await fetch('/api/mobile-apps', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, slug }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || 'Could not update mobile app');
+      showToast(_webTx(action === 'export_zip' ? ('ZIP exported: ' + (data.zip_file || slug)) : 'Mobile app deleted'));
+      await loadHubTab('apps', document.querySelector('#ethos-hub-modal .ethos-tab'));
+    } catch (e) { showToast(_webTx(e.message || 'Could not update mobile app')); }
+  }
+  window.hubManageMobile = hubManageMobile;
   window.triggerSystemBackup = async function(){
     const msg = document.getElementById('ethos-backup-msg');
     msg.textContent = 'Creating backup...';

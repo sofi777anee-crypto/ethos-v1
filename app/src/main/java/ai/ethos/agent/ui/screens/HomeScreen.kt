@@ -39,10 +39,12 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,10 +78,15 @@ fun HomeScreen(
     onCreateTask: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenSubpage: (String) -> Unit,
+    onSearchTasks: (String) -> Unit,
 ) {
     val colors = LocalEthosColors.current
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    LaunchedEffect(query) {
+        delay(250)
+        onSearchTasks(query)
+    }
 
     val shortcuts = listOf(
         HomeShortcut("Models", Icons.Default.Star, subpage = "models"),
@@ -92,11 +99,21 @@ fun HomeScreen(
         HomeShortcut("Admin & Billing", Icons.Default.Lock, subpage = "admin-billing"),
         HomeShortcut("Account", Icons.Default.AccountCircle, opensProfile = true),
     )
-    val filteredTasks = if (query.isBlank()) {
-        state.tasks
+    val cleanQuery = query.trim()
+    val remoteResults = if (cleanQuery.isNotBlank() && state.taskSearchQuery == cleanQuery) {
+        state.taskSearchResults
     } else {
-        state.tasks.filter {
-            it.title.contains(query, ignoreCase = true) || it.projectName.contains(query, ignoreCase = true)
+        null
+    }
+    val filteredTasks = if (cleanQuery.isBlank()) {
+        state.tasks
+    } else if (remoteResults != null) {
+        remoteResults
+    } else {
+        val tokens = cleanQuery.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        state.tasks.filter { task ->
+            val haystack = listOf(task.title, task.sessionId, task.projectName).joinToString(" ").lowercase()
+            tokens.all { haystack.contains(it) }
         }
     }
 
