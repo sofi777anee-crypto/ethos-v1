@@ -1433,6 +1433,7 @@
           </button>
         </div>
 
+        <div style="font-size:12px;color:var(--muted);padding:8px 16px 4px;line-height:1.45;">Prompt starters add a prefix to your message only — they do not change tools or output format.</div>
         <div class="add-group">
           <button type="button" class="add-row" onclick="pickMode('slides')">
             <span class="add-row-left">
@@ -1794,9 +1795,9 @@
           <span class="prof-row-left"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg><span>Get help</span></span>
           <span style="color:var(--muted);">↗</span>
         </div>
-        <div class="card-row">
+        <div class="card-row" style="cursor:pointer;" onclick="openVersionModal()">
           <span class="prof-row-left"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"></rect><path d="M12 8v8M8 12h8"></path></svg><span>Version</span></span>
-          <span style="color:var(--muted);font-size:13.5px;">Ethos v68.0</span>
+          <span class="prof-row-right"><span id="prof-version-label">Ethos</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></span>
         </div>
       </div>
 
@@ -3876,14 +3877,26 @@
       navigator.clipboard?.writeText(chat.innerText);
       showToast("Conversation copied");
     }
+    function _voiceDictEntry(raw) {
+      const clean = String(raw || "").trim();
+      if (!clean) return null;
+      const match = clean.match(/^(.+?)\s*(?:=>|->|=)\s*(.+)$/);
+      if (match) {
+        const heard = match[1].trim();
+        const correct = match[2].trim();
+        return heard && correct ? [heard, correct] : null;
+      }
+      return [clean, clean];
+    }
     function applyVoiceDictionary(text) {
       let out = String(text || "");
       const dict = (profileState && Array.isArray(profileState.voice_dictionary)) ? profileState.voice_dictionary : [];
       dict.forEach(term => {
-        const clean = String(term || "").trim();
-        if (!clean) return;
-        const esc = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        out = out.replace(new RegExp("\\b" + esc + "\\b", "gi"), clean);
+        const parsed = _voiceDictEntry(term);
+        if (!parsed) return;
+        const [heard, correct] = parsed;
+        const esc = heard.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        out = out.replace(new RegExp("\\b" + esc + "\\b", "gi"), () => correct);
       });
       return out;
     }
@@ -4293,8 +4306,8 @@
     let _activeComposerMode = null;
     function setComposerMode(label, placeholder, promptPrefix, svgInner) {
       closeAddSheet();
-      _activeComposerMode = { label, promptPrefix };
-      document.getElementById("mode-bar-left").innerHTML = `<svg viewBox="0 0 24 24">${svgInner}</svg><span>${label}</span>`;
+      _activeComposerMode = { label, promptPrefix, kind: "prompt_starter" };
+      document.getElementById("mode-bar-left").innerHTML = `<svg viewBox="0 0 24 24">${svgInner}</svg><span>${escapeHtml(label)} · ${escapeHtml(_webTx('prompt starter'))}</span>`;
       document.getElementById("composer-mode-bar").classList.add("active");
       input.placeholder = placeholder;
       input.focus();
@@ -4709,6 +4722,14 @@
         document.getElementById("prof-tokens").textContent = "Unavailable";
         document.getElementById("prof-cache-count").textContent = "Unavailable";
       }
+      try {
+        const hres = await fetch('/healthz');
+        if (hres.ok) {
+          const h = await hres.json();
+          const vl = document.getElementById('prof-version-label');
+          if (vl && h.version) vl.textContent = 'Ethos v' + h.version;
+        }
+      } catch (_) {}
     }
     function closeProfilePage() {
       document.getElementById("profile-page").classList.remove("open");
@@ -4874,10 +4895,25 @@
       modalContent.innerHTML = `
         <h3>Ethos Agent Help</h3>
         <div style="font-size:13.5px;color:var(--muted);line-height:1.6;">
-          Ethos is an autonomous general AI agent developed by Soufyane.<br/>
-          • Run tests: <code>python3 -m unittest discover -s tests -v</code><br/>
-          • Doctor check: <code>python3 main.py --doctor</code><br/>
-          • Serve UI: <code>python3 main.py --serve --port 8080</code>
+          Ethos is an autonomous general AI agent. The web UI and Android app connect to the same Python server.<br/>
+          • Serve web UI: <code>python3 scripts/run_site.py --port 8080</code><br/>
+          • Run tests: <code>python3 -m unittest discover -s server/tests -v</code><br/>
+          • Diagnostics: <code>PYTHONPATH=server/ethos python3 server/ethos/main.py --doctor</code>
+        </div>
+        <button class="pill-btn-dark" style="margin:0;" onclick="closeModal()">Close</button>
+      `;
+      modalBackdrop.classList.add("open");
+    }
+    async function openVersionModal() {
+      let info = {};
+      try { const res = await fetch('/healthz'); if (res.ok) info = await res.json(); } catch (_) {}
+      const version = info.version || 'Unavailable';
+      modalContent.innerHTML = `
+        <h3>Version</h3>
+        <div style="font-size:13.5px;color:var(--muted);line-height:1.7;">
+          <div><strong>Ethos</strong> — ${escapeHtml(String(version))}</div>
+          <div>Server version: ${escapeHtml(String(version))}</div>
+          <div>Provider / model: ${escapeHtml(String(info.provider || 'Unavailable'))}${info.model ? ' / ' + escapeHtml(String(info.model)) : ''}</div>
         </div>
         <button class="pill-btn-dark" style="margin:0;" onclick="closeModal()">Close</button>
       `;
@@ -5030,7 +5066,20 @@
       "Override target (optional — uses saved credential)": "تجاوز الهدف (اختياري — يستخدم البيانات المحفوظة)",
       "Telegram chat ID": "معرّف محادثة تيليجرام",
       "Message text": "نص الرسالة",
-      "Telegram chat ID (Telegram only)": "معرّف محادثة تيليجرام (Telegram فقط)"
+      "Telegram chat ID (Telegram only)": "معرّف محادثة تيليجرام (Telegram فقط)",
+      "Workspace files": "ملفات مساحة العمل",
+      "Code files": "ملفات الكود",
+      "Categories reflect actual shares, archived tasks, published hosted apps, workspace files, and code files.": "تعكس التصنيفات المشاركات الفعلية والمهام المؤرشفة والتطبيقات المنشورة وملفات مساحة العمل وملفات الكود.",
+      "Could not update data controls": "تعذّر تحديث عناصر التحكم بالبيانات",
+      "Updated": "تم التحديث",
+      "Prompt starters add a prefix to your message only — they do not change tools or output format.": "بادئات التوجيه تضيف بادئة لرسالتك فقط — لا تغيّر الأدوات أو تنسيق الإخراج.",
+      "prompt starter": "بادئة توجيه",
+      "Server version": "إصدار الخادم",
+      "Provider / model": "المزوّد / النموذج",
+      "Unavailable": "غير متاح",
+      "heard=correct": "المسموع=الصحيح",
+      "Misheard term = Correct term (or unique term)": "المسموع = الصحيح (أو كلمة فريدة)",
+      "Press Enter to add, or paste a list. Use heard=correct for substitutions; plain terms fix capitalization. Applied to browser speech input and server messages.": "اضغط Enter للإضافة أو الصق قائمة. استخدم heard=correct للاستبدال؛ المصطلحات المفردة تصحّح الكتابة. يُطبَّق على إدخال الكلام في المتصفح ورسائل الخادم."
     };
     const _webEnglishStrings = Object.fromEntries(Object.entries(_webArabicStrings).map(([en, ar]) => [ar, en]));
     function _webTx(text) {
@@ -5518,13 +5567,14 @@
     } else if (name === 'data-controls') {
       titleEl.textContent = 'Data controls';
       bodyEl.innerHTML = `
-        <div class="card-group">
+        <div class="card-group" style="margin-bottom:10px;">
           <div class="card-row" style="cursor:pointer;" onclick="openDataControlCategory('Shared tasks')"><span>Shared tasks</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
           <div class="card-row" style="cursor:pointer;" onclick="openDataControlCategory('Archived tasks')"><span>Archived tasks</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
-          <div class="card-row" style="cursor:pointer;" onclick="closeSubPage();openFilesPage()"><span>Shared files</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
+          <div class="card-row" style="cursor:pointer;" onclick="openDataControlCategory('Workspace files')"><span>Workspace files</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
           <div class="card-row" style="cursor:pointer;" onclick="openDataControlCategory('Deployed websites')"><span>Deployed websites</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
-          <div class="card-row" style="cursor:pointer;" onclick="openDataControlCategory('Apps')"><span>Apps</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
+          <div class="card-row" style="cursor:pointer;" onclick="openDataControlCategory('Code files')"><span>Code files</span><svg class="prof-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg></div>
         </div>
+        <div class="sub-caption">Categories reflect actual shares, archived tasks, published hosted apps, workspace files, and code files.</div>
       `;
     } else if (name === 'cloud-browser') {
       titleEl.textContent = 'Cloud Browser';
@@ -5715,9 +5765,9 @@
       const words = profileState.voice_dictionary || [];
       bodyEl.innerHTML = `
         <div class="card-group" style="padding:12px 16px;">
-          <input id="voice-dict-input" placeholder="Names or terms often misheard" style="width:100%;border:none;outline:none;font-size:15px;background:transparent;color:inherit;" onkeydown="if(event.key==='Enter'){addVoiceDictWord(this.value);this.value='';}">
+          <input id="voice-dict-input" placeholder="Misheard term = Correct term (or unique term)" style="width:100%;border:none;outline:none;font-size:15px;background:transparent;color:inherit;" onkeydown="if(event.key==='Enter'){addVoiceDictWord(this.value);this.value='';}">
         </div>
-        <div class="sub-caption">Press Enter to add, or paste a list</div>
+        <div class="sub-caption">Press Enter to add, or paste a list. Use heard=correct for substitutions; plain terms fix capitalization. Applied to browser speech input and server messages.</div>
         <div style="margin-top:10px;">
           ${words.map((w, i) => `<span class="dict-chip">${escapeHtml(w)} <span style="cursor:pointer;color:#9ca3af;" onclick="removeVoiceDictWord(${i})">✕</span></span>`).join('')}
         </div>
@@ -6015,9 +6065,9 @@
     const keyMap = {
       'Shared tasks': 'shared_tasks',
       'Archived tasks': 'archived_tasks',
-      'Shared files': 'shared_files',
+      'Workspace files': 'workspace_files',
       'Deployed websites': 'deployed_websites',
-      'Apps': 'apps'
+      'Code files': 'code_files'
     };
     const key = keyMap[cat] || 'shared_tasks';
     let items = [];
@@ -6034,6 +6084,10 @@
         const lbl = key === 'archived_tasks' ? 'Restore' : 'Unshare';
         return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #f1f2f4;font-size:14px;"><span>${escapeHtml(it.title || it.session_id || it.id)}</span><button class="dtab" onclick="runDataControlAction(${jsArg(act)},${jsArg(it.session_id || it.id)},'',${jsArg(cat)})">${lbl}</button></div>`;
       }
+      if (key === 'deployed_websites') {
+        const url = String(it.entry_url || '').trim();
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #f1f2f4;font-size:13.5px;"><span>${escapeHtml(it.title || it.slug || it.name)}</span><span style="display:flex;gap:6px;">${url ? `<a class="dtab" href="${escapeHtml(url)}" target="_blank" rel="noopener" style="text-decoration:none;">Open</a>` : ''}<button class="dtab" style="color:#ef4444;" onclick="runDataControlAction('delete_app','',${jsArg(it.slug || it.name)},${jsArg(cat)})">Delete</button></span></div>`;
+      }
       return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #f1f2f4;font-size:13.5px;"><span>${escapeHtml(it.name)}</span><span style="display:flex;gap:6px;"><button class="dtab" onclick="closeModal();openFileEditor(${jsArg(it.name)})">Open</button><button class="dtab" style="color:#ef4444;" onclick="runDataControlAction('delete_file','',${jsArg(it.name)},${jsArg(cat)})">Delete</button></span></div>`;
     }).join('') : `<div style="color:#6b7280;font-size:14px;">No items in ${escapeHtml(cat)} yet.</div>`;
     openModal(cat, `<div style="max-height:260px;overflow-y:auto;">${listHtml}</div>`, 'Close', () => closeModal());
@@ -6041,13 +6095,17 @@
 
   async function runDataControlAction(action, sessionId, fileName, cat) {
     try {
-      await fetch('/api/data-controls/action', {
+      const res = await fetch('/api/data-controls/action', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, target_session_id: sessionId, file_name: fileName })
       });
-      showToast('Updated');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { showToast(_webTx(data.error || 'Could not update data controls')); return; }
+      showToast(_webTx('Updated'));
       openDataControlCategory(cat);
-    } catch (_) {}
+    } catch (_) {
+      showToast(_webTx('Could not update data controls'));
+    }
   }
 
   async function openCookiesModal() {

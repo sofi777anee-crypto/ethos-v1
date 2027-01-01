@@ -84,11 +84,15 @@ import urllib.request
 from typing import Any, Dict, Iterable, Optional
 
 from .accounts import PLAN_QUOTAS
+from .voice_dictionary import apply_voice_dictionary
 from .core import GeneralAIAgent
 from .cron import CronWorker
 from .delivery_gate import verify_hosted_site
 from .long_term_memory import auto_summarize_session
 from .tenant import SlidingWindowRateLimiter, TenantManager
+
+
+ETHOS_VERSION = "0.5.8"
 
 
 
@@ -804,7 +808,12 @@ def create_http_server(
             if self.path == "/healthz":
                 self._send_json(
                     200,
-                    {"status": "ok", "provider": agent.config.provider, "model": agent.config.model},
+                    {
+                        "status": "ok",
+                        "version": ETHOS_VERSION,
+                        "provider": agent.config.provider,
+                        "model": agent.config.model,
+                    },
                 )
                 return
 
@@ -1069,14 +1078,32 @@ def create_http_server(
                         if s.get("share_mode") == "public" or len(target_agent.session_store.get_collaborators(s.get("session_id") or s.get("id") or "")) > 0
                     ]
                     archived_tasks = [s for s in sessions if s.get("archived")]
-                    deployed_websites = [f for f in all_files if f["name"].lower().endswith((".html", ".htm"))]
-                    apps = [f for f in all_files if f["name"].lower().endswith((".py", ".js", ".jsx", ".ts", ".tsx"))]
+                    hosted_apps = target_agent.webapp_host.list_apps() if hasattr(target_agent, "webapp_host") else []
+                    deployed_websites = [
+                        {
+                            "name": app.get("slug", ""),
+                            "slug": app.get("slug", ""),
+                            "title": app.get("title") or app.get("slug") or "",
+                            "entry_url": app.get("entry_url", ""),
+                            "root_dir": app.get("root_dir", ""),
+                            "published": bool(app.get("published")),
+                        }
+                        for app in hosted_apps
+                        if app.get("published")
+                    ]
+                    code_exts = (
+                        ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".go", ".rs",
+                        ".rb", ".php", ".c", ".cpp", ".cs", ".sh",
+                    )
+                    code_files = [f for f in all_files if f["name"].lower().endswith(code_exts)]
                 self._send_json(200, {
                     "shared_tasks": shared_tasks,
                     "archived_tasks": archived_tasks,
+                    "workspace_files": all_files,
                     "shared_files": all_files,
                     "deployed_websites": deployed_websites,
-                    "apps": apps,
+                    "code_files": code_files,
+                    "apps": code_files,
                 })
                 return
             if self.path == "/api/computer/status":
@@ -2820,6 +2847,8 @@ def create_http_server(
                         target = (ws / fname).resolve()
                         if target.is_relative_to(ws) and target.is_file():
                             target.unlink()
+                    elif action == "delete_app" and fname and hasattr(target_agent, "webapp_host"):
+                        target_agent.webapp_host.delete_app(fname)
                 self._send_json(200, {"ok": True})
                 return
             if self.path == "/api/webhooks/slack":
@@ -3610,6 +3639,9 @@ def create_http_server(
                 if not prompt:
                     self._send_json(400, {"error": "message is required"})
                     return
+                with target_lock:
+                    voice_terms = _profile_state_for(target_agent, user_id).get("voice_dictionary") or []
+                prompt = apply_voice_dictionary(prompt, voice_terms)
                 request_id = str(body.get("request_id") or "").strip()
                 if len(request_id) > 128:
                     self._send_json(400, {"error": "request_id is too long"})
@@ -3870,6 +3902,9 @@ def create_http_server(
                     self._send_json(400, {"error": "message is required"})
                     return
                 with target_lock:
+                    voice_terms = _profile_state_for(target_agent, user_id).get("voice_dictionary") or []
+                prompt = apply_voice_dictionary(prompt, voice_terms)
+                with target_lock:
                     before_toks = int(target_agent.telemetry.summary()["total_tokens"])
                     reply = target_agent.run(prompt)
                     sid = target_agent.session_id
@@ -3893,6 +3928,9 @@ def create_http_server(
                 if not user_prompt:
                     self._send_json(400, {"error": "No user message found"})
                     return
+                with target_lock:
+                    voice_terms = _profile_state_for(target_agent, user_id).get("voice_dictionary") or []
+                user_prompt = apply_voice_dictionary(user_prompt, voice_terms)
                 with target_lock:
                     before_toks = int(target_agent.telemetry.summary()["total_tokens"])
                     reply = target_agent.run(user_prompt)
