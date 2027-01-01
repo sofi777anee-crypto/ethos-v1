@@ -1597,3 +1597,30 @@ class AutonomyAppApiTests(unittest.TestCase):
         self.assertIn("crossSessionResume", snippet)
         handler = self.vm[self.vm.index("private fun handleReducedStreamEvent("):]
         self.assertIn("if (resumedSid.isNotBlank()) activeConversationId = resumedSid", handler[:5000])
+
+
+class AutonomyAppUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.chat = (APP / "ui/screens/ChatScreen.kt").read_text(encoding="utf-8")
+        cls.app = (APP / "ui/EthosApp.kt").read_text(encoding="utf-8")
+        cls.theme = (APP / "ui/theme/Theme.kt").read_text(encoding="utf-8")
+
+    def test_chat_shows_plan_resume_and_confirmation(self):
+        for marker in ("onResumeTask", "onConfirmTool", "pendingConfirmation", "currentPlan",
+                       "resumableTasks", "Approve tool", "Deny", "Resume task"):
+            self.assertIn(marker, self.chat)
+        self.assertIn("onResumeTask = viewModel::resumeTask", self.app)
+        self.assertIn("onConfirmTool = viewModel::confirmPendingTool", self.app)
+
+    def test_autonomy_strings_have_arabic_translations(self):
+        for english, arabic in (
+            ("Resume task", "استئناف المهمة"),
+            ("Approve tool", "الموافقة على الأداة"),
+            ("Deny", "رفض"),
+            ("This action requires your approval.", "يتطلب هذا الإجراء موافقتك."),
+            ("Task resumed in a new branch", "تم استئناف المهمة في فرع جديد"),
+            ("Plan in progress", "الخطة قيد التنفيذ"),
+            ("Self-review passed", "اجتازت المراجعة الذاتية"),
+        ):
+            self.assertIn(f'"{english}" to "{arabic}"', self.theme)

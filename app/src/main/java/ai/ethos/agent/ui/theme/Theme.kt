@@ -637,6 +637,20 @@ private val arabicUiStrings = mapOf(
     "Auto (Docker)" to "تلقائي (Docker)",
     "Local" to "محلي",
     "Ethos" to "Ethos",
+    "Resume task" to "استئناف المهمة",
+    "Resumable tasks" to "المهام القابلة للاستئناف",
+    "Approve tool" to "الموافقة على الأداة",
+    "Deny" to "رفض",
+    "This action requires your approval." to "يتطلب هذا الإجراء موافقتك.",
+    "Task resumed in a new branch" to "تم استئناف المهمة في فرع جديد",
+    "Plan in progress" to "الخطة قيد التنفيذ",
+    "Plan incomplete" to "الخطة غير مكتملة",
+    "Task plan" to "خطة المهمة",
+    "Current step" to "الخطوة الحالية",
+    "Self-review passed" to "اجتازت المراجعة الذاتية",
+    "Tool" to "الأداة",
+    "Reason" to "السبب",
+    "steps remaining" to "خطوات متبقية",
 )
 
 @androidx.compose.runtime.Composable

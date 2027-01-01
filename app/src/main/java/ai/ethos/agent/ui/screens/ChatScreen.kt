@@ -108,10 +108,13 @@ import coil.compose.AsyncImage
 import ai.ethos.agent.ui.ChatMessage
 import ai.ethos.agent.ui.ChatExecutionStep
 import ai.ethos.agent.ui.EthosUiState
+import ai.ethos.agent.ui.PendingConfirmation
+import ai.ethos.agent.ui.ResumableTask
 import ai.ethos.agent.ui.chatDisplayGroups
 import ai.ethos.agent.ui.executionSummary
 import ai.ethos.agent.ui.formatExecutionDuration
 import ai.ethos.agent.ui.localizedStepDescription
+import ai.ethos.agent.data.arr
 import ai.ethos.agent.data.obj
 import ai.ethos.agent.data.str
 import ai.ethos.agent.data.bool
@@ -159,6 +162,8 @@ fun ChatScreen(
     onLoadProjects: () -> Unit,
     onAssignProject: (String) -> Unit,
     onCreateProject: (String) -> Unit,
+    onResumeTask: (String) -> Unit = {},
+    onConfirmTool: (Boolean) -> Unit = {},
 ) {
     val colors = LocalEthosColors.current
     var input by remember(state.activeConversationId) { mutableStateOf(state.composerDraft) }
@@ -422,6 +427,19 @@ fun ChatScreen(
             }
         }
 
+        state.currentPlan?.let { plan ->
+            PlanProgressCard(plan = plan, modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp))
+        }
+
+        if (state.resumableTasks.isNotEmpty()) {
+            ResumableTasksBanner(
+                tasks = state.resumableTasks,
+                enabled = !state.isStreaming,
+                onResumeTask = onResumeTask,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp),
+            )
+        }
+
         // Floating pill composer
         Box(
             modifier = Modifier
@@ -595,6 +613,208 @@ fun ChatScreen(
         onClose = { createProjectOpen = false },
         onSave = { name -> createProjectOpen = false; onCreateProject(name) },
     )
+    state.pendingConfirmation?.let { pending ->
+        PendingConfirmationDialog(
+            pending = pending,
+            busy = state.confirmingConfirmationId == pending.id,
+            onConfirmTool = onConfirmTool,
+        )
+    }
+}
+
+@Composable
+private fun PlanProgressCard(plan: JsonObject, modifier: Modifier = Modifier) {
+    val colors = LocalEthosColors.current
+    val goal = plan.str("goal").trim()
+    val steps = plan.arr("steps").orEmpty().mapNotNull { it as? JsonObject }
+    val total = steps.size
+    val completed = steps.count { it.str("status") == "completed" }
+    val current = steps.firstOrNull { it.str("status") == "in_progress" }
+        ?: steps.firstOrNull { it.str("status") in listOf("pending", "failed", "blocked") }
+    val currentText = current?.let { step ->
+        val id = step.str("step_id")
+        val title = step.str("title")
+        listOf(if (id.isNotBlank()) "#$id" else "", title)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+    }.orEmpty()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.softBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(ethosUiText("Plan in progress"), color = colors.blue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            if (total > 0) {
+                Text("$completed/$total ${ethosUiText("Completed")}", color = colors.muted, fontSize = 11.sp)
+            }
+        }
+        if (goal.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                goal,
+                color = colors.text,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+        if (currentText.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "${ethosUiText("Current step")}: $currentText",
+                color = colors.muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResumableTasksBanner(
+    tasks: List<ResumableTask>,
+    enabled: Boolean,
+    onResumeTask: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalEthosColors.current
+    val stepsRemainingLabel = ethosUiText("steps remaining")
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.softBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(ethosUiText("Resumable tasks"), color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        tasks.forEach { task ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        task.goal.ifBlank { task.sessionId },
+                        color = colors.text,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    val meta = listOfNotNull(
+                        "${task.remainingSteps} $stepsRemainingLabel".takeIf { task.remainingSteps > 0 },
+                        task.savedAt.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            meta,
+                            color = colors.muted,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (enabled) colors.darkButton else colors.inputBg)
+                        .clickable(enabled = enabled) { onResumeTask(task.sessionId) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        ethosUiText("Resume task"),
+                        color = if (enabled) colors.darkButtonText else colors.muted,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingConfirmationDialog(
+    pending: PendingConfirmation,
+    busy: Boolean,
+    onConfirmTool: (Boolean) -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    Dialog(onDismissRequest = {}) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.surface)
+                .padding(18.dp),
+        ) {
+            Text(ethosUiText("Approve tool"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(ethosUiText("This action requires your approval."), color = colors.muted, fontSize = 13.sp, lineHeight = 18.sp)
+            if (pending.tool.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Text(ethosUiText("Tool"), color = colors.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    pending.tool,
+                    color = colors.text,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            if (pending.reason.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(ethosUiText("Reason"), color = colors.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    pending.reason,
+                    color = colors.text,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            if (pending.argumentsSummary.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(ethosUiText("Arguments"), color = colors.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.inputBg)
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        pending.argumentsSummary,
+                        color = colors.text,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillLightButton("Deny", { onConfirmTool(false) }, Modifier.weight(1f), enabled = !busy)
+                PillDarkButton("Approve tool", { onConfirmTool(true) }, Modifier.weight(1f), enabled = !busy)
+            }
+        }
+    }
 }
 
 @Composable
