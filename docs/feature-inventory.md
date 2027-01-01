@@ -78,7 +78,7 @@
 | العنصر | الحالة | ملاحظة |
 |---|---|---|
 | Send / Stream / Cancel / Queue / Steer | REAL | `/api/chat/stream`, `/api/chat/cancel` |
-| أوضاع Composer (Slides/Website/Apps/Spreadsheets/Games/Research/Email) | PARTIAL | مجرد prefix للنص، بدون تخصيص أدوات أو تنسيق إخراج |
+| أوضاع Composer (Slides/Website/Apps/Spreadsheets/Games/Research/Email) | REAL (Prompt starters) | تضيف بادئة نصية فقط؛ الواجهة تسميها Prompt starters وتوضّح أنها لا تغيّر الأدوات أو تنسيق الإخراج |
 | رفع ملفات / صور | REAL | multipart عبر `/api/files`؛ الكاميرا غير مغطاة |
 | Library / Recent tasks / Skills | REAL / REAL / REAL قراءة | Recent tasks تفتح الجلسة مباشرة (`switchToSession`) وتغلق الدرج |
 | Connectors pill/sheet | REAL (CONFIG_REQUIRED) | `/api/hub/connectors` مع تسجيل/حذف؛ الأدوات تحتاج خدمة/MCP مهيأة |
@@ -109,12 +109,12 @@
 | Sign-in & security | REAL | يفتح تغيير كلمة المرور |
 | Logout / Delete Account | REAL | `/api/account/logout`, `/api/account/delete` |
 | Language / Appearance | REAL | حفظ + ترجمة/ثيم |
-| Voice input dictionary | REAL (عميل) | يصحّح نص Web Speech فقط |
+| Voice input dictionary | REAL | يدعم `heard=correct` أو المصطلح المفرد؛ يُطبَّق على نص Web Speech في المتصفح وعلى رسائل `/api/chat` و`/api/chat/stream` و`/v1/chat/completions` في الخادم |
 | Knowledge (تفعيل/إضافة/تعديل/حذف/بحث) | REAL | `/api/profile/state` + `/api/knowledge/search` |
 | Mail Ethos: العنوان | REAL | لا عنوان ثابت؛ يُعرض عنوان Email Gateway المُهيّأ عبر `/api/email/status` |
 | Mail Ethos: workflows/senders | PARTIAL | metadata محفوظة؛ الإرسال/الاستقبال الحقيقي يتطلب إعداد SMTP/IMAP في Email |
 | Mail Ethos: Run Email Task | PARTIAL | يوضّح أنه يشغّل مهمة وكيل محلية؛ الإرسال/الاستقبال الحقيقي عبر Email Gateway |
-| Data controls | PARTIAL | تصنيف heuristic: كل HTML = مواقع، كل كود = تطبيقات، كل الملفات = shared |
+| Data controls | REAL | تصنيف حقيقي: Workspace files لكل الملفات، Code files لامتدادات الكود، Deployed websites للتطبيقات المستضافة المنشورة فقط؛ حذف تطبيق عبر `delete_app` وملف عبر `delete_file` |
 | Cloud Browser (persist login/cookies) | CONFIG_REQUIRED | حقيقي عبر `browser.py`; يحتاج Chrome/Playwright |
 | Skills | REAL | `/api/skills`, `/api/skills/manage`; 3 مهارات demo ثابتة عند الفشل |
 | Connectors: Trip/Google/Calendar/Gmail/Slack | REAL (CONFIG_REQUIRED) | موحّد مع `/api/hub/connectors`؛ يتطلب تهيئة الخدمة/MCP/OAuth |
@@ -129,7 +129,8 @@
 | Wallet: Payment / billing tags | REAL توضيحي | أزيل زر الدفع الوهمي؛ يعرض Budget enforcement وBYOK |
 | Projects (CRUD/assign/memory) | REAL | `/api/projects`, `/api/projects/{id}/memory` |
 | Evaluation | REAL قراءة | بيانات eval/telemetry خام |
-| Rate this app / Get help / Version | UI_ONLY | Toast/نص ثابت |
+| Rate this app | UI_ONLY | Toast ثابت (لا متجر/تقييم فعلي) |
+| Get help / Version | REAL | Help يعرض أوامر التشغيل والاختبار الفعلية؛ Version يجلب إصدار الخادم من `/healthz` ويعرضه بدل قيمة ثابتة |
 | Clear cache | REAL | `/api/cache/clear` |
 | Workspace Hub: Apps & Games | REAL عرض/فتح | لا واجهة إنشاء؛ الإنشاء عبر أدوات الوكيل |
 | Workspace Hub: Automations & Connectors | REAL | يقرأ `rules` من `/api/automations` و`configured`/`catalog`/`mcp_servers` من `/api/hub/connectors`؛ مغطّى باختبار حي للاستجابات |
@@ -229,13 +230,14 @@
 | Delete Account | REAL | `/api/account/delete` |
 | Language | PARTIAL | جزء من النصوص فقط مترجم |
 | Appearance | REAL | يُحفظ ويُزامَن |
-| Voice input dictionary | UI_ONLY | يُحفظ ولا يقرأه أي كود في الخادم |
+| Voice input dictionary | REAL | يحفظ `heard=correct` أو مصطلحاً مفرداً؛ الخادم يطبّقه على الرسائل الواردة وواجهة التطبيق تشرح الصيغة |
 | Clear cache | REAL | `/api/cache/clear` |
-| Help | UI_ONLY | بطاقة ثابتة |
+| Help | REAL | يعرض ملخص الاتصال وأوامر تشخيص الخادم والاختبارات ومعاينة الويب |
+| Version | REAL | نافذة تعرض إصدار التطبيق وإصدار الخادم من `/healthz` |
 
 ### فروقات التطبيق مقابل الموقع
 
-- لا رفع مرفقات/صور/مستندات، ولا STT/TTS من الخادم، ولا استعمال فعلي لقاموس الصوت.
+- لا رفع مرفقات/صور/مستندات، ولا STT/TTS من الخادم؛ قاموس الصوت يُطبَّق على الخادم عند إرسال الرسائل.
 - المشاركة عبر رابط عام قراءة فقط وإرسال نص المحادثة لنظام المشاركة؛ لا صلاحيات تعاون.
 - Connectors/Integrations/Email/Phone/My computer مربوطة الآن بنماذج إعداد وخادم حقيقي (مع بقاء الحاجة لتهيئة الخدمات).
 - Preset النماذج يحافظ على المزوّد الحالي؛ BYOK مدعوم.

@@ -177,6 +177,7 @@ fun ProfileScreen(
     var deleteConfirm by remember { mutableStateOf(false) }
     var editName by remember { mutableStateOf(false) }
     var editEmail by remember { mutableStateOf(false) }
+    var versionDialog by remember { mutableStateOf(false) }
     var addKnowledge by remember { mutableStateOf(false) }
     var editKnowledgeIndex by remember { mutableStateOf<Int?>(null) }
     var deleteKnowledgeIndex by remember { mutableStateOf<Int?>(null) }
@@ -309,7 +310,7 @@ fun ProfileScreen(
                 CardGroup {
                     MenuRows(listOf(
                         ProfileMenuItem("Get help", Icons.Default.Info, subpage = "help"),
-                        ProfileMenuItem("Version", Icons.Default.Info, trailing = "Ethos ${BuildConfig.VERSION_NAME}"),
+                        ProfileMenuItem("Version", Icons.Default.Info, trailing = "Ethos ${BuildConfig.VERSION_NAME}", action = { versionDialog = true }),
                     ), onOpenSubpage)
                 }
                 Spacer(Modifier.height(14.dp))
@@ -477,7 +478,12 @@ fun ProfileScreen(
             onAddProjectMemory(pid, content)
         }
     }
-    if (addVoice) TextEntryDialog("Add Voice Dictionary Terms", "", "Names or terms, separated by commas", onDismiss = { addVoice = false }) {
+    if (versionDialog) VersionDialog(
+        appVersion = BuildConfig.VERSION_NAME,
+        serverVersion = state.serverVersion,
+        onDismiss = { versionDialog = false },
+    )
+    if (addVoice) TextEntryDialog("Add Voice Dictionary Terms", "", "Misheard term = Correct term (or term), separated by commas", onDismiss = { addVoice = false }) {
         addVoice = false; onAddVoice(it)
     }
     if (addKnowledge) TwoFieldDialog("Add Knowledge", "Title", "Knowledge content", onDismiss = { addKnowledge = false }) { title, content ->
@@ -880,6 +886,13 @@ private fun ColumnScope.ProfileSubpage(
             "voice-dict" -> {
                 CardGroup(contentPadding = PaddingValues(14.dp)) {
                     Text(ethosUiText("Names or terms often misheard"), color = colors.muted, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        ethosUiText("Use heard=correct for substitutions; plain terms fix capitalization. Applied on the server when messages are sent."),
+                        color = colors.muted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
                     Spacer(Modifier.height(10.dp))
                     SmallAction(ethosUiText("+ Add term")) { onAddVoice() }
                 }
@@ -1450,7 +1463,14 @@ private fun ColumnScope.ProfileSubpage(
                     Text(ethosUiText("Ethos Agent Help"), color = colors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     Text(ethosUiText("The Android client connects to your local or remote Ethos server. Use the server address configured during setup."),
-                        color = colors.muted, fontSize = 14.sp)
+                        color = colors.muted, fontSize = 14.sp, lineHeight = 20.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(ethosUiText("Server diagnostics: PYTHONPATH=server/ethos python3 server/ethos/main.py --doctor"),
+                        color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                    Text(ethosUiText("Web UI preview: python3 scripts/run_site.py --port 8080"),
+                        color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                    Text(ethosUiText("Run tests: python3 -m unittest discover -s server/tests -v"),
+                        color = colors.muted, fontSize = 12.5.sp, lineHeight = 18.sp)
                 }
             }
             else -> EmptyMessage(ethosUiText("This section is not available yet."))
@@ -1543,9 +1563,9 @@ private fun DataControlsSubpage(data: JsonObject?, onAction: (String, String, St
     val categories = listOf(
         "shared_tasks" to "Shared tasks",
         "archived_tasks" to "Archived tasks",
-        "shared_files" to "Shared files",
+        "workspace_files" to "Workspace files",
         "deployed_websites" to "Deployed websites",
-        "apps" to "Apps",
+        "code_files" to "Code files",
     )
     categories.forEach { (key, label) ->
         val array = data?.arr(key).orEmpty()
@@ -1562,7 +1582,8 @@ private fun DataControlsSubpage(data: JsonObject?, onAction: (String, String, St
                     Text(ethosUiText(title), color = LocalEthosColors.current.text, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2)
                     if (key == "archived_tasks") SmallActionInline("Restore") { onAction("unarchive", id, "") }
                     if (key == "shared_tasks") SmallActionInline("Unshare") { onAction("unshare", id, "") }
-                    if (key in listOf("shared_files", "deployed_websites", "apps")) SmallActionInline("Delete") { onAction("delete_file", "", file) }
+                    if (key in listOf("workspace_files", "code_files")) SmallActionInline("Delete") { onAction("delete_file", "", file) }
+                    if (key == "deployed_websites") SmallActionInline("Delete") { onAction("delete_app", "", file) }
                 }
             }
         }
@@ -1882,6 +1903,30 @@ private fun PhoneCommandDialog(
                 PillLightButton("Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
                 PillDarkButton("Run", onClick = { onRun(command) }, modifier = Modifier.weight(1f))
             }
+        }
+    }
+}
+
+@Composable
+private fun VersionDialog(
+    appVersion: String,
+    serverVersion: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalEthosColors.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.surface).padding(20.dp)) {
+            Text(ethosUiText("Version"), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Text(ethosUiText("App version") + ": $appVersion", color = colors.text, fontSize = 14.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                ethosUiText("Server version") + ": " + serverVersion.ifBlank { ethosUiText("Unavailable") },
+                color = colors.muted,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(16.dp))
+            PillDarkButton("Close", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
         }
     }
 }

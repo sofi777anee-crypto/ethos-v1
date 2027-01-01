@@ -122,6 +122,16 @@ class EthosApi(
         }
     }
 
+    suspend fun healthzInfo(): JsonObject = withContext(Dispatchers.IO) {
+        try {
+            val base = baseUrl()
+            if (base.isBlank()) return@withContext buildJsonObject { }
+            executeJson("GET", "/healthz")
+        } catch (_: Exception) {
+            buildJsonObject { }
+        }
+    }
+
     suspend fun authMe(): JsonObject = withContext(Dispatchers.IO) {
         executeJson("GET", "/api/auth/me")
     }

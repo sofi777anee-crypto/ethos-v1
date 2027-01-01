@@ -117,6 +117,7 @@ data class EthosUiState(
     val walletData: JsonObject? = null,
     val adminData: JsonObject? = null,
     val adminToken: String = "",
+    val serverVersion: String = "",
     val cloudComputers: CloudComputerState = CloudComputerState(),
     val browserData: JsonObject? = null,
     val phoneInfo: JsonObject? = null,
@@ -635,7 +636,12 @@ class EthosViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val profile = runCatching { api.profileState() }.getOrNull()
             val usage = runCatching { api.usage() }.getOrNull()
+            val health = runCatching { api.healthzInfo() }.getOrNull()
             applyProfile(profile, usage, null)
+            val version = health?.str("version").orEmpty()
+            if (version.isNotBlank()) {
+                _uiState.update { it.copy(serverVersion = version) }
+            }
         }
     }
 
